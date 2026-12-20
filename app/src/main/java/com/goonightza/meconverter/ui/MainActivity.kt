@@ -1,0 +1,161 @@
+package com.goonightza.meconverter.ui
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.goonightza.meconverter.core.Prefs
+import com.goonightza.meconverter.core.appScope
+import com.goonightza.meconverter.core.launchSafe
+import com.goonightza.meconverter.core.t
+import com.goonightza.meconverter.engine.ConvertService
+import com.goonightza.meconverter.engine.Library
+
+sealed class Scr {
+    object Home : Scr(); object Queue : Scr(); object History : Scr(); object Settings : Scr()
+    class Analysis(val uri: Uri) : Scr(); class Compare(val id: Long) : Scr(); object Dups : Scr(); object Diag : Scr()
+}
+
+/** Things screens ask of the activity: permissions, Android's trash dialog, pickers. */
+class Act(
+    val startQueue: () -> Unit,
+    val trash: (List<Uri>, (Boolean) -> Unit) -> Unit,
+    val pickVideo: () -> Unit,
+    val pickFolder: () -> Unit,
+    val go: (Scr) -> Unit,
+    val toast: (String) -> Unit,
+)
+
+class MainActivity : ComponentActivity() {
+    private var incoming by mutableStateOf<Uri?>(null)
+    private var goQueue by mutableStateOf(false)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        handle(intent)
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme(primary = AC, background = BG, surface = BG)) {
+                val d = LocalDensity.current
+                CompositionLocalProvider(LocalDensity provides Density(d.density, d.fontScale.coerceAtMost(1.15f))) {
+                    App(incoming, goQueue, { incoming = null; goQueue = false })
+                }
+            }
+        }
+    }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handle(intent) }
+    private fun handle(i: Intent?) {
+        if (i?.getStringExtra("go") == "queue") goQueue = true
+        if (i?.action == Intent.ACTION_SEND) incoming = if (Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) else @Suppress("DEPRECATION") i.getParcelableExtra(Intent.EXTRA_STREAM)
+    }
+}
+
+fun videoPermission() = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_VIDEO else Manifest.permission.READ_EXTERNAL_STORAGE
+
+@Composable
+private fun App(incoming: Uri?, goQueue: Boolean, consumed: () -> Unit) {
+    val ctx = LocalContext.current
+    var scr by remember { mutableStateOf<Scr>(Scr.Home) }
+    var tab by remember { mutableStateOf<Scr>(Scr.Home) }
+    var toast by remember { mutableStateOf<String?>(null) }
+    var granted by remember { mutableStateOf(ContextCompat.checkSelfPermission(ctx, videoPermission()) == PackageManager.PERMISSION_GRANTED) }
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> granted = ok; if (ok) appScope.launchSafe("scan") { Library.scan(ctx) } }
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ConvertService.start(ctx) }
+    var trashCb by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+    val trashLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r -> trashCb?.invoke(r.resultCode == android.app.Activity.RESULT_OK); trashCb = null }
+    val pickLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) scr = Scr.Analysis(u) }
+    val treeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { u ->
+        if (u != null) {
+            try { ctx.contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) } catch (_: Throwable) {}
+            Prefs.set("tree", u.toString()); Prefs.set("treeName", Uri.decode(u.lastPathSegment ?: "").substringAfter(':').ifEmpty { u.lastPathSegment ?: "" }); Prefs.set("place", "custom")
+        }
+    }
+    val act = remember {
+        Act(
+            startQueue = {
+                if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) else ConvertService.start(ctx)
+            },
+            trash = { uris, cb ->
+                val pi = Library.trashRequest(ctx, uris)
+                if (pi == null) { toast = t("Android เวอร์ชันนี้ย้ายไปถังขยะให้ไม่ได้ ลบเองในแกลเลอรี", "This Android version can't do this; delete them in your gallery"); cb(false) }
+                else { trashCb = cb; trashLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build()) }
+            },
+            pickVideo = { pickLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
+            pickFolder = { treeLauncher.launch(null) },
+            go = { s -> if (s is Scr.Home || s is Scr.Queue || s is Scr.History || s is Scr.Settings) tab = s; scr = s },
+            toast = { toast = it },
+        )
+    }
+    LaunchedEffect(granted) { if (granted && Library.scannedAt == 0L) Library.scan(ctx) }
+    LaunchedEffect(incoming, goQueue) { incoming?.let { scr = Scr.Analysis(it) }; if (goQueue) { tab = Scr.Queue; scr = Scr.Queue }; if (incoming != null || goQueue) consumed() }
+    LaunchedEffect(toast) { if (toast != null) { kotlinx.coroutines.delay(3500); toast = null } }
+    BackHandler(scr != tab || tab != Scr.Home) { scr = if (scr != tab) (if (scr is Scr.Diag) Scr.Settings else tab) else Scr.Home.also { tab = Scr.Home } }
+
+    Box(Modifier.fillMaxSize().background(BG)) {
+        Column(Modifier.fillMaxSize().systemBarsPadding()) {
+            Box(Modifier.weight(1f)) {
+                when (val s = scr) {
+                    Scr.Home -> if (granted) HomeScreen(act) else PermissionScreen { permLauncher.launch(videoPermission()) }
+                    Scr.Queue -> QueueScreen(act)
+                    Scr.History -> HistoryScreen(act)
+                    Scr.Settings -> SettingsScreen(act)
+                    is Scr.Analysis -> AnalysisScreen(s.uri, act) { scr = tab }
+                    is Scr.Compare -> CompareScreen(s.id, act) { scr = tab }
+                    Scr.Dups -> DupsScreen(act) { scr = Scr.Home }
+                    Scr.Diag -> DiagScreen { scr = Scr.Settings }
+                }
+            }
+            if (scr == tab) BottomNav(tab) { s -> tab = s; scr = s }
+        }
+        toast?.let { Box(Modifier.align(Alignment.BottomCenter).systemBarsPadding().padding(bottom = 90.dp, start = 20.dp, end = 20.dp)
+            .background(CARD, androidx.compose.foundation.shape.RoundedCornerShape(14.dp)).clickable { toast = null }.padding(horizontal = 16.dp, vertical = 12.dp)) { Txt(it, 14) } }
+    }
+}
+
+@Composable
+private fun BottomNav(cur: Scr, onGo: (Scr) -> Unit) {
+    Row(Modifier.fillMaxWidth().height(68.dp).background(NAV)) {
+        listOf(Triple(Scr.Home, Ic.home, t("หน้าหลัก", "Home")), Triple(Scr.Queue, Ic.list, t("คิวงาน", "Queue")),
+            Triple(Scr.History, Ic.clock, t("ประวัติ", "History")), Triple(Scr.Settings, Ic.gear, t("ตั้งค่า", "Settings"))).forEach { (s, ic, label) ->
+            val on = cur == s
+            Column(Modifier.weight(1f).fillMaxHeight().clickable(role = Role.Tab) { onGo(s) }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                Ico(ic, 22.dp, if (on) AC else MUT); Spacer(Modifier.height(4.dp)); Txt(label, 11, if (on) AC else MUT)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionScreen(ask: () -> Unit) {
+    Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)) {
+        Box(Modifier.size(64.dp).background(AC, androidx.compose.foundation.shape.RoundedCornerShape(18.dp)), contentAlignment = Alignment.Center) { Ico(Ic.logo, 34.dp, BG) }
+        Txt("MeConverter", 26, w = androidx.compose.ui.text.font.FontWeight.Bold)
+        Txt(t("ให้แอปอ่านวิดีโอในเครื่อง เพื่อหาไฟล์ที่ลดขนาดได้ ทุกอย่างทำในเครื่อง แอปไม่มีสิทธิ์ใช้อินเทอร์เน็ต วิดีโอจึงไม่ออกจากมือถือ",
+            "Allow the app to read your videos to find what can be made smaller. Everything happens on the phone; the app has no internet permission, so videos never leave it."), 15, SUB)
+        Primary(t("อนุญาตให้อ่านวิดีโอ", "Allow access to videos"), onClick = ask)
+    }
+}

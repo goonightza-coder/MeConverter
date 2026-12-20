@@ -1,0 +1,213 @@
+package com.goonightza.meconverter.core
+
+import android.app.ActivityManager
+import android.app.Application
+import android.content.Context
+import android.content.SharedPreferences
+import android.os.Build
+import android.os.Environment
+import android.os.StatFs
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.goonightza.meconverter.BuildConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.coroutines.CoroutineContext
+
+/** App-wide scope for work that must outlive a screen. */
+val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+fun CoroutineScope.launchSafe(tag: String, ctx: CoroutineContext = Dispatchers.IO, block: suspend CoroutineScope.() -> Unit) =
+    launch(ctx) {
+        try { block() } catch (e: CancellationException) { throw e } catch (t: Throwable) {
+            Diag.count("err.$tag"); CrashLog.record(t, tag)
+        }
+    }
+
+/** Every text in the app goes through t(th, en). */
+fun t(th: String, en: String) = if (Prefs.lang == "en") en else th
+
+lateinit var appCtx: Context
+
+fun mb(bytes: Long): String = when {
+    bytes >= 1_000_000_000L -> String.format(Locale.US, "%.1f GB", bytes / 1e9)
+    bytes >= 1_000_000L -> "${(bytes / 1e6).toInt()} MB"
+    else -> "${(bytes / 1e3).toInt()} KB"
+}
+
+fun dur(ms: Long): String { val s = ms / 1000; return if (s >= 3600) String.format(Locale.US, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) else String.format(Locale.US, "%d:%02d", s / 60, s % 60) }
+
+object CrashLog {
+    private lateinit var dir: File
+    /** File paths can hold names: they never go into the report. */
+    private fun clean(s: String) = s.replace(Regex("'[^'\\n]*/[^'\\n]*'"), "'<file>'").replace(Regex("(/storage|/sdcard|/mnt|/data/user|content://)[^\\s']*"), "<file>")
+    fun install(ctx: Context) {
+        dir = File(ctx.filesDir, "crash").apply { mkdirs() }
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { th, e ->
+            try { write(e, "uncaught:${th.name}") } catch (_: Throwable) {}
+            prev?.uncaughtException(th, e)
+        }
+    }
+    fun record(e: Throwable, tag: String) { try { write(e, tag) } catch (_: Throwable) {} }
+    fun note(tag: String, text: String) { try { File(dir, "${System.currentTimeMillis()}.txt").writeText(clean("$tag · ${BuildConfig.VERSION_NAME}\n$text").take(12000)); trim() } catch (_: Throwable) {} }
+    private fun write(e: Throwable, tag: String) {
+        val sw = StringWriter(); e.printStackTrace(PrintWriter(sw))
+        File(dir, "${System.currentTimeMillis()}.txt").writeText(clean("$tag · ${BuildConfig.VERSION_NAME}\n$sw").take(12000)); trim()
+    }
+    private fun trim() { dir.listFiles()?.sortedBy { it.name }?.dropLast(10)?.forEach { it.delete() } }
+    fun recordNative(whenMs: Long, text: String) { try {
+        File(dir, "$whenMs.txt").writeText("native crash · ${BuildConfig.VERSION_NAME}\n$text".take(12000)); trim() } catch (_: Throwable) {} }
+    fun recent(): List<String> = dir.listFiles()?.sortedByDescending { it.name }?.take(10)?.map {
+        val d = SimpleDateFormat("dd/MM HH:mm", Locale.US).format(Date(it.name.removeSuffix(".txt").toLongOrNull() ?: 0))
+        d + " " + it.readText().lines().take(14).joinToString("\n")
+    } ?: emptyList()
+}
+
+/** Which native step (FFmpeg process, Media3 encoder) is running. Read after a crash so the report names it. */
+object NativeStep {
+    private var file: File? = null
+    private val active = LinkedHashMap<String, Int>()
+    var lastRun: String = ""; private set
+    fun init(ctx: Context) {
+        file = File(ctx.filesDir, "native_step")
+        lastRun = try { file!!.takeIf { it.exists() }?.readText()?.trim() ?: "" } catch (_: Throwable) { "" }
+        write()
+    }
+    suspend fun <T> run(name: String, f: suspend () -> T): T { enter(name); try { return f() } finally { exit(name) } }
+    @Synchronized fun enter(name: String) { active[name] = (active[name] ?: 0) + 1; write() }
+    @Synchronized fun exit(name: String) { val n = (active[name] ?: 1) - 1; if (n <= 0) active.remove(name) else active[name] = n; write() }
+    private fun write() { try { file?.writeText(active.keys.joinToString(",")) } catch (_: Throwable) {} }
+}
+
+object Prefs {
+    private lateinit var sp: SharedPreferences
+    var lang by mutableStateOf("th"); private set
+    /** fast = phone's HEVC chip · auto = AV1, AI picks · small = AV1 slowest, smallest */
+    var mode by mutableStateOf("auto"); private set
+    /** Night pass: re-encode from the original at the smallest setting while charging. Off by default. */
+    var night by mutableStateOf(false); private set
+    var chargingOnly by mutableStateOf(false); private set
+    /** folder = Movies/MeConverter · replace = next to the original, original to trash after checks · custom = chosen folder */
+    var place by mutableStateOf("folder"); private set
+    var tree by mutableStateOf(""); private set
+    var treeName by mutableStateOf(""); private set
+    /** Quality target (VMAF): 95 high · 93 balanced · 90 saver */
+    var quality by mutableStateOf(93); private set
+    var maxShort by mutableStateOf(1080); private set
+    /** Learned on this phone: false once an Opus track in MP4 could not be read back here (then AAC is used). */
+    var opusOk by mutableStateOf(true); private set
+    var av1Ok by mutableStateOf(true); private set
+    fun init(ctx: Context) {
+        sp = ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE)
+        lang = sp.getString("lang", if (Locale.getDefault().language == "th") "th" else "en")!!
+        mode = sp.getString("mode", "auto")!!; night = sp.getBoolean("night", false); chargingOnly = sp.getBoolean("chargingOnly", false)
+        place = sp.getString("place", "folder")!!; tree = sp.getString("tree", "")!!; treeName = sp.getString("treeName", "")!!
+        quality = sp.getInt("quality", 93); maxShort = sp.getInt("maxShort", 1080)
+        opusOk = sp.getBoolean("opusOk", true); av1Ok = sp.getBoolean("av1Ok", true)
+    }
+    fun set(key: String, v: Any) {
+        when (key) {
+            "lang" -> lang = v as String; "mode" -> mode = v as String; "night" -> night = v as Boolean
+            "chargingOnly" -> chargingOnly = v as Boolean; "place" -> place = v as String; "tree" -> tree = v as String
+            "treeName" -> treeName = v as String; "quality" -> quality = v as Int; "maxShort" -> maxShort = v as Int
+            "opusOk" -> opusOk = v as Boolean; "av1Ok" -> av1Ok = v as Boolean
+        }
+        sp.edit().apply { when (v) { is String -> putString(key, v); is Int -> putInt(key, v); is Boolean -> putBoolean(key, v); is Long -> putLong(key, v) } }.apply()
+    }
+    fun long(key: String, def: Long = 0L) = sp.getLong(key, def)
+    fun putLong(key: String, v: Long) = sp.edit().putLong(key, v).apply()
+    var lastExit: Long
+        get() = sp.getLong("lastExit", 0L)
+        set(v) { sp.edit().putLong("lastExit", v).apply() }
+}
+
+/** Numbers only. No video names, pictures or locations ever go into the report. */
+object Diag {
+    private lateinit var sp: SharedPreferences
+    fun init(ctx: Context) { sp = ctx.getSharedPreferences("diag", Context.MODE_PRIVATE) }
+    @Synchronized fun count(k: String, n: Int = 1) { if (::sp.isInitialized) sp.edit().putInt("c.$k", sp.getInt("c.$k", 0) + n).apply() }
+    @Synchronized fun time(k: String, ms: Long) {
+        if (::sp.isInitialized) sp.edit().putLong("t.$k.s", sp.getLong("t.$k.s", 0) + ms).putInt("t.$k.n", sp.getInt("t.$k.n", 0) + 1).apply()
+    }
+    fun note(k: String, v: String) { if (::sp.isInitialized) sp.edit().putString("n.$k", v.take(300)).apply() }
+
+    fun readExitReasons(ctx: Context) {
+        if (Build.VERSION.SDK_INT < 30) return
+        val am = ctx.getSystemService(ActivityManager::class.java)
+        val last = Prefs.lastExit; var newest = last
+        val list = am.getHistoricalProcessExitReasons(ctx.packageName, 0, 5)
+        list.filter { it.timestamp > last }.forEach { i ->
+            val why = when (i.reason) {
+                3 -> "low_memory"; 4 -> "crash"; 5 -> "crash_native"; 6 -> "anr"; 10 -> "user_requested"
+                11 -> "user_stopped"; 1 -> "exit_self"; 2 -> "signaled"; 13 -> "other"; else -> "reason_${i.reason}"
+            }
+            val running = if (i.timestamp == list.maxOf { it.timestamp }) NativeStep.lastRun else ""
+            note("exit_${i.timestamp}", "$why · ${i.pss / 1024} MB · ${i.description ?: ""}" + if (running.isNotEmpty()) " · running: $running" else "")
+            if (i.reason == 5 && Build.VERSION.SDK_INT >= 31) try {
+                i.traceInputStream?.use { ins -> CrashLog.recordNative(i.timestamp, (if (running.isNotEmpty()) "running: $running\n" else "") + tombstone(ins.readBytes())) } } catch (_: Throwable) {}
+            count("exit.$why"); if (i.timestamp > newest) newest = i.timestamp
+        }
+        Prefs.lastExit = newest
+    }
+    private fun tombstone(b: ByteArray): String {
+        val txt = String(b, Charsets.ISO_8859_1)
+        if (txt.contains("*** *** ***") || txt.startsWith("pid:")) return txt.lines().filter { it.contains("signal") || it.contains("Abort message") || it.contains("#") }.take(40).joinToString("\n")
+        val sig = Regex("SIG[A-Z]{2,6}").find(txt)?.value ?: "?"
+        val frames = Regex("(?:([A-Za-z_][A-Za-z0-9_:<>~]{1,90})[^A-Za-z_/]{1,8})?(/[A-Za-z0-9_.@/+-]+\\.so)").findAll(txt)
+            .map { m -> val fn = m.groupValues[1].takeIf { it.isNotEmpty() && !it.endsWith(".so") } ?: "?"; m.groupValues[2].substringAfterLast('/') + "  " + fn }
+            .distinct().take(24).toList()
+        return "signal $sig\n" + frames.mapIndexed { n, f -> "#%02d %s".format(n, f) }.joinToString("\n")
+    }
+    fun report(ctx: Context, extra: String): String {
+        val sb = StringBuilder()
+        val am = ctx.getSystemService(ActivityManager::class.java); val mi = ActivityManager.MemoryInfo(); am.getMemoryInfo(mi)
+        val st = StatFs(Environment.getExternalStorageDirectory().path)
+        sb.appendLine("MeConverter ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+        sb.appendLine("${Build.MANUFACTURER} ${Build.MODEL} · ${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else Build.HARDWARE} · cores ${Runtime.getRuntime().availableProcessors()}")
+        sb.appendLine("RAM free ${mi.availMem / 1048576} / ${mi.totalMem / 1048576} MB · storage free ${st.availableBytes / 1073741824} GB")
+        sb.appendLine("app files ${dirMb(ctx.filesDir)} MB · cache ${dirMb(ctx.cacheDir)} MB")
+        sb.appendLine("settings: lang=${Prefs.lang} mode=${Prefs.mode} quality=${Prefs.quality} maxShort=${Prefs.maxShort} night=${Prefs.night} chargingOnly=${Prefs.chargingOnly} place=${Prefs.place} opusOk=${Prefs.opusOk} av1Ok=${Prefs.av1Ok}")
+        sb.appendLine(extra)
+        sb.appendLine(); sb.appendLine("counters")
+        sp.all.filterKeys { it.startsWith("c.") }.toSortedMap().forEach { (k, v) -> sb.appendLine("  ${k.drop(2)} $v") }
+        sb.appendLine("timings (avg ms)")
+        sp.all.filterKeys { it.startsWith("t.") && it.endsWith(".s") }.keys.sorted().forEach { k ->
+            val n = sp.getInt(k.dropLast(2) + ".n", 1).coerceAtLeast(1); sb.appendLine("  ${k.drop(2).dropLast(2)} ${sp.getLong(k, 0) / n} (n=$n)")
+        }
+        sb.appendLine("notes")
+        sp.all.filterKeys { it.startsWith("n.") && !it.startsWith("n.exit_") }.toSortedMap().forEach { (k, v) -> sb.appendLine("  ${k.drop(2)}: $v") }
+        sb.appendLine("exit reasons")
+        sp.all.filterKeys { it.startsWith("n.exit_") }.toSortedMap().entries.toList().takeLast(8).forEach { (k, v) ->
+            sb.appendLine("  " + SimpleDateFormat("dd/MM HH:mm", Locale.US).format(Date(k.removePrefix("n.exit_").toLongOrNull() ?: 0)) + " $v")
+        }
+        val cr = CrashLog.recent(); sb.appendLine("crash reports: ${cr.size}"); cr.forEach { sb.appendLine(it); sb.appendLine("--") }
+        return sb.toString()
+    }
+    private fun dirMb(f: File) = f.walkTopDown().filter { it.isFile }.sumOf { it.length() } / 1048576
+}
+
+class App : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        appCtx = this
+        CrashLog.install(this); NativeStep.init(this)
+        Prefs.init(this); Diag.init(this)
+        appScope.launchSafe("start") {
+            // temporary files from a run that was killed: hidden names in the cache, never the user's videos
+            cacheDir.listFiles()?.filter { it.name.startsWith(".") || it.name.startsWith("work") }?.forEach { it.deleteRecursively() }
+            Diag.readExitReasons(this@App)
+        }
+        Diag.count("app.start")
+    }
+}
