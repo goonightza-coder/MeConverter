@@ -62,6 +62,11 @@ SD card, quality target, max resolution, language), duplicates, diagnostics (cop
   (30 days). With "Media management" allowed it happens without a dialog; otherwise the app asks once for all of
   them while it is open. History: restore originals from the trash.
 
+- SVT-AV1 crash fallback: on the emulator SVT-AV1's fast ARM code crashes (SIGSEGV) on 720×1280 10-bit only (probe,
+  20/12/2026: 1080×1920, 1920×1080, 1280×720, 1000×562, 360×640 fine; SVT-AV1 2.3 and 3.1 behave the same; `asm=c`
+  works). When SVT-AV1 crashes, the app retries that video with `asm=c` (slower) before falling back to HEVC.
+  Counter `svt.crash_to_c` in the report shows whether this happens on a real phone.
+
 ## Not in 1.0
 - Different CRF per scene inside one video: since 1.1 per one-minute part (not per scene cut).
 - Removing duplicate frames (FFmpeg's mpdecimate is GPL-only).

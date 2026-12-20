@@ -157,13 +157,14 @@ class SmokeTest {
         check("pieces folder removed when done", Db.job(lid) == null && (base.listFiles()?.none { it.name.startsWith("${lid}_") } ?: true))
         // 3f. pause: FFmpeg is frozen, progress stays, resume carries on
         watch()
-        val (d2, _) = startAsync("l2.mp4", "test_l2_pause.mp4")
+        val (d2, id2) = startAsync("l2.mp4", "test_l2_pause.mp4")
         var w = 0; while (w < 900 && !(curStage == com.goonightza.meconverter.engine.Stage.ENCODE && curPct > 0.25f) && !d2.isCompleted) { Thread.sleep(1000); w++ }
         com.goonightza.meconverter.engine.Jobs.paused = true; com.goonightza.meconverter.engine.Ff.freeze()
         Thread.sleep(1500); val p1 = curPct; Thread.sleep(8000); val p2 = curPct
         check("pause freezes progress", p2 - p1 < 0.01f && p1 > 0.2f, "at ${(p1 * 100).toInt()}% -> ${(p2 * 100).toInt()}% after 8 s · frozen ${Diag.get("pause.frozen")}")
         com.goonightza.meconverter.engine.Jobs.paused = false; com.goonightza.meconverter.engine.Ff.thaw()
         val o2 = runBlocking { d2.await() }
+        Db.get(id2)?.let { Db.save(it.copy(status = o2.status, fp = o2.fp, outUri = o2.outUri, outSize = o2.outSize, outFp = o2.outFp)) }
         check("resume after pause finishes", o2.status == "done", "${o2.reason} ${o2.outSize / 1000} KB")
         // 3g. killed in the middle: finished pieces are kept and reused
         val (d3, id3) = startAsync("l3.mp4", "test_l3_kill.mp4")
@@ -173,6 +174,7 @@ class SmokeTest {
         check("unfinished work kept after a kill", j3 != null && j3.done.isNotEmpty() && File(j3.dir, "piece_000.mkv").exists(), "done ${j3?.done} at ${((j3?.pct ?: 0f) * 100).toInt()}% in ${j3?.dir}")
         val before = Diag.get("resume.piece_skipped")
         val o3 = runBlocking { Convert.run(ctx, Db.get(id3)!!, "auto") }
+        Db.get(id3)?.let { Db.save(it.copy(status = o3.status, fp = o3.fp, outUri = o3.outUri, outSize = o3.outSize, outFp = o3.outFp)) }
         check("resumed without redoing finished pieces", o3.status == "done" && Diag.get("resume.piece_skipped") > before, "${o3.status} ${o3.reason} skipped ${Diag.get("resume.piece_skipped") - before}")
         if (o3.status == "done") { val oi = Probe.read(ctx, Uri.parse(o3.outUri)); val si = Probe.read(ctx, Uri.parse(Db.get(id3)!!.uri))
             check("resumed file has the full length", kotlin.math.abs(oi.durMs - si.durMs) <= 700, "${oi.durMs} vs ${si.durMs}") }

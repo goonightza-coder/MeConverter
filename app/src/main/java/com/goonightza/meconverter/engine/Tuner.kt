@@ -14,6 +14,14 @@ import java.util.Locale
 object Tuner {
     class Result(val crf: Int, val vmaf: Double, val kbps: Double, val tries: Int)
 
+    /**
+     * Extra SVT-AV1 settings for the current video. Becomes "asm=c" after SVT-AV1 crashes: on the emulator its fast ARM
+     * code crashes on 720×1280 10-bit (tested: SVT-AV1 2.3 and 3.1 alike); the plain C code works, more slowly.
+     */
+    @Volatile var svtExtra = ""
+    fun svt(base: String) = if (svtExtra.isEmpty()) base else "$base:$svtExtra"
+    fun crashed(r: Ff.Res) = !r.ok && (r.code == 139 || r.code == 134 || r.code == 135)
+
     /** Waits while the queue is paused (and for space/battery/heat when the service sets it). Called between tests. */
     var gate: suspend () -> Unit = { Convert.gate(0) }
 
@@ -63,8 +71,10 @@ object Tuner {
                 gate(); currentCoroutineContext().ensureActive()
                 val enc = File(work, "t_${crf}_$i.mkv")
                 try {
-                    val e = Ff.run(listOf("-hide_banner", "-nostdin", "-y", "-ss", sec(st), "-t", sec(segLen), "-i", src, "-an", "-sn", "-dn",
-                        "-vf", chain, "-c:v", "libsvtav1", "-preset", "10", "-crf", "$crf", "-svtav1-params", "tune=0", "-f", "matroska", enc.path), "test_svt")
+                    fun args() = listOf("-hide_banner", "-nostdin", "-y", "-ss", sec(st), "-t", sec(segLen), "-i", src, "-an", "-sn", "-dn",
+                        "-vf", chain, "-c:v", "libsvtav1", "-preset", "10", "-crf", "$crf", "-svtav1-params", svt("tune=0"), "-f", "matroska", enc.path)
+                    var e = Ff.run(args(), "test_svt")
+                    if (crashed(e) && svtExtra.isEmpty()) { svtExtra = "asm=c"; Diag.count("svt.crash_to_c"); e = Ff.run(args(), "test_svt") }
                     if (!e.ok || !enc.exists()) return null
                     kb += enc.length() * 8.0 / segLen
                     val v = Ff.run(listOf("-hide_banner", "-nostdin", "-i", enc.path, "-ss", sec(st), "-t", sec(segLen), "-i", src, "-an",

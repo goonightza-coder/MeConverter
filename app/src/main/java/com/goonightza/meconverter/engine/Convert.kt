@@ -82,6 +82,7 @@ object Convert {
             Db.doneFor(fp)?.let { d -> if (d.id != item.id) return Outcome("skipped", t("เคยบีบแล้ว", "Converted before")) }
         }
         gate(0)
+        Tuner.svtExtra = ""
         val has = HashSet<String>().apply { for (n in listOf("deshake", "atadenoise", "libvmaf", "libsvtav1", "libopus")) if (Ff.available() && Ff.has(n)) add(n) }
         val av1 = Planner.av1Possible() && "libsvtav1" in has
         val runMode = if (night) "small" else mode
@@ -242,13 +243,19 @@ object Convert {
         val a = ArrayList<String>()
         a += listOf("-hide_banner", "-nostdin", "-y", "-ss", us(pre), "-i", src, "-map", "0:v:0", "-an", "-sn", "-dn")
         a += listOf("-vf", trim + "," + Tuner.chain(p.copy(stab = p.stab && full, denoise = p.denoise && full), true))
-        a += listOf("-c:v", "libsvtav1", "-preset", "${p.preset}", "-crf", "$crf", "-g", "${(fr * 10).toInt().coerceIn(30, 600)}", "-svtav1-params", sv)
+        val svIdx = a.size + 9
+        a += listOf("-c:v", "libsvtav1", "-preset", "${p.preset}", "-crf", "$crf", "-g", "${(fr * 10).toInt().coerceIn(30, 600)}", "-svtav1-params", Tuner.svt(sv))
         when (info.hdr) {
             MediaFormat.COLOR_TRANSFER_ST2084 -> a += listOf("-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc")
             MediaFormat.COLOR_TRANSFER_HLG -> a += listOf("-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc")
         }
         a += listOf("-progress", "pipe:1", "-nostats", "-f", "matroska", part.path)
-        val r = Ff.run(a, "encode_svt", (toUs ?: (info.durMs * 1000)) - fromUs, onProgress = onP)
+        var r = Ff.run(a, "encode_svt", (toUs ?: (info.durMs * 1000)) - fromUs, onProgress = onP)
+        if (Tuner.crashed(r) && Tuner.svtExtra.isEmpty()) {
+            // SVT-AV1's fast code crashed on this picture size: same settings with its plain C code
+            Tuner.svtExtra = "asm=c"; Diag.count("svt.crash_to_c"); part.delete(); a[svIdx] = Tuner.svt(sv)
+            r = Ff.run(a, "encode_svt", (toUs ?: (info.durMs * 1000)) - fromUs, onProgress = onP)
+        }
         if (!r.ok || !part.exists() || part.length() < 200) { part.delete(); return false }
         return part.renameTo(done)
     }
