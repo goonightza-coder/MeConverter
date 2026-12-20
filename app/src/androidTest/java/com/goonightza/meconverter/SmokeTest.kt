@@ -224,6 +224,11 @@ class SmokeTest {
             val trashed = com.goonightza.meconverter.engine.Originals.isTrashed(ctx, owned)
             log("background trash of another app's original: ${if (trashed) "DONE" else "waits until the app is opened"} · silent ${Diag.get("trash.silent_done")} silent_fail ${Diag.get("trash.silent_fail")} · row ${Db.byUri(owned.toString())?.origTrashed}")
             check("other app's original handled (trashed now, or kept pending for the app)", trashed || Db.byUri(owned.toString())?.origTrashed == 2)
+            // back to the app: the waiting original goes to the trash, with no dialog ("Media management" allowed)
+            InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("am start -n ${ctx.packageName}/.ui.MainActivity").close()
+            var tw3 = 0; while (tw3 < 40 && !com.goonightza.meconverter.engine.Originals.isTrashed(ctx, owned)) { Thread.sleep(1000); tw3++ }
+            check("other app's original trashed once the app is open", com.goonightza.meconverter.engine.Originals.isTrashed(ctx, owned),
+                "after ${tw3}s · batch ok ${Diag.get("trash.batch_ok")} declined ${Diag.get("trash.batch_declined")} · note ${Diag.get("trash.waiting_note")}")
             Prefs.set("autoTrash", false)
         }
         log("diag:\n" + com.goonightza.meconverter.core.Diag.report(ctx, "test").lines().filter { it.startsWith("  ") || it.contains("crash") }.joinToString("\n"))

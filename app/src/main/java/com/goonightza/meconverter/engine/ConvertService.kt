@@ -195,7 +195,20 @@ class ConvertService : Service() {
             Stage.VERIFY -> t("ตรวจไฟล์", "Checking"); Stage.SAVE -> t("บันทึก", "Saving") }
         notifyText("${Jobs.doneThisRun + 1}/${Jobs.totalThisRun.coerceAtLeast(Jobs.doneThisRun + 1)} · $st ${(p * 100).toInt()}% · $name", (p * 100).toInt())
     }
+    /**
+     * Android lets an app move other apps' videos to the trash only while it is on screen. Originals still waiting get
+     * one tap-to-finish notification; opening the app does it (no dialog when "Media management" is allowed).
+     */
+    private fun notifyTrashWaiting() {
+        val n = Db.trashPending().size; if (n == 0) return
+        val note = Notification.Builder(this, "convert").setSmallIcon(R.drawable.ic_notif)
+            .setContentTitle(t("ต้นฉบับ $n ไฟล์รอย้ายไปถังขยะ", "$n originals waiting for the trash"))
+            .setContentText(t("แตะเพื่อเปิดแอปแล้วย้ายให้เสร็จ", "Tap to open the app and finish")).setAutoCancel(true)
+            .setContentIntent(PendingIntent.getActivity(this, 3, Intent(this, MainActivity::class.java).putExtra("go", "history"), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build()
+        nm.notify(3, note); Diag.count("trash.waiting_note")
+    }
     private fun notifyDone() {
+        notifyTrashWaiting()
         stopForeground(STOP_FOREGROUND_REMOVE)
         val n = Notification.Builder(this, "convert").setSmallIcon(R.drawable.ic_notif).setContentTitle(t("บีบเสร็จแล้ว", "All done"))
             .setContentText(t("ได้พื้นที่คืน ", "Space freed ") + mb(Jobs.savedThisRun)).setAutoCancel(true)

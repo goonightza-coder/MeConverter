@@ -58,7 +58,7 @@ class Act(
 
 class MainActivity : ComponentActivity() {
     private var incoming by mutableStateOf<Uri?>(null)
-    private var goQueue by mutableStateOf(false)
+    private var goTab by mutableStateOf("")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -67,14 +67,14 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = darkColorScheme(primary = AC, background = BG, surface = BG)) {
                 val d = LocalDensity.current
                 CompositionLocalProvider(LocalDensity provides Density(d.density, d.fontScale.coerceAtMost(1.15f))) {
-                    App(incoming, goQueue, { incoming = null; goQueue = false })
+                    App(incoming, goTab, { incoming = null; goTab = "" })
                 }
             }
         }
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handle(intent) }
     private fun handle(i: Intent?) {
-        if (i?.getStringExtra("go") == "queue") goQueue = true
+        i?.getStringExtra("go")?.let { goTab = it }
         if (i?.action == Intent.ACTION_SEND) incoming = if (Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) else @Suppress("DEPRECATION") i.getParcelableExtra(Intent.EXTRA_STREAM)
     }
 }
@@ -82,7 +82,7 @@ class MainActivity : ComponentActivity() {
 fun videoPermission() = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_VIDEO else Manifest.permission.READ_EXTERNAL_STORAGE
 
 @Composable
-private fun App(incoming: Uri?, goQueue: Boolean, consumed: () -> Unit) {
+private fun App(incoming: Uri?, goTab: String, consumed: () -> Unit) {
     val ctx = LocalContext.current
     var scr by remember { mutableStateOf<Scr>(Scr.Home) }
     var tab by remember { mutableStateOf<Scr>(Scr.Home) }
@@ -155,7 +155,11 @@ private fun App(incoming: Uri?, goQueue: Boolean, consumed: () -> Unit) {
     }
     // scan at start and each time the queue finishes, so Home never offers what is already converted
     LaunchedEffect(granted, Jobs.running) { if (granted && !Jobs.running) Library.scan(ctx) }
-    LaunchedEffect(incoming, goQueue) { incoming?.let { scr = Scr.Analysis(it) }; if (goQueue) { tab = Scr.Queue; scr = Scr.Queue }; if (incoming != null || goQueue) consumed() }
+    LaunchedEffect(incoming, goTab) {
+        incoming?.let { scr = Scr.Analysis(it) }
+        when (goTab) { "queue" -> { tab = Scr.Queue; scr = Scr.Queue }; "history" -> { tab = Scr.History; scr = Scr.History } }
+        if (incoming != null || goTab.isNotEmpty()) consumed()
+    }
     LaunchedEffect(toast) { if (toast != null) { kotlinx.coroutines.delay(3500); toast = null } }
     BackHandler(scr != tab || tab != Scr.Home) { scr = if (scr != tab) (if (scr is Scr.Diag) Scr.Settings else tab) else Scr.Home.also { tab = Scr.Home } }
 
