@@ -1,0 +1,60 @@
+CC	fftools/graph/graphprint.o
+CC	fftools/sync_queue.o
+CC	fftools/thread_queue.o
+CC	fftools/textformat/avtextformat.o
+CC	fftools/textformat/tf_compact.o
+CC	fftools/textformat/tf_default.o
+CC	fftools/textformat/tf_flat.o
+CC	fftools/textformat/tf_ini.o
+CC	fftools/textformat/tf_json.o
+CC	fftools/textformat/tf_mermaid.o
+CC	fftools/textformat/tf_xml.o
+CC	fftools/textformat/tw_avio.o
+CC	fftools/textformat/tw_buffer.o
+CC	fftools/textformat/tw_stdout.o
+CC	fftools/resources/resman.o
+HOSTCC	ffbuild/bin2c_host.o
+GZIP	fftools/resources/graph.html.gz
+SED	fftools/resources/graph.css.min
+CC	fftools/cmdutils.o
+CC	fftools/opt_common.o
+CC	fftools/ffmpeg.o
+fftools/opt_common.c:226:17: warning: 'strtok' is deprecated: strtok() is not thread-safe; use strtok_r() instead [-Wdeprecated-declarations]
+  226 |     splitconf = strtok(str, "~");
+      |                 ^
+/usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/string.h:125:20: note: 'strtok' has been explicitly marked deprecated here
+  125 |     __attribute__((__deprecated__("strtok() is not thread-safe; use strtok_r() instead")));
+      |                    ^
+fftools/opt_common.c:230:21: warning: 'strtok' is deprecated: strtok() is not thread-safe; use strtok_r() instead [-Wdeprecated-declarations]
+  230 |         splitconf = strtok(NULL, "~");
+      |                     ^
+/usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/string.h:125:20: note: 'strtok' has been explicitly marked deprecated here
+  125 |     __attribute__((__deprecated__("strtok() is not thread-safe; use strtok_r() instead")));
+      |                    ^
+AR	libavdevice/libavdevice.a
+AR	libavfilter/libavfilter.a
+AR	libavformat/libavformat.a
+AR	libavcodec/libavcodec.a
+AR	libswresample/libswresample.a
+2 warnings generated.
+AR	libswscale/libswscale.a
+AR	libavutil/libavutil.a
+GZIP	fftools/resources/graph.css.min.gz
+HOSTLD	ffbuild/bin2c
+BIN2C	fftools/resources/graph.html.c
+BIN2C	fftools/resources/graph.css.c
+CC	fftools/resources/graph.html.o
+CC	fftools/resources/graph.css.o
+LD	ffmpeg_g
+STRIP	ffmpeg
+rm fftools/resources/graph.html.gz fftools/resources/graph.css.min.gz fftools/resources/graph.css.c fftools/resources/graph.css.min fftools/resources/graph.html.c
++ /usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip ffmpeg
++ cp ffmpeg /home/runner/work/MeConverter/MeConverter/native-alt/out/libffmpeg.so
+++ basename /usr/local/lib/android/sdk/ndk/30.0.16248370
++ echo 'FFmpeg n8.0 · SVT-AV1 v3.1.0 · Opus 1.5.2 · dav1d 1.5.1 · libvmaf v3.0.0 · NDK 30.0.16248370 · API 29'
++ ls -la /home/runner/work/MeConverter/MeConverter/native-alt/out
+total 23700
+drwxr-xr-x 2 runner runner     4096 Dec 20 14:11 .
+drwxr-xr-x 5 runner runner     4096 Dec 20 14:07 ..
+-rwxr-xr-x 1 runner runner 24255496 Dec 20 14:11 libffmpeg.so
+-rw-r--r-- 1 runner runner      108 Dec 20 14:11 versions.txt
