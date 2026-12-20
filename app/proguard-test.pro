@@ -7,3 +7,8 @@
 -dontwarn org.junit.**
 -keep class com.google.common.** { *; }
 -dontwarn com.google.common.**
+-dontwarn com.google.errorprone.annotations.**
+-dontwarn org.checkerframework.**
+-dontwarn javax.annotation.**
+-dontwarn kotlin.**
+-dontwarn org.hamcrest.**

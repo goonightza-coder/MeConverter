@@ -38,7 +38,7 @@ android {
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            if (relTest) proguardFile("proguard-test.pro")
+            if (relTest) { proguardFile("proguard-test.pro"); testProguardFiles("proguard-test.pro") }
             signingConfig = if (hasKs) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
         }
     }
