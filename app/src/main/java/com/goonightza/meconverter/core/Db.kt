@@ -21,7 +21,7 @@ data class Item(
  * A video is recognised by its fingerprint (size + hash of its first and last 64 KB), not its name,
  * so moving or renaming a video never makes the app convert it twice.
  */
-object Db : SQLiteOpenHelper(appCtxOrNull(), "mc.db", null, 1) {
+object Db : SQLiteOpenHelper(appCtxOrNull(), "mc.db", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE files(id INTEGER PRIMARY KEY AUTOINCREMENT, media_id INTEGER, uri TEXT, path TEXT, name TEXT, rel_path TEXT,
             size INTEGER, dur_ms INTEGER, date_taken INTEGER, fp TEXT, status TEXT, reason TEXT, mode TEXT, over TEXT,
@@ -32,8 +32,31 @@ object Db : SQLiteOpenHelper(appCtxOrNull(), "mc.db", null, 1) {
         db.execSQL("CREATE INDEX i_ofp ON files(out_fp)")
         db.execSQL("CREATE TABLE learn(id INTEGER PRIMARY KEY AUTOINCREMENT, f TEXT, crf INTEGER, vmaf REAL, ts INTEGER)")
         db.execSQL("CREATE TABLE seen(media_id INTEGER PRIMARY KEY, size INTEGER, fp TEXT)")
+        createJobs(db)
     }
-    override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {}
+    private fun createJobs(db: SQLiteDatabase) = db.execSQL("""CREATE TABLE IF NOT EXISTS jobs(item_id INTEGER PRIMARY KEY, dir TEXT, plan TEXT, crf0 INTEGER, vmaf0 REAL,
+        bounds TEXT, crfs TEXT, vmafs TEXT, done TEXT, pct REAL, ts INTEGER, mode TEXT, night INTEGER, fp TEXT)""")
+    override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) { if (o < 2) createJobs(db) }
+
+    // ---- unfinished work: one row per video being converted in pieces (see Convert)
+    private fun jl(s: String?) = s.orEmpty().split(',').mapNotNull { it.toLongOrNull() }
+    fun job(itemId: Long): Job? = readableDatabase.rawQuery("SELECT item_id,dir,plan,crf0,vmaf0,bounds,crfs,vmafs,done,pct,ts,mode,night,fp FROM jobs WHERE item_id=?", arrayOf("$itemId")).use { c ->
+        if (!c.moveToFirst()) null else jobRow(c) }
+    fun jobs(): List<Job> = readableDatabase.rawQuery("SELECT item_id,dir,plan,crf0,vmaf0,bounds,crfs,vmafs,done,pct,ts,mode,night,fp FROM jobs ORDER BY ts DESC", null).use { c ->
+        buildList { while (c.moveToNext()) add(jobRow(c)) } }
+    private fun jobRow(c: Cursor) = Job(c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getInt(3), c.getDouble(4), jl(c.getString(5)),
+        jl(c.getString(6)).map { it.toInt() }, c.getString(7).orEmpty().split(',').mapNotNull { it.toDoubleOrNull() }, jl(c.getString(8)).map { it.toInt() }.toSet(),
+        c.getFloat(9), c.getLong(10), c.getString(11) ?: "", c.getInt(12), c.getString(13) ?: "")
+    @Synchronized fun saveJob(j: Job) {
+        writableDatabase.insertWithOnConflict("jobs", null, ContentValues().apply {
+            put("item_id", j.itemId); put("dir", j.dir); put("plan", j.plan); put("crf0", j.crf0); put("vmaf0", j.vmaf0); put("bounds", j.bounds.joinToString(","))
+            put("crfs", j.crfs.joinToString(",")); put("vmafs", j.vmafs.joinToString(",")); put("done", j.done.sorted().joinToString(",")); put("pct", j.pct)
+            put("ts", j.ts); put("mode", j.mode); put("night", j.night); put("fp", j.fp) }, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+    @Synchronized fun deleteJob(itemId: Long) { writableDatabase.delete("jobs", "item_id=?", arrayOf("$itemId")) }
+    /** Converted files whose original waits to go to the trash (orig_trashed = 2). */
+    fun trashPending(): List<Item> = q("status='done' AND orig_trashed=2", order = "ts ASC")
+    fun trashed(): List<Item> = q("status='done' AND orig_trashed=1", order = "ts DESC")
 
     private fun row(c: Cursor) = Item(
         c.getLong(0), c.getLong(1), c.getString(2) ?: "", c.getString(3) ?: "", c.getString(4) ?: "", c.getString(5) ?: "",
@@ -71,7 +94,11 @@ object Db : SQLiteOpenHelper(appCtxOrNull(), "mc.db", null, 1) {
     fun savedBytes(): Long = readableDatabase.rawQuery("SELECT SUM(size-out_size) FROM files WHERE status='done'", null).use { it.moveToFirst(); it.getLong(0) }
     /** Running entries left by a killed run go back into the queue. */
     @Synchronized fun requeueRunning() { writableDatabase.execSQL("UPDATE files SET status='queued' WHERE status='running'") }
-    @Synchronized fun clearQueue() { writableDatabase.execSQL("DELETE FROM files WHERE status='queued'") }
+    /** Removes waiting entries; entries with unfinished work are kept unless dropWork. */
+    @Synchronized fun clearQueue(dropWork: Boolean) {
+        if (dropWork) writableDatabase.execSQL("DELETE FROM files WHERE status='queued'")
+        else writableDatabase.execSQL("DELETE FROM files WHERE status='queued' AND id NOT IN (SELECT item_id FROM jobs)")
+    }
     @Synchronized fun delete(id: Long) { writableDatabase.delete("files", "id=?", arrayOf("$id")) }
 
     @Volatile private var learnedCache: List<Pair<DoubleArray, Int>>? = null
@@ -90,3 +117,10 @@ object Db : SQLiteOpenHelper(appCtxOrNull(), "mc.db", null, 1) {
 }
 
 private fun appCtxOrNull(): Context = appCtx
+
+/**
+ * A video being converted in pieces. bounds: piece edges in microseconds (n pieces = n edges, the last piece runs to
+ * the end); crfs/vmafs: per piece, -1 / 0 until tested; done: finished pieces.
+ */
+data class Job(val itemId: Long, val dir: String, val plan: String, val crf0: Int, val vmaf0: Double, val bounds: List<Long>, val crfs: List<Int>,
+               val vmafs: List<Double>, val done: Set<Int>, val pct: Float, val ts: Long, val mode: String, val night: Int, val fp: String)

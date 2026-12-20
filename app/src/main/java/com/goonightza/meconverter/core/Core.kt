@@ -108,6 +108,10 @@ object Prefs {
     /** Learned on this phone: false once an Opus track in MP4 could not be read back here (then AAC is used). */
     var opusOk by mutableStateOf(true); private set
     var av1Ok by mutableStateOf(true); private set
+    /** The queue is paused by the user (kept across app restarts). */
+    var paused by mutableStateOf(false); private set
+    /** Move the original to the trash once its new file has passed every check. Off by default. */
+    var autoTrash by mutableStateOf(false); private set
     fun init(ctx: Context) {
         sp = ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE)
         lang = sp.getString("lang", if (Locale.getDefault().language == "th") "th" else "en")!!
@@ -115,6 +119,7 @@ object Prefs {
         place = sp.getString("place", "folder")!!; tree = sp.getString("tree", "")!!; treeName = sp.getString("treeName", "")!!
         quality = sp.getInt("quality", 93); maxShort = sp.getInt("maxShort", 1080)
         opusOk = sp.getBoolean("opusOk", true); av1Ok = sp.getBoolean("av1Ok", true)
+        paused = sp.getBoolean("paused", false); autoTrash = sp.getBoolean("autoTrash", false)
     }
     fun set(key: String, v: Any) {
         when (key) {
@@ -122,6 +127,7 @@ object Prefs {
             "chargingOnly" -> chargingOnly = v as Boolean; "place" -> place = v as String; "tree" -> tree = v as String
             "treeName" -> treeName = v as String; "quality" -> quality = v as Int; "maxShort" -> maxShort = v as Int
             "opusOk" -> opusOk = v as Boolean; "av1Ok" -> av1Ok = v as Boolean
+            "paused" -> paused = v as Boolean; "autoTrash" -> autoTrash = v as Boolean
         }
         sp.edit().apply { when (v) { is String -> putString(key, v); is Int -> putInt(key, v); is Boolean -> putBoolean(key, v); is Long -> putLong(key, v) } }.apply()
     }
@@ -177,7 +183,7 @@ object Diag {
         sb.appendLine("${Build.MANUFACTURER} ${Build.MODEL} · ${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else Build.HARDWARE} · cores ${Runtime.getRuntime().availableProcessors()}")
         sb.appendLine("RAM free ${mi.availMem / 1048576} / ${mi.totalMem / 1048576} MB · storage free ${st.availableBytes / 1073741824} GB")
         sb.appendLine("app files ${dirMb(ctx.filesDir)} MB · cache ${dirMb(ctx.cacheDir)} MB")
-        sb.appendLine("settings: lang=${Prefs.lang} mode=${Prefs.mode} quality=${Prefs.quality} maxShort=${Prefs.maxShort} night=${Prefs.night} chargingOnly=${Prefs.chargingOnly} place=${Prefs.place} opusOk=${Prefs.opusOk} av1Ok=${Prefs.av1Ok}")
+        sb.appendLine("settings: lang=${Prefs.lang} mode=${Prefs.mode} quality=${Prefs.quality} maxShort=${Prefs.maxShort} night=${Prefs.night} chargingOnly=${Prefs.chargingOnly} place=${Prefs.place} opusOk=${Prefs.opusOk} av1Ok=${Prefs.av1Ok} paused=${Prefs.paused} autoTrash=${Prefs.autoTrash}")
         sb.appendLine(extra)
         sb.appendLine(); sb.appendLine("counters")
         sp.all.filterKeys { it.startsWith("c.") }.toSortedMap().forEach { (k, v) -> sb.appendLine("  ${k.drop(2)} $v") }
@@ -203,9 +209,12 @@ class App : Application() {
         appCtx = this
         CrashLog.install(this); NativeStep.init(this)
         Prefs.init(this); Diag.init(this)
+        com.goonightza.meconverter.engine.Jobs.paused = Prefs.paused
         appScope.launchSafe("start") {
             // temporary files from a run that was killed: hidden names in the cache, never the user's videos
             cacheDir.listFiles()?.filter { it.name.startsWith(".") || it.name.startsWith("work") }?.forEach { it.deleteRecursively() }
+            // unfinished-work folders that no queued video needs any more
+            com.goonightza.meconverter.engine.Work.cleanup(this@App)
             Diag.readExitReasons(this@App)
         }
         Diag.count("app.start")

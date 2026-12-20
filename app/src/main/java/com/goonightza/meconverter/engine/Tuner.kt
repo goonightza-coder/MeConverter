@@ -7,12 +7,15 @@ import java.io.File
 import java.util.Locale
 
 /**
- * Finds the largest CRF (smallest file) whose quality still meets the target, by really encoding short pieces of the
- * hardest scenes and scoring them with VMAF against the source. Starts from the predicted CRF, so after some history
- * it needs only one or two tries.
+ * Finds the largest CRF (smallest file) whose quality still meets the target, by really encoding short pieces and
+ * scoring them with VMAF against the source. First for the whole video on its hardest scenes, then (for long videos)
+ * again for each part, so calm parts are squeezed harder than busy ones.
  */
 object Tuner {
     class Result(val crf: Int, val vmaf: Double, val kbps: Double, val tries: Int)
+
+    /** Waits while the queue is paused (and for space/battery/heat when the service sets it). Called between tests. */
+    var gate: suspend () -> Unit = { Convert.gate(0) }
 
     // VMAF pairs frames by timestamp. The test piece (Matroska, millisecond times) and the source round differently,
     // which shifted the pairing by a frame (scores stuck near 70). Both sides are renumbered 0, 1, 2… on one time base.
@@ -29,18 +32,35 @@ object Tuner {
     fun fmt(f: Float) = String.format(Locale.US, "%.3f", f).trimEnd('0').trimEnd('.')
     private fun sec(ms: Long) = String.format(Locale.US, "%.3f", ms / 1000.0)
 
+    /** Whole video: test pieces at the hardest scenes the analyser found. */
     suspend fun run(src: String, info: Info, feat: Feat, plan: Plan, work: File, segments: Int, maxTries: Int, onTry: (Int, Int, Double?) -> Unit): Result? {
-        if (!Ff.has("libvmaf") || !Ff.has("libsvtav1")) { Diag.count("tune.no_vmaf"); return null }
         val segLen = if (info.durMs < 8000) minOf(info.durMs - 200, 4000L).coerceAtLeast(500) else 2000L
         val starts = feat.hardMs.map { (it - segLen / 2).coerceIn(0, (info.durMs - segLen - 100).coerceAtLeast(0)) }
             .distinct().take(if (info.durMs < 8000) 1 else segments).ifEmpty { listOf(0L) }
+        return search(src, plan, starts, segLen, plan.crf, 18, 60, work, maxTries, onTry)
+    }
+
+    /**
+     * One part of a long video (fromMs–toMs): starts just above the whole-video CRF and never goes below it, never more
+     * than 8 above. Tested on the hardest scene inside the part (if the analyser saw one) and its middle.
+     */
+    suspend fun part(src: String, plan: Plan, feat: Feat?, base: Int, fromMs: Long, toMs: Long, work: File, maxTries: Int, onTry: (Int, Int, Double?) -> Unit): Result? {
+        val segLen = 2000L
+        if (toMs - fromMs < segLen * 2) return null
+        val inside = feat?.hardMs?.filter { it in (fromMs + segLen)..(toMs - segLen) }?.take(1).orEmpty()
+        val starts = (inside + listOf((fromMs + toMs) / 2)).map { (it - segLen / 2).coerceIn(fromMs, toMs - segLen) }.distinct()
+        return search(src, plan, starts, segLen, base + 3, base, base + 8, work, maxTries, onTry, strict = true)
+    }
+
+    private suspend fun search(src: String, plan: Plan, starts: List<Long>, segLen: Long, start: Int, lo: Int, hi: Int, work: File, maxTries: Int, onTry: (Int, Int, Double?) -> Unit, strict: Boolean = false): Result? {
+        if (!Ff.has("libvmaf") || !Ff.has("libsvtav1")) { Diag.count("tune.no_vmaf"); return null }
         val chain = chain(plan, false)
         val tested = HashMap<Int, Pair<Double, Double>>()
         suspend fun probe(crf: Int): Pair<Double, Double>? {
             tested[crf]?.let { return it }
             var minV = 101.0; var kb = 0.0
             for ((i, st) in starts.withIndex()) {
-                currentCoroutineContext().ensureActive()
+                gate(); currentCoroutineContext().ensureActive()
                 val enc = File(work, "t_${crf}_$i.mkv")
                 try {
                     val e = Ff.run(listOf("-hide_banner", "-nostdin", "-y", "-ss", sec(st), "-t", sec(segLen), "-i", src, "-an", "-sn", "-dn",
@@ -55,7 +75,7 @@ object Tuner {
             }
             val r = minV to kb / starts.size; tested[crf] = r; return r
         }
-        var c = plan.crf; var pass: Int? = null; var fail: Int? = null; var n = 0
+        var c = start.coerceIn(lo, hi); var pass: Int? = null; var fail: Int? = null; var n = 0
         while (n < maxTries) {
             n++; onTry(n, c, null)
             val r = probe(c) ?: break
@@ -65,11 +85,12 @@ object Tuner {
             val step = (kotlin.math.abs(gap) * 2).toInt().coerceIn(2, 8)
             val next = if (gap >= 0) { pass = maxOf(pass ?: c, c); fail?.let { (c + it) / 2 } ?: (c + step) }
                        else { fail = minOf(fail ?: c, c); pass?.let { (c + it) / 2 } ?: (c - step - 1) }
-            if (next !in 18..60 || next == c || tested.containsKey(next) || (pass != null && fail != null && fail!! - pass!! <= 1)) break
+            if (next !in lo..hi || next == c || tested.containsKey(next) || (pass != null && fail != null && fail!! - pass!! <= 1)) break
             c = next
         }
         Diag.count("tune.tries", n)
-        val best = pass ?: tested.keys.minOrNull()?.let { if (tested[it]!!.first >= plan.target - 3) it else null } ?: return null
+        // a part only moves above the whole-video CRF when a test really passed
+        val best = pass ?: if (strict) return null else tested.keys.minOrNull()?.let { if (tested[it]!!.first >= plan.target - 3) it else null } ?: return null
         val r = tested[best] ?: return null
         return Result(best, r.first, r.second, n)
     }

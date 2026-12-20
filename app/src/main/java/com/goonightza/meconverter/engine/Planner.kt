@@ -80,4 +80,13 @@ object Planner {
     }
 
     fun av1Possible() = Ff.available() && Prefs.av1Ok
+
+    /** Plan as text, so unfinished work resumes with exactly the same settings. */
+    fun enc(p: Plan): String = listOf(p.engine, p.w, p.h, p.fps ?: "", p.crop?.let { "${it.x}:${it.y}:${it.w}:${it.h}" } ?: "", p.stab, p.denoise, p.grain,
+        p.audio, p.aKbps, p.preset, p.crf, p.target, p.hevcBps, p.estBytes, p.kind, p.effShort).joinToString(";")
+    fun dec(s: String): Plan? = try {
+        val f = s.split(';'); if (f.size < 17) null else Plan(null, f[0], f[1].toInt(), f[2].toInt(), f[3].toFloatOrNull(),
+            f[4].takeIf { it.isNotEmpty() }?.split(':')?.map { it.toInt() }?.let { Crop(it[0], it[1], it[2], it[3]) }, f[5].toBoolean(), f[6].toBoolean(), f[7].toInt(),
+            f[8], f[9].toInt(), f[10].toInt(), f[11].toInt(), f[12].toDouble(), f[13].toLong(), f[14].toLong(), f[15], f[16].toInt())
+    } catch (_: Throwable) { null }
 }

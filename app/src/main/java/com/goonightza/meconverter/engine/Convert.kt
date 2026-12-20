@@ -21,6 +21,8 @@ import com.goonightza.meconverter.core.Prefs
 import com.goonightza.meconverter.core.t
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import com.goonightza.meconverter.core.Job
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -38,21 +40,39 @@ data class Outcome(val status: String, val reason: String = "", val outUri: Stri
  */
 object Convert {
     var onStage: (Stage, Float, String) -> Unit = { _, _, _ -> }
+    /**
+     * Called before each step that takes time. Waits while the queue is paused; the service adds waits for free space
+     * (need = bytes the next step may write), battery and heat.
+     */
+    var gate: suspend (Long) -> Unit = { while (Jobs.paused) delay(500) }
 
     private fun sizeOf(ctx: Context, u: Uri): Long = try { ctx.contentResolver.openFileDescriptor(u, "r")?.use { it.statSize } ?: 0L } catch (_: Throwable) { 0L }
-    private fun freeBytes(dir: File) = try { StatFs(dir.path).availableBytes } catch (_: Throwable) { Long.MAX_VALUE }
+    fun freeBytes(dir: File) = try { StatFs(dir.path).availableBytes } catch (_: Throwable) { Long.MAX_VALUE }
+    private fun us(v: Long) = String.format(Locale.US, "%.6f", v / 1e6)
 
     suspend fun run(ctx: Context, it: Item, mode: String, night: Boolean = false): Outcome = withContext(Dispatchers.IO) {
-        val work = File(ctx.cacheDir, "work${it.id}").apply { deleteRecursively(); mkdirs() }
+        val tmp = File(ctx.cacheDir, "work${it.id}").apply { deleteRecursively(); mkdirs() }
         // fingerprint of the source, stored with the result so the same content is never converted twice
         val fp = if (night) it.fp else it.fp.ifEmpty { try { Probe.fingerprint(ctx, Uri.parse(it.uri), it.size.takeIf { s -> s > 0 } ?: sizeOf(ctx, Uri.parse(it.uri)), it.durMs) } catch (_: Throwable) { "" } }
-        try { body(ctx, it.copy(fp = fp), mode, night, work).copy(fp = fp) }
-        catch (e: CancellationException) { throw e }
-        catch (e: Throwable) { CrashLog.record(e, "convert"); Diag.count("convert.fail"); Outcome("failed", t("เกิดข้อผิดพลาด: ", "Error: ") + (e.message ?: e.javaClass.simpleName).take(80), fp = fp) }
-        finally { work.deleteRecursively() }
+        try {
+            val o = body(ctx, it.copy(fp = fp), mode, night, tmp).copy(fp = fp)
+            // finished (done, skipped or failed): its unfinished-work folder is no longer needed
+            Work.drop(ctx, it.id); o
+        }
+        catch (e: CancellationException) { throw e }   // paused, stopped or killed: the pieces stay for next time
+        catch (e: Throwable) { CrashLog.record(e, "convert"); Diag.count("convert.fail"); Work.drop(ctx, it.id)
+            Outcome("failed", t("เกิดข้อผิดพลาด: ", "Error: ") + (e.message ?: e.javaClass.simpleName).take(80), fp = fp) }
+        finally { tmp.deleteRecursively() }
     }
 
-    private suspend fun body(ctx: Context, item: Item, mode: String, night: Boolean, work: File): Outcome {
+    /** Where each piece starts (microseconds). Up to 90 s = one piece; longer = about one minute each, edges between frames. */
+    private fun pieces(info: Info): List<Long> {
+        if (info.durMs <= 90_000) return listOf(0L)
+        val n = kotlin.math.ceil(info.durMs / 60_000.0).toInt(); val d = info.durMs * 1000; val f = info.fps.toDouble()
+        return (0 until n).map { i -> if (i == 0) 0L else { val k = (d.toDouble() * i / n * f / 1e6).toLong(); ((k + 0.5) * 1e6 / f).toLong() } }
+    }
+
+    private suspend fun body(ctx: Context, item: Item, mode: String, night: Boolean, tmp: File): Outcome {
         val uri = Uri.parse(item.uri)
         onStage(Stage.ANALYZE, 0f, "")
         val info = try { Probe.read(ctx, uri) } catch (e: Throwable) { return Outcome("failed", t("เปิดไฟล์นี้ไม่ได้", "Can't open this file")) }
@@ -61,80 +81,175 @@ object Convert {
             if (Db.isOutput(fp)) return Outcome("skipped", t("เป็นไฟล์ที่แอปบีบแล้ว", "Already made by this app"))
             Db.doneFor(fp)?.let { d -> if (d.id != item.id) return Outcome("skipped", t("เคยบีบแล้ว", "Converted before")) }
         }
+        gate(0)
         val has = HashSet<String>().apply { for (n in listOf("deshake", "atadenoise", "libvmaf", "libsvtav1", "libopus")) if (Ff.available() && Ff.has(n)) add(n) }
         val av1 = Planner.av1Possible() && "libsvtav1" in has
-        val feat = if (mode == "fast") null else Analyze.run(ctx, info) { p -> onStage(Stage.ANALYZE, p, "") }
-        val plan = Planner.make(info, feat, mode, com.goonightza.meconverter.engine.Opts.dec(item.over), has, av1)
-        if (plan.skip != null && !night) return Outcome("skipped", plan.skip)
-        // room for the new file and the test pieces
-        if (freeBytes(ctx.cacheDir) < plan.estBytes * 2 + 300_000_000L) return Outcome("failed", t("ที่ว่างในเครื่องไม่พอ", "Not enough free space"))
-        val src = info.path.takeIf { it.isNotEmpty() && File(it).canRead() } ?: run {
-            // a file the app cannot read by path (picked from another app): copy it in first
-            val f = File(work, "src"); ctx.contentResolver.openInputStream(uri)?.use { i -> f.outputStream().use { o -> i.copyTo(o, 1 shl 20) } }; f.path }
-        val out = File(work, "out.mp4")
+        val runMode = if (night) "small" else mode
+        // unfinished work from an earlier run of this same video and mode: continue it
+        var job = Db.job(item.id)?.takeIf { j -> j.mode == runMode && (j.night == 1) == night && j.fp == item.fp && File(j.dir).isDirectory && Planner.dec(j.plan) != null && av1 }
+        if (job == null) Work.drop(ctx, item.id)
+        var feat: Feat? = null
+        var plan: Plan
+        if (job != null) {
+            plan = Planner.dec(job.plan)!!; Diag.count("resume.job")
+            onStage(Stage.ENCODE, job.pct, t("ทำต่อจาก ${(job.pct * 100).toInt()}%", "Resuming from ${(job.pct * 100).toInt()}%"))
+        } else {
+            feat = if (mode == "fast") null else Analyze.run(ctx, info) { p -> onStage(Stage.ANALYZE, p, "") }
+            plan = Planner.make(info, feat, mode, Opts.dec(item.over), has, av1)
+            if (plan.skip != null && !night) return Outcome("skipped", plan.skip)
+        }
+        // room for the new file and the test pieces; the service waits here for space, then the check is repeated
+        val need = plan.estBytes * 2 + 300_000_000L
+        gate(need)
+        if (freeBytes(Work.base(ctx)) < need) return Outcome("failed", t("ที่ว่างในเครื่องไม่พอ", "Not enough free space"))
         var used = plan.engine; var crf = 0; var vmaf = 0.0
+        var out = File(tmp, "out.mp4")
+        var src = info.path.takeIf { it.isNotEmpty() && File(it).canRead() } ?: ""
         if (plan.engine == "av1") {
-            var c = plan.crf
-            if (feat != null) {
-                onStage(Stage.TEST, 0f, "")
-                val tries = if (mode == "small" || night) 6 else 5
-                val r = Tuner.run(src, info, feat, plan, work, if (mode == "small" || night) 3 else 2, tries) { n, crfNow, v ->
-                    onStage(Stage.TEST, (n - 1f + if (v == null) 0.3f else 1f) / tries, "CRF $crfNow" + (v?.let { String.format(Locale.US, " · VMAF %.1f", it) } ?: "")) }
-                if (r != null) { c = r.crf; vmaf = r.vmaf
-                    if (!night) Db.learn(feat.vector(info.bppH264, minOf(plan.w, plan.h)), r.crf, r.vmaf)
-                    val est = (r.kbps * 1000 * info.durMs / 8000 + plan.aKbps * 125L * info.durMs / 1000).toLong()
-                    if (est >= info.size * 0.9 && !night) return Outcome("skipped", t("ประหยัดได้น้อย (ทดสอบแล้ว)", "Little to gain (tested)"))
-                } else c = plan.crf - 4
+            val dir = job?.let { File(it.dir) } ?: Work.dirFor(ctx, item)
+            if (src.isEmpty()) {
+                // a file the app cannot read by path (picked from another app): copied once into the work folder
+                val f = File(dir, "src.bin")
+                if (!f.exists()) { val p = File(dir, "src.part"); ctx.contentResolver.openInputStream(uri)?.use { i -> p.outputStream().use { o -> i.copyTo(o, 1 shl 20) } }; p.renameTo(f) }
+                src = f.path
             }
-            crf = c
-            onStage(Stage.ENCODE, 0f, "")
-            var ok = encodeAv1(src, info, plan, c, out, full = true)
-            if (!ok) { Diag.count("encode.retry_plain"); out.delete(); ok = encodeAv1(src, info, plan, c, out, full = false) }
-            if (!ok) { Diag.count("encode.av1_failed_to_hevc"); used = "hevc" }
+            if (job == null) {
+                var c0 = plan.crf; var v0 = 0.0
+                val ft = feat
+                if (ft != null) {
+                    onStage(Stage.TEST, 0f, "")
+                    val tries = if (mode == "small" || night) 6 else 5
+                    val r = Tuner.run(src, info, ft, plan, dir, if (mode == "small" || night) 3 else 2, tries) { n, crfNow, v ->
+                        onStage(Stage.TEST, (n - 1f + if (v == null) 0.3f else 1f) / tries, "CRF $crfNow" + (v?.let { String.format(Locale.US, " · VMAF %.1f", it) } ?: "")) }
+                    if (r != null) { c0 = r.crf; v0 = r.vmaf
+                        if (!night) Db.learn(ft.vector(info.bppH264, minOf(plan.w, plan.h)), r.crf, r.vmaf)
+                        val est = (r.kbps * 1000 * info.durMs / 8000 + plan.aKbps * 125L * info.durMs / 1000).toLong()
+                        if (est >= info.size * 0.9 && !night) return Outcome("skipped", t("ประหยัดได้น้อย (ทดสอบแล้ว)", "Little to gain (tested)"))
+                    } else c0 = plan.crf - 4
+                }
+                plan = plan.copy(crf = c0)
+                val b = pieces(info)
+                job = Job(item.id, dir.path, Planner.enc(plan), c0, v0, b, List(b.size) { -1 }, List(b.size) { 0.0 }, emptySet(), 0f, System.currentTimeMillis(), runMode, if (night) 1 else 0, item.fp)
+                Db.saveJob(job)
+            }
+            val r = pieceLoop(ctx, src, info, plan, feat, job!!, dir, mode, night)
+            if (r != null) { out = r.first; crf = r.second; vmaf = r.third } else { Diag.count("encode.av1_failed_to_hevc"); used = "hevc"; Work.drop(ctx, item.id); out = File(tmp, "out.mp4") }
         }
         if (used == "hevc") {
             out.delete(); onStage(Stage.ENCODE, 0f, t("ชิปเครื่อง (HEVC)", "Phone chip (HEVC)"))
             Fast.encode(ctx, info, plan.copy(engine = "hevc"), out) { p -> onStage(Stage.ENCODE, p, "") }
         }
         onStage(Stage.VERIFY, 0f, "")
+        val srcForFix = src.ifEmpty { File(tmp, "src").also { f -> if (!f.exists()) ctx.contentResolver.openInputStream(uri)?.use { i -> f.outputStream().use { o -> i.copyTo(o, 1 shl 20) } } }.path }
         when (verify(ctx, out, info, used)) {
             "ok" -> {}
-            "no_av1" -> { Prefs.set("av1Ok", false); Diag.count("verify.no_av1_decoder"); out.delete(); used = "hevc"
+            "no_av1" -> { Prefs.set("av1Ok", false); Diag.count("verify.no_av1_decoder"); used = "hevc"; out = File(tmp, "out_hevc.mp4")
                 Fast.encode(ctx, info, plan.copy(engine = "hevc"), out) { p -> onStage(Stage.ENCODE, p, "") }
                 if (verify(ctx, out, info, used) != "ok") return Outcome("failed", t("ตรวจไฟล์ใหม่ไม่ผ่าน", "New file failed the check")) }
             "no_audio" -> { Prefs.set("opusOk", false); Diag.count("verify.no_opus")
                 // the phone cannot read Opus in MP4: put the source sound back in as AAC, picture untouched
-                val fixed = File(out.parentFile, "fix.mp4")
-                val r = Ff.run(listOf("-hide_banner", "-nostdin", "-y", "-i", out.path, "-i", src, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
+                val fixed = File(tmp, "fix.mp4")
+                val r = Ff.run(listOf("-hide_banner", "-nostdin", "-y", "-i", out.path, "-i", srcForFix, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
                     "-c:a", "aac", "-b:a", "${plan.aKbps * 3 / 2 + 16}k", "-map_metadata", "1", "-movflags", "+faststart", fixed.path), "remux_aac")
                 if (!r.ok || verify(ctx, fixed, info, used) != "ok") return Outcome("failed", t("ตรวจเสียงไม่ผ่าน", "Sound check failed"))
-                out.delete(); fixed.renameTo(out) }
+                out = fixed }
             else -> return Outcome("failed", t("ตรวจไฟล์ใหม่ไม่ผ่าน", "New file failed the check"))
         }
         if (out.length() >= info.size * 0.95 && !night) return Outcome("skipped", t("ไฟล์ใหม่ไม่เล็กลง เก็บไฟล์เดิมไว้", "New file isn't smaller; original kept"))
         onStage(Stage.SAVE, 0f, "")
         val outFp = Probe.fingerprintFile(out, info.durMs)
         val dest = save(ctx, out, info, night, item)
+        // read the saved copy back: only a file that really landed counts as done (and may replace its original)
+        val back = try { Probe.read(ctx, dest).size } catch (_: Throwable) { -1L }
+        if (back != out.length()) { Diag.note("save.readback", "$back vs ${out.length()}"); return Outcome("failed", t("บันทึกไฟล์ใหม่ไม่สำเร็จ", "Saving the new file failed")) }
         Diag.count("convert.ok.$used")
-        return Outcome("done", "", dest.toString(), out.length(), outFp, crf, vmaf, if (used == "av1") "AV1" else "HEVC", plan.w, plan.h, if (night) "small" else mode, info.dw, info.dh, info.codecName)
+        return Outcome("done", "", dest.toString(), out.length(), outFp, crf, vmaf, if (used == "av1") "AV1" else "HEVC", plan.w, plan.h, runMode, info.dw, info.dh, info.codecName)
     }
 
-    private suspend fun encodeAv1(src: String, info: Info, p: Plan, crf: Int, out: File, full: Boolean): Boolean {
-        val sv = buildList { add("tune=0"); if (full && p.grain > 0) { add("film-grain=${p.grain}"); add("film-grain-denoise=1") } }.joinToString(":")
-        val fr = p.fps ?: info.fps
+    /**
+     * Encodes the pieces not done yet, each with its own tested CRF, then joins them with the sound. Every finished piece
+     * is recorded at once, so a pause, a stop or a killed app loses at most the piece in progress.
+     * Returns (file, lowest CRF used, lowest VMAF measured), or null when AV1 cannot be made (caller falls back to HEVC).
+     */
+    private suspend fun pieceLoop(ctx: Context, src: String, info: Info, plan: Plan, feat: Feat?, job0: Job, dir: File, mode: String, night: Boolean): Triple<File, Int, Double>? {
+        var job = job0
+        val b = job.bounds; val n = b.size; val durUs = info.durMs * 1000
+        fun len(i: Int) = (b.getOrNull(i + 1) ?: durUs) - b[i]
+        fun pct(i: Int, frac: Float) = ((job.done.sumOf { len(it) } + len(i) * frac) / durUs.toDouble()).toFloat().coerceIn(0f, 1f)
+        val fr = plan.fps ?: info.fps
+        // sound, once
+        val audio = File(dir, "audio.mka")
+        if (plan.audio != "none" && !audio.exists()) {
+            gate(info.durMs * plan.aKbps.toLong() / 8 + 50_000_000)
+            val part = File(dir, "audio.part")
+            val a = listOf("-hide_banner", "-nostdin", "-y", "-ss", "0", "-i", src, "-vn", "-sn", "-dn", "-map", "0:a:0") +
+                (when (plan.audio) { "opus" -> listOf("-c:a", "libopus", "-b:a", "${plan.aKbps}k"); "aac" -> listOf("-c:a", "aac", "-b:a", "${plan.aKbps}k"); else -> listOf("-c:a", "copy") }) +
+                listOf("-f", "matroska", part.path)
+            if (!Ff.run(a, "audio").ok || !part.renameTo(audio)) { part.delete(); Diag.count("audio.fail"); return null }
+        }
+        var minCrf = Int.MAX_VALUE; var minV = if (job.vmaf0 > 0) job.vmaf0 else 0.0
+        for (i in 0 until n) {
+            val done = File(dir, "piece_%03d.mkv".format(Locale.US, i))
+            if (i in job.done && done.exists()) { Diag.count("resume.piece_skipped"); minCrf = minOf(minCrf, job.crfs[i].takeIf { it > 0 } ?: job.crf0); continue }
+            val est = (plan.estBytes * len(i) / durUs.coerceAtLeast(1)).coerceAtLeast(5_000_000)
+            gate(est * 3 + 200_000_000)
+            // this part's own CRF (long videos only), tested once and remembered
+            var c = job.crfs[i]
+            if (c < 0) {
+                c = job.crf0
+                if (n > 1 && job.vmaf0 > 0) {
+                    onStage(Stage.TEST, pct(i, 0f), t("ช่วง ${i + 1}/$n · ทดสอบ", "Part ${i + 1}/$n · testing"))
+                    val r = Tuner.part(src, plan, feat, job.crf0, b[i] / 1000, (b[i] + len(i)) / 1000, dir, if (mode == "small" || night) 3 else 2) { _, cc, v ->
+                        onStage(Stage.TEST, pct(i, 0f), t("ช่วง ${i + 1}/$n · CRF $cc", "Part ${i + 1}/$n · CRF $cc") + (v?.let { String.format(Locale.US, " · VMAF %.1f", it) } ?: "")) }
+                    if (r != null) { c = r.crf; job = job.copy(vmafs = job.vmafs.toMutableList().also { it[i] = r.vmaf }) }
+                }
+                job = job.copy(crfs = job.crfs.toMutableList().also { it[i] = c }); Db.saveJob(job)
+            }
+            minCrf = minOf(minCrf, c)
+            if (job.vmafs.getOrElse(i) { 0.0 } > 0) minV = if (minV > 0) minOf(minV, job.vmafs[i]) else job.vmafs[i]
+            val label = (if (n > 1) t("ช่วง ${i + 1}/$n · ", "Part ${i + 1}/$n · ") else "") + "AV1 · CRF $c · preset ${plan.preset}"
+            onStage(Stage.ENCODE, pct(i, 0f), label)
+            var ok = encodePiece(src, info, plan, c, b[i], b.getOrNull(i + 1), fr, dir, i, full = true, label = label) { f -> onStage(Stage.ENCODE, pct(i, f), label) }
+            if (!ok) { Diag.count("encode.retry_plain"); ok = encodePiece(src, info, plan, c, b[i], b.getOrNull(i + 1), fr, dir, i, full = false, label = label) { f -> onStage(Stage.ENCODE, pct(i, f), label) } }
+            if (!ok) return null
+            job = job.copy(done = job.done + i, pct = pct(i, 1f), ts = System.currentTimeMillis()); Db.saveJob(job)
+        }
+        if (n > 1) Diag.note("pieces", job.crfs.joinToString(","))
+        // join: pieces in order + sound + the original's dates and place names
+        onStage(Stage.VERIFY, 0f, t("รวมไฟล์", "Joining"))
+        val list = File(dir, "list.txt"); list.writeText((0 until n).joinToString("
+") { "file '" + "piece_%03d.mkv".format(Locale.US, it) + "'" } + "
+")
+        val out = File(dir, "out.mp4"); out.delete()
         val a = ArrayList<String>()
-        a += listOf("-hide_banner", "-nostdin", "-y", "-i", src, "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn")
-        a += listOf("-vf", Tuner.chain(p.copy(stab = p.stab && full, denoise = p.denoise && full), true))
+        a += listOf("-hide_banner", "-nostdin", "-y", "-f", "concat", "-safe", "0", "-i", list.path)
+        val hasA = plan.audio != "none" && audio.exists()
+        if (hasA) a += listOf("-i", audio.path)
+        a += listOf("-i", src, "-map", "0:v:0"); if (hasA) a += listOf("-map", "1:a:0")
+        a += listOf("-map_metadata", if (hasA) "2" else "1", "-c", "copy", "-movflags", "+faststart", "-metadata", "comment=MeConverter ${BuildConfig.VERSION_NAME} AV1 crf ${job.crfs.joinToString("/")}", out.path)
+        if (!Ff.run(a, "join").ok || !out.exists()) { Diag.count("join.fail"); return null }
+        return Triple(out, if (minCrf == Int.MAX_VALUE) job.crf0 else minCrf, minV)
+    }
+
+    /** One piece: [fromUs, toUs) of the source (to the end when toUs is null), written to a .part file then renamed. */
+    private suspend fun encodePiece(src: String, info: Info, p: Plan, crf: Int, fromUs: Long, toUs: Long?, fr: Float, dir: File, i: Int, full: Boolean, @Suppress("UNUSED_PARAMETER") label: String, onP: (Float) -> Unit): Boolean {
+        val sv = buildList { add("tune=0"); if (full && p.grain > 0) { add("film-grain=${p.grain}"); add("film-grain-denoise=1") } }.joinToString(":")
+        // seek to 3 s before the piece (fast), then cut exactly on the source's own frame times
+        val pre = (fromUs - 3_000_000).coerceAtLeast(0)
+        val trim = "trim=start=${us(fromUs - pre)}" + (toUs?.let { ":end=${us(it - pre)}" } ?: "") + ",setpts=PTS-STARTPTS"
+        val part = File(dir, "piece_%03d.part".format(Locale.US, i)); val done = File(dir, "piece_%03d.mkv".format(Locale.US, i))
+        val a = ArrayList<String>()
+        a += listOf("-hide_banner", "-nostdin", "-y", "-ss", us(pre), "-i", src, "-map", "0:v:0", "-an", "-sn", "-dn")
+        a += listOf("-vf", trim + "," + Tuner.chain(p.copy(stab = p.stab && full, denoise = p.denoise && full), true))
         a += listOf("-c:v", "libsvtav1", "-preset", "${p.preset}", "-crf", "$crf", "-g", "${(fr * 10).toInt().coerceIn(30, 600)}", "-svtav1-params", sv)
         when (info.hdr) {
             MediaFormat.COLOR_TRANSFER_ST2084 -> a += listOf("-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc")
             MediaFormat.COLOR_TRANSFER_HLG -> a += listOf("-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc")
         }
-        a += when (p.audio) { "opus" -> listOf("-c:a", "libopus", "-b:a", "${p.aKbps}k"); "aac" -> listOf("-c:a", "aac", "-b:a", "${p.aKbps}k"); "copy" -> listOf("-c:a", "copy"); else -> listOf("-an") }
-        a += listOf("-map_metadata", "0", "-movflags", "+faststart", "-metadata", "comment=MeConverter ${BuildConfig.VERSION_NAME} AV1 crf $crf",
-            "-progress", "pipe:1", "-nostats", out.path)
-        val r = Ff.run(a, "encode_svt", info.durMs * 1000) { pr -> onStage(Stage.ENCODE, pr, "AV1 · CRF $crf · preset ${p.preset}") }
-        return r.ok && out.exists() && out.length() > 1000
+        a += listOf("-progress", "pipe:1", "-nostats", "-f", "matroska", part.path)
+        val r = Ff.run(a, "encode_svt", (toUs ?: (info.durMs * 1000)) - fromUs, onProgress = onP)
+        if (!r.ok || !part.exists() || part.length() < 200) { part.delete(); return false }
+        return part.renameTo(done)
     }
 
     /** The new file must open, be as long as the original, keep its sound, and be decodable by this phone. */

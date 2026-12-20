@@ -37,7 +37,7 @@ import kotlinx.coroutines.launch
 object Jobs {
     var running by mutableStateOf(false)
     var paused by mutableStateOf(false)
-    /** "" · "charge" (waiting for the charger) · "hot" (phone too warm, resting) */
+    /** "" · "charge" (waiting for the charger) · "hot" (phone too warm) · "space" (storage almost full) · "battery" (low, not charging) */
     var waiting by mutableStateOf("")
     var name by mutableStateOf("")
     var stage by mutableStateOf<Stage?>(null)
@@ -66,14 +66,47 @@ class ConvertService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // startForeground first, always: returning before it crashes the app (MeBrown 1.46–1.47 lesson)
         try { startFg(t("เตรียมบีบวิดีโอ…", "Getting ready…"), -1) } catch (e: Throwable) { CrashLog.record(e, "fgs.start"); Diag.count("fgs.start_fail"); stopSelf(); return START_NOT_STICKY }
+        Convert.gate = { need -> gate(need) }
         when (intent?.action) {
-            "pause" -> { Jobs.paused = true; job?.cancel(); job = null; Diag.count("queue.pause") }
-            "stop" -> { Jobs.paused = false; job?.cancel(); job = null; Db.requeueRunning(); stopNow(); return START_NOT_STICKY }
-            else -> Jobs.paused = false
+            // pause: FFmpeg is frozen where it is (nothing is lost); other steps stop at their next check
+            "pause" -> { setPaused(true); Ff.freeze(); try { wake?.release() } catch (_: Throwable) {}; Diag.count("queue.pause")
+                if (job?.isActive != true) job = appScope.launch { loop() }
+                notifyText(pausedText(), -1, paused = true); return START_NOT_STICKY }
+            // stop: the queue and every finished piece stay; the piece in progress is redone next time
+            "stop" -> { setPaused(false); Ff.thaw(); job?.cancel(); job = null; Db.requeueRunning(); Diag.count("queue.stop"); stopNow(); return START_NOT_STICKY }
+            else -> { if (Jobs.paused) Diag.count("queue.resume"); setPaused(false); Ff.thaw(); holdWake() }
         }
-        if (job?.isActive != true && !Jobs.paused) job = appScope.launch { loop() }
-        if (Jobs.paused) { Jobs.running = false; notifyText(t("พักไว้", "Paused"), -1) }
+        if (job?.isActive != true) job = appScope.launch { loop() }
         return START_NOT_STICKY
+    }
+
+    private fun setPaused(p: Boolean) { Jobs.paused = p; Prefs.set("paused", p) }
+    private fun pausedText() = t("พักไว้", "Paused") + (if (Jobs.name.isNotEmpty()) " · ${Jobs.name} ${(Jobs.stagePct * 100).toInt()}%" else "")
+    private fun holdWake() {
+        if (wake?.isHeld == true) return
+        wake = (getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "meconverter:convert").apply { acquire(6 * 3600_000L) }
+    }
+    private fun batteryPct(): Int = try { (getSystemService(BATTERY_SERVICE) as BatteryManager).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) } catch (_: Throwable) { 100 }
+    private var lowBattery = false
+
+    /** Waits while paused, while free space is short, while the battery is low (not charging) and while the phone is hot. */
+    private suspend fun gate(need: Long) {
+        var counted = ""
+        while (true) {
+            if (Jobs.paused) { Jobs.waiting = ""; delay(500); continue }
+            val why = when {
+                need > 0 && Convert.freeBytes(Work.base(this)) < need -> "space"
+                !charging() && batteryPct().let { b -> if (lowBattery) b < 25 else b < 20 } -> { lowBattery = true; "battery" }
+                thermal() >= PowerManager.THERMAL_STATUS_SEVERE -> "hot"
+                else -> { lowBattery = false; "" }
+            }
+            if (why.isEmpty()) { Jobs.waiting = ""; return }
+            Jobs.waiting = why
+            if (counted != why) { Diag.count("queue.wait_$why"); counted = why
+                notifyText(when (why) { "space" -> t("พื้นที่ใกล้เต็ม · พักรอ (ลบไฟล์เพื่อทำต่อ)", "Storage almost full · waiting (free some space)")
+                    "battery" -> t("แบตต่ำ · รอชาร์จ", "Battery low · waiting for the charger"); else -> t("เครื่องร้อน · พักรอ", "Phone is hot · resting") }, -1) }
+            delay(15_000)
+        }
     }
 
     private fun charging() = (getSystemService(BATTERY_SERVICE) as BatteryManager).isCharging
@@ -81,36 +114,39 @@ class ConvertService : Service() {
 
     private suspend fun loop() {
         Jobs.running = true; Jobs.doneThisRun = 0; Jobs.savedThisRun = 0; Jobs.totalThisRun = Db.queued().size
-        wake = (getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "meconverter:convert").apply { acquire(6 * 3600_000L) }
+        if (!Jobs.paused) holdWake()
         Db.requeueRunning()
         try {
             while (true) {
+                gate(0)
                 val night = Db.nextQueued() == null
                 val item = Db.nextQueued() ?: if (Prefs.night) Db.nightPending().firstOrNull() else null
                 if (item == null) break
-                // wait for the charger (setting, and always for the night pass)
+                // wait for the charger (setting, smallest mode, and always for the night pass)
                 while ((Prefs.chargingOnly || night || item.mode == "small") && !charging()) { Jobs.waiting = "charge"; notifyText(t("รอเสียบชาร์จ", "Waiting for the charger"), -1); delay(15_000) }
-                // rest while the phone is hot (severe = 3)
-                while (thermal() >= PowerManager.THERMAL_STATUS_SEVERE) { Jobs.waiting = "hot"; Diag.count("queue.hot_wait"); notifyText(t("เครื่องร้อน · พักรอ", "Phone is hot · resting"), -1); delay(30_000) }
                 Jobs.waiting = ""
-                Jobs.name = item.name; Jobs.night = night; Jobs.stage = Stage.ANALYZE; Jobs.stagePct = 0f; Jobs.detail = ""
+                Jobs.name = item.name; Jobs.night = night; Jobs.stage = Stage.ANALYZE; Jobs.stagePct = Db.job(item.id)?.pct ?: 0f; Jobs.detail = ""
                 if (!night) Db.save(item.copy(status = "running")); Jobs.tick++
                 Convert.onStage = { s, p, d -> Jobs.stage = s; Jobs.stagePct = p; if (d.isNotEmpty()) Jobs.detail = d; notifyStage(item.name, s, p) }
                 val t0 = System.currentTimeMillis()
                 val mode = if (night) "small" else item.mode
                 val o = Convert.run(this, item, mode, night)
+                val saved: com.goonightza.meconverter.core.Item
                 if (night) {
                     // the night pass only replaces the earlier file when it really is smaller
-                    val newer = if (o.status == "done" && o.outSize < item.outSize) item.copy(outUri = o.outUri, outSize = o.outSize, outFp = o.outFp, crf = o.crf, vmaf = o.vmaf,
+                    saved = if (o.status == "done" && o.outSize < item.outSize) item.copy(outUri = o.outUri, outSize = o.outSize, outFp = o.outFp, crf = o.crf, vmaf = o.vmaf,
                         outCodec = o.codec, outW = o.w, outH = o.h, mode = "small", nightDone = 1, ts = System.currentTimeMillis()) else item.copy(nightDone = 1)
-                    Db.save(newer); Diag.count("night.${o.status}")
+                    Diag.count("night.${o.status}")
                 } else {
-                    Db.save(item.copy(status = o.status, reason = o.reason, fp = o.fp.ifEmpty { item.fp }, outUri = o.outUri, outSize = o.outSize, outFp = o.outFp, crf = o.crf, vmaf = o.vmaf,
+                    saved = item.copy(status = o.status, reason = o.reason, fp = o.fp.ifEmpty { item.fp }, outUri = o.outUri, outSize = o.outSize, outFp = o.outFp, crf = o.crf, vmaf = o.vmaf,
                         outCodec = o.codec, outW = o.w, outH = o.h, mode = o.mode.ifEmpty { item.mode }, ts = System.currentTimeMillis(),
-                        srcW = if (o.srcW > 0) o.srcW else item.srcW, srcH = if (o.srcH > 0) o.srcH else item.srcH, srcCodec = o.srcCodec.ifEmpty { item.srcCodec }))
+                        srcW = if (o.srcW > 0) o.srcW else item.srcW, srcH = if (o.srcH > 0) o.srcH else item.srcH, srcCodec = o.srcCodec.ifEmpty { item.srcCodec })
                     if (o.status == "done") { Jobs.savedThisRun += item.size - o.outSize; Library.learnSpeed(mode, System.currentTimeMillis() - t0, item.durMs) }
                     Diag.count("queue.${o.status}")
                 }
+                Db.save(saved)
+                // original to the trash only after every check passed and the new file was saved and read back
+                Originals.mark(saved); Originals.trySilent(this)
                 Jobs.doneThisRun++; Jobs.tick++
                 if (thermal() >= PowerManager.THERMAL_STATUS_MODERATE) delay(20_000)
             }
@@ -120,23 +156,27 @@ class ConvertService : Service() {
         finally {
             Jobs.running = false; Jobs.stage = null; Jobs.waiting = ""; Jobs.tick++
             try { wake?.release() } catch (_: Throwable) {}
-            if (!Jobs.paused) stopNow()
+            // the loop ends only when nothing is left (or on stop): a paused queue keeps waiting inside gate()
+            stopNow()
         }
     }
 
     private fun stopNow() { Jobs.running = false; stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
 
-    /** Android 15+: the daily limit for this kind of work was reached. Stop cleanly; the queue stays. */
-    override fun onTimeout(startId: Int, fgsType: Int) { Diag.count("fgs.timeout"); job?.cancel(); Db.requeueRunning(); stopNow() }
+    /** Android 15+: the daily limit for this kind of work was reached. Stop cleanly; the queue and finished pieces stay. */
+    override fun onTimeout(startId: Int, fgsType: Int) { Diag.count("fgs.timeout"); Ff.thaw(); job?.cancel(); Db.requeueRunning(); stopNow() }
 
-    override fun onDestroy() { job?.cancel(); super.onDestroy() }
+    override fun onDestroy() { Ff.thaw(); job?.cancel(); super.onDestroy() }
 
     // ---- notification
     private val nm get() = getSystemService(NotificationManager::class.java)
-    private fun builder(): Notification.Builder {
+    private fun act(label: String, action: String) = Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_notif), label,
+        PendingIntent.getForegroundService(this, action.hashCode(), Intent(this, ConvertService::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build()
+    private fun builder(paused: Boolean = Jobs.paused): Notification.Builder {
         nm.createNotificationChannel(NotificationChannel("convert", t("การบีบวิดีโอ", "Video conversion"), NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).putExtra("go", "queue"), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return Notification.Builder(this, "convert").setSmallIcon(R.drawable.ic_notif).setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
+            .addAction(if (paused) act(t("ทำต่อ", "Resume"), "resume") else act(t("พัก", "Pause"), "pause")).addAction(act(t("หยุด", "Stop"), "stop"))
     }
     private fun startFg(text: String, pct: Int) {
         val n = builder().setContentTitle("MeConverter").setContentText(text).apply { if (pct >= 0) setProgress(100, pct, false) }.build()
@@ -144,11 +184,12 @@ class ConvertService : Service() {
         startForeground(1, n, type)
     }
     private var lastNote = 0L
-    private fun notifyText(text: String, pct: Int) {
-        val n = builder().setContentTitle("MeConverter").setContentText(text).apply { if (pct >= 0) setProgress(100, pct, false) }.build()
+    private fun notifyText(text: String, pct: Int, paused: Boolean = Jobs.paused) {
+        val n = builder(paused).setContentTitle("MeConverter").setContentText(text).apply { if (pct >= 0) setProgress(100, pct, false) }.build()
         nm.notify(1, n)
     }
     private fun notifyStage(name: String, s: Stage, p: Float) {
+        if (Jobs.paused) return
         val now = System.currentTimeMillis(); if (now - lastNote < 1500) return; lastNote = now
         val st = when (s) { Stage.ANALYZE -> t("วิเคราะห์", "Analysing"); Stage.TEST -> t("ทดสอบคุณภาพ", "Testing quality"); Stage.ENCODE -> t("กำลังบีบ", "Converting")
             Stage.VERIFY -> t("ตรวจไฟล์", "Checking"); Stage.SAVE -> t("บันทึก", "Saving") }

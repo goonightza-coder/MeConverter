@@ -120,6 +120,6 @@ object Library {
     }
 
     /** Android's own "move to trash" request (the user confirms once for the whole list). Android 11+. */
-    fun trashRequest(ctx: Context, uris: List<Uri>): PendingIntent? =
-        if (Build.VERSION.SDK_INT >= 30 && uris.isNotEmpty()) MediaStore.createTrashRequest(ctx.contentResolver, uris, true) else null
+    fun trashRequest(ctx: Context, uris: List<Uri>, trash: Boolean = true): PendingIntent? =
+        if (Build.VERSION.SDK_INT >= 30 && uris.isNotEmpty()) MediaStore.createTrashRequest(ctx.contentResolver, uris, trash) else null
 }

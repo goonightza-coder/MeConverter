@@ -34,6 +34,7 @@ import com.goonightza.meconverter.core.launchSafe
 import com.goonightza.meconverter.core.t
 import com.goonightza.meconverter.engine.ConvertService
 import com.goonightza.meconverter.engine.Jobs
+import com.goonightza.meconverter.engine.Originals
 import com.goonightza.meconverter.engine.Library
 
 sealed class Scr {
@@ -45,6 +46,10 @@ sealed class Scr {
 class Act(
     val startQueue: () -> Unit,
     val trash: (List<Uri>, (Boolean) -> Unit) -> Unit,
+    /** Android's "restore from trash" request. */
+    val restore: (List<Uri>, (Boolean) -> Unit) -> Unit,
+    /** Opens Android's "Media management" permission page for this app. */
+    val manageMedia: () -> Unit,
     val pickVideo: () -> Unit,
     val pickFolder: () -> Unit,
     val go: (Scr) -> Unit,
@@ -105,6 +110,14 @@ private fun App(incoming: Uri?, goQueue: Boolean, consumed: () -> Unit) {
                 if (pi == null) { toast = t("Android เวอร์ชันนี้ย้ายไปถังขยะให้ไม่ได้ ลบเองในแกลเลอรี", "This Android version can't do this; delete them in your gallery"); cb(false) }
                 else { trashCb = cb; trashLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build()) }
             },
+            restore = { uris, cb ->
+                val pi = Library.trashRequest(ctx, uris, trash = false)
+                if (pi == null) cb(false) else { trashCb = cb; trashLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build()) }
+            },
+            manageMedia = {
+                try { ctx.startActivity(Intent(android.provider.Settings.ACTION_REQUEST_MANAGE_MEDIA, Uri.parse("package:" + ctx.packageName))) }
+                catch (_: Throwable) { toast = t("เปิดหน้าตั้งค่านี้ไม่ได้ ให้เปิด ตั้งค่า → แอป → สิทธิ์พิเศษ → จัดการสื่อ", "Open Settings → Apps → Special access → Media management") }
+            },
             pickVideo = { pickLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
             pickFolder = { treeLauncher.launch(null) },
             go = { s -> if (s is Scr.Home || s is Scr.Queue || s is Scr.History || s is Scr.Settings) tab = s; scr = s },
@@ -116,6 +129,29 @@ private fun App(incoming: Uri?, goQueue: Boolean, consumed: () -> Unit) {
     DisposableEffect(owner) {
         val obs = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) granted = ContextCompat.checkSelfPermission(ctx, videoPermission()) == PackageManager.PERMISSION_GRANTED }
         owner.lifecycle.addObserver(obs); onDispose { owner.lifecycle.removeObserver(obs) }
+    }
+    // originals waiting to go to the trash (setting on): ask Android once for all of them while the app is open.
+    // With "Media management" allowed, Android does it without a dialog.
+    var resumes by remember { mutableIntStateOf(0) }
+    DisposableEffect(owner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) resumes++ }
+        owner.lifecycle.addObserver(obs); onDispose { owner.lifecycle.removeObserver(obs) }
+    }
+    var trashBusy by remember { mutableStateOf(false) }
+    LaunchedEffect(Jobs.tick, resumes, granted) {
+        if (!granted || trashBusy || Build.VERSION.SDK_INT < 30) return@LaunchedEffect
+        val pend = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Originals.refresh(ctx); com.goonightza.meconverter.core.Db.trashPending() }
+        if (pend.isEmpty()) return@LaunchedEffect
+        trashBusy = true
+        act.trash(pend.map { Uri.parse(it.uri) }) { ok ->
+            appScope.launchSafe("trash.after") {
+                // declined: the originals stay and are not asked about again (they can be moved from History)
+                if (!ok) pend.forEach { p -> com.goonightza.meconverter.core.Db.get(p.id)?.let { com.goonightza.meconverter.core.Db.save(it.copy(origTrashed = 0)) } }
+                Originals.refresh(ctx); com.goonightza.meconverter.core.Diag.count(if (ok) "trash.batch_ok" else "trash.batch_declined"); Jobs.tick++
+            }
+            if (!ok) toast = t("เก็บต้นฉบับไว้ · ย้ายไปถังขยะเองได้ในหน้าประวัติ", "Originals kept · you can move them from History")
+            trashBusy = false
+        }
     }
     // scan at start and each time the queue finishes, so Home never offers what is already converted
     LaunchedEffect(granted, Jobs.running) { if (granted && !Jobs.running) Library.scan(ctx) }

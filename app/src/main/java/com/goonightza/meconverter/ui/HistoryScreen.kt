@@ -39,6 +39,7 @@ import com.goonightza.meconverter.core.Prefs
 import com.goonightza.meconverter.core.mb
 import com.goonightza.meconverter.core.t
 import com.goonightza.meconverter.engine.Jobs
+import com.goonightza.meconverter.core.launchSafe
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -65,6 +66,11 @@ fun HistoryScreen(act: Act) {
                         act.trash(canTrash.map { Uri.parse(it.uri) }) { ok -> if (ok) { canTrash.forEach { Db.save(it.copy(origTrashed = 1)) }; refresh++ } }
                     }
                 if (canTrash.isNotEmpty()) Txt(t("ไฟล์ในถังขยะกู้คืนได้ภายใน 30 วัน", "Files in the trash can be restored for 30 days"), 12, MUT)
+                // originals in the trash (moved by the app) can come back within Android's 30 days
+                val back = done.filter { it.origTrashed == 1 && System.currentTimeMillis() - it.ts < 30L * 86_400_000 }
+                if (back.isNotEmpty() && Build.VERSION.SDK_INT >= 30) Ghost(t("กู้คืนต้นฉบับ ${back.size} ไฟล์จากถังขยะ", "Restore ${back.size} originals from the trash"), Ic.refresh, modifier = Modifier.fillMaxWidth()) {
+                    act.restore(back.map { Uri.parse(it.uri) }) { ok -> if (ok) com.goonightza.meconverter.core.appScope.launchSafe("restore") { back.forEach { b -> if (!com.goonightza.meconverter.engine.Originals.isTrashed(appCtx(), Uri.parse(b.uri))) Db.save(b.copy(origTrashed = 0)) }; refresh++ } }
+                }
             }
         }
         if (done.isEmpty()) item { Txt(t("ยังไม่มีไฟล์ที่บีบเสร็จ", "Nothing converted yet"), 14, MUT, modifier = Modifier.padding(20.dp)) }
@@ -128,6 +134,9 @@ fun CompareScreen(id: Long, act: Act, onBack: () -> Unit) {
                 try { ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(it.outUri), "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
                 catch (_: Throwable) { act.toast(t("ไม่มีแอปเปิดวิดีโอ", "No app to play videos")) }
             }
+            if (it.origTrashed == 1 && it.mediaId > 0 && Build.VERSION.SDK_INT >= 30) Ghost(t("กู้คืนต้นฉบับจากถังขยะ", "Restore the original from the trash"), Ic.refresh, modifier = Modifier.fillMaxWidth()) {
+                act.restore(listOf(Uri.parse(it.uri))) { ok -> if (ok && !com.goonightza.meconverter.engine.Originals.isTrashed(ctx, Uri.parse(it.uri))) { Db.save(it.copy(origTrashed = 0)); item = it.copy(origTrashed = 0) } }
+            }
             if (it.origTrashed == 0 && it.mediaId > 0 && Build.VERSION.SDK_INT >= 30) {
                 val waitNight = Prefs.night && it.nightDone == 0 && it.mode != "small"
                 if (waitNight) Txt(t("รอบกลางคืนยังต้องใช้ต้นฉบับของไฟล์นี้", "The night pass still needs this original"), 12, MUT)
@@ -143,3 +152,5 @@ fun CompareScreen(id: Long, act: Act, onBack: () -> Unit) {
 
 @Composable private fun Stat(label: String, v: String, m: Modifier) =
     Column(m.clip(RoundedCornerShape(14.dp)).background(CARD).padding(horizontal = 14.dp, vertical = 12.dp)) { Txt(label, 12, MUT, maxLines = 1); Txt(v, 16, INK, FontWeight.Bold, maxLines = 1) }
+
+private fun appCtx() = com.goonightza.meconverter.core.appCtx

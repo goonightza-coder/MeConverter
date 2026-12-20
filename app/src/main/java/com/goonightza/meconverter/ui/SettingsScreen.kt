@@ -29,6 +29,8 @@ import com.goonightza.meconverter.core.mb
 import com.goonightza.meconverter.core.t
 import com.goonightza.meconverter.engine.Ff
 import com.goonightza.meconverter.engine.Library
+import com.goonightza.meconverter.engine.Work
+import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -38,6 +40,16 @@ import java.util.Locale
 @Composable
 fun SettingsScreen(act: Act) {
     var taps by remember { mutableIntStateOf(0) }
+    val ctx = LocalContext.current
+    var media by remember { mutableStateOf(com.goonightza.meconverter.engine.Originals.canSilent(ctx)) }
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(owner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) media = com.goonightza.meconverter.engine.Originals.canSilent(ctx) }
+        owner.lifecycle.addObserver(obs); onDispose { owner.lifecycle.removeObserver(obs) }
+    }
+    var reload by remember { mutableIntStateOf(0) }
+    var jobs by remember { mutableStateOf<List<Triple<com.goonightza.meconverter.core.Job, String, Long>>>(emptyList()) }
+    LaunchedEffect(reload, com.goonightza.meconverter.engine.Jobs.tick) { jobs = withContext(Dispatchers.IO) { Db.jobs().map { j -> Triple(j, Db.get(j.itemId)?.name ?: "?", Work.size(java.io.File(j.dir))) } } }
     Column(Modifier.fillMaxSize()) {
         Header(t("ตั้งค่า", "Settings"))
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -52,6 +64,38 @@ fun SettingsScreen(act: Act) {
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(ACBG).padding(horizontal = 12.dp, vertical = 8.dp))
                 else Txt(t("ปิดอยู่ · เปิดภายหลังได้ แอปจะบีบซ้ำให้เฉพาะไฟล์ที่ต้นฉบับยังอยู่", "Off · you can turn it on later; only files whose original still exists are redone"), 12, MUT)
                 SwitchRow(t("ทำเฉพาะตอนชาร์จ", "Only while charging"), t("ใช้กับทุกโหมด", "For every mode"), Prefs.chargingOnly) { Prefs.set("chargingOnly", it) }
+            }
+            Card(pad = 16.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Ico(Ic.trash, 22.dp, AC)
+                    Column(Modifier.weight(1f)) { Txt(t("ลบต้นฉบับเมื่อบีบเสร็จ", "Delete the original when done"), 15, w = FontWeight.SemiBold)
+                        Txt(t("ย้ายไปถังขยะ กู้คืนได้ 30 วัน", "Moved to the trash, restorable for 30 days"), 12, MUT) }
+                    Switch(Prefs.autoTrash, t("ลบต้นฉบับเมื่อบีบเสร็จ", "Delete the original when done")) { on -> Prefs.set("autoTrash", on); if (on && !media && Build.VERSION.SDK_INT >= 31) act.manageMedia() }
+                }
+                if (Prefs.autoTrash) {
+                    Txt(t("ลบเฉพาะเมื่อไฟล์ใหม่ผ่านการตรวจครบ: เปิดได้ ยาวเท่าเดิม มีเสียง ผ่านเกณฑ์คุณภาพ และบันทึกแล้วอ่านกลับได้ · ไฟล์ที่ข้ามหรือทำไม่สำเร็จไม่ถูกลบ · ถ้าเปิดรอบกลางคืน จะลบหลังรอบกลางคืนเสร็จ",
+                        "Only when the new file passed every check: it opens, same length, sound kept, quality target met, saved and read back · skipped or failed files are never touched · with the night pass on, after the night pass"), 12, ACINK,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(ACBG).padding(horizontal = 12.dp, vertical = 8.dp))
+                    if (Build.VERSION.SDK_INT >= 31) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Txt(if (media) t("สิทธิ์จัดการสื่อ: อนุญาตแล้ว · ลบได้โดยไม่ต้องถาม", "Media management: allowed · no questions asked")
+                            else t("สิทธิ์จัดการสื่อ: ยังไม่อนุญาต · แอปจะถามยืนยันครั้งเดียวเมื่อเปิดแอป", "Media management: not allowed · the app asks once when it is open"), 12, if (media) ACINK else WARNINK, modifier = Modifier.weight(1f))
+                        if (!media) Ghost(t("อนุญาต", "Allow"), color = AC) { act.manageMedia() }
+                    }
+                }
+            }
+            if (jobs.isNotEmpty()) Card(pad = 16.dp) {
+                Txt(t("งานค้าง", "Unfinished work"), 15, w = FontWeight.SemiBold)
+                Txt(t("อยู่ที่ Android/media/com.goonightza.meconverter/งานค้าง · เปิดดูได้ด้วยแอปไฟล์ · ถูกลบเองเมื่อถอนแอป", "In Android/media/com.goonightza.meconverter/งานค้าง · visible in the Files app · removed with the app"), 12, MUT)
+                jobs.forEach { (j, name, size) ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(Modifier.weight(1f)) { Txt(name, 13, maxLines = 1); Txt("${(j.pct * 100).toInt()}% · ${mb(size)}", 12, MUT) }
+                        Txt(t("ลบ", "Delete"), 13, WARNINK, modifier = Modifier.clickable(role = Role.Button) { Work.drop(ctx, j.itemId); Db.delete(j.itemId); reload++ }.padding(10.dp))
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Ghost(t("ทำต่อทั้งหมด", "Resume all"), Ic.play, AC, Modifier.weight(1f)) { act.startQueue(); act.go(Scr.Queue) }
+                    Ghost(t("ลบทั้งหมด", "Delete all"), Ic.trash, WARNINK, Modifier.weight(1f)) { jobs.forEach { (j, _, _) -> Work.drop(ctx, j.itemId); Db.delete(j.itemId) }; reload++ }
+                }
             }
             Card(pad = 16.dp) {
                 Txt(t("เก็บไฟล์ที่บีบแล้วไว้ที่", "Save converted files to"), 15, w = FontWeight.SemiBold)

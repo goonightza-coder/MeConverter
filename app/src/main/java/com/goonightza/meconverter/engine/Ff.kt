@@ -33,6 +33,20 @@ object Ff {
         return name in c
     }
     fun available(): Boolean = bin.exists()
+
+    /** Running FFmpeg processes (normally one). Pause freezes them in place; resume lets them carry on from the same frame. */
+    private val live = java.util.Collections.synchronizedSet(HashSet<Process>())
+    @Volatile var frozen = false; private set
+    private fun pid(p: Process): Int? {
+        try { return (Process::class.java.getMethod("pid").invoke(p) as Number).toInt() } catch (_: Throwable) {}
+        try { var c: Class<*>? = p.javaClass; while (c != null) { try { val f = c.getDeclaredField("pid"); f.isAccessible = true; return f.getInt(p) } catch (_: NoSuchFieldException) { c = c.superclass } } } catch (_: Throwable) {}
+        return Regex("pid=(\\d+)").find(p.toString())?.groupValues?.get(1)?.toIntOrNull()
+    }
+    private fun signal(sig: Int): Int { var n = 0; synchronized(live) { live.forEach { p -> pid(p)?.let { android.os.Process.sendSignal(it, sig); n++ } } }; return n }
+    /** SIGSTOP: the process stops using the CPU but keeps everything it has done. */
+    fun freeze() { frozen = true; val n = signal(19); Diag.count(if (n > 0) "pause.frozen" else "pause.nothing_to_freeze") }
+    /** SIGCONT */
+    fun thaw() { frozen = false; signal(18) }
     fun version(): String = try { appCtx.assets.open("ffmpeg-versions.txt").bufferedReader().readText().trim() } catch (_: Throwable) { "?" }
 
     /**
@@ -43,7 +57,9 @@ object Ff {
         NativeStep.run(step) {
             val t0 = System.currentTimeMillis()
             val p = ProcessBuilder(listOf(bin.path) + args).start()
-            val kill = currentCoroutineContext().job.invokeOnCompletion { if (it != null) p.destroy() }
+            live.add(p); if (frozen) pid(p)?.let { android.os.Process.sendSignal(it, 19) }
+            // a frozen process must be woken before it can be stopped
+            val kill = currentCoroutineContext().job.invokeOnCompletion { if (it != null) { pid(p)?.let { id -> android.os.Process.sendSignal(id, 18) }; p.destroy() } }
             val tail = ArrayDeque<String>(); var vmaf: Double? = null
             val err = Thread {
                 try { p.errorStream.bufferedReader().forEachLine { l ->
@@ -61,7 +77,7 @@ object Ff {
                 Diag.time("ff.$step", System.currentTimeMillis() - t0)
                 if (code != 0) { Diag.count("ff.$step.fail"); CrashLog.note("ffmpeg $step exit $code", (args.filter { !it.startsWith("/") }.joinToString(" ").take(600) + "\n" + text.takeLast(3000))) }
                 Res(code, text, vmaf)
-            } finally { kill.dispose(); if (p.isAlive) p.destroy() }
+            } finally { kill.dispose(); live.remove(p); if (p.isAlive) { pid(p)?.let { android.os.Process.sendSignal(it, 18) }; p.destroy() } }
         }
     }
 }
