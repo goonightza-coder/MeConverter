@@ -33,6 +33,12 @@ Mockups: https://claude.ai/artifact/WEvvKVHkB1fZ6RXVPJyWpa
   setting and keeps the result only if it is smaller. Originals of files waiting for it are not offered for trash.
 - Originals are never deleted by the app: History offers Android's own "move to trash" (restorable for 30 days).
 
+## Emulator test (API 34, ARM code through translation), 20/12/2026: ALL PASS
+- 960×540 30 fps H.264 4.8 MB → AV1 451 KB, VMAF 93.0 (CRF 48 found in 5 tries).
+- 1280×720 60 fps shaky + noisy 9.4 MB → AV1 30 fps, stabilised, 349 KB, VMAF 93.1 (CRF 54).
+- Already-small file skipped (BPP 0.019); same content under another name skipped (fingerprint); duplicate set found;
+  fast mode (HEVC chip) through the queue service: 1.6 MB → 435 KB; every screen opened.
+
 ## Done in 1.0 (emulator-tested; not yet tested on a real phone)
 Home (scan, saving estimate, mode, biggest wins, pick a video), AI analysis screen (switches with per-switch savings,
 real VMAF test), queue, history + before/after compare, settings (night pass, charging only, save location incl.
