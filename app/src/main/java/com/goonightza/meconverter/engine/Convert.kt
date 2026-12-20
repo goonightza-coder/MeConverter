@@ -234,7 +234,9 @@ object Convert {
         val sv = buildList { add("tune=0"); if (full && p.grain > 0) { add("film-grain=${p.grain}"); add("film-grain-denoise=1") } }.joinToString(":")
         // seek to 3 s before the piece (fast), then cut exactly on the source's own frame times
         val pre = (fromUs - 3_000_000).coerceAtLeast(0)
-        val trim = "trim=start=${us(fromUs - pre)}" + (toUs?.let { ":end=${us(it - pre)}" } ?: "") + ",setpts=PTS-STARTPTS"
+        // no setpts here: it would hide the frame rate from the encoder (SVT-AV1 then refuses to start); the join
+        // step lines the pieces up by itself
+        val trim = "trim=start=${us(fromUs - pre)}" + (toUs?.let { ":end=${us(it - pre)}" } ?: "")
         val part = File(dir, "piece_%03d.part".format(Locale.US, i)); val done = File(dir, "piece_%03d.mkv".format(Locale.US, i))
         val a = ArrayList<String>()
         a += listOf("-hide_banner", "-nostdin", "-y", "-ss", us(pre), "-i", src, "-map", "0:v:0", "-an", "-sn", "-dn")

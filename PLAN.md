@@ -44,8 +44,26 @@ Home (scan, saving estimate, mode, biggest wins, pick a video), AI analysis scre
 real VMAF test), queue, history + before/after compare, settings (night pass, charging only, save location incl.
 SD card, quality target, max resolution, language), duplicates, diagnostics (copy report).
 
+## 1.1
+- Pause / resume without losing anything: pause freezes FFmpeg in place (SIGSTOP), resume continues from the same frame.
+  Fast (HEVC) mode finishes the current file, then pauses. The paused state survives an app restart.
+- Resumable after the app is killed, the phone restarts or Android's daily limit: AV1 is made in pieces of about one
+  minute (videos over 90 s); every finished piece is recorded, so at most the piece in progress is redone. Pieces are
+  joined with the sound at the end and the result is checked as before.
+- Unfinished work folder: Android/media/com.goonightza.meconverter/งานค้าง/<id>_<name>/ (visible in the Files app,
+  .nomedia keeps it out of the gallery, removed by Android on uninstall). Deleted when the file is done; leftovers are
+  cleaned at app start; clearing the queue asks keep/delete; paused over 7 days → card to resume or delete;
+  Settings → Unfinished work lists them with size.
+- Per-part quality: each one-minute part of a long video gets its own CRF (tested; never below the whole-video CRF,
+  at most 8 above), so calm parts are squeezed harder.
+- Waits by itself when free space is short, when the battery is below 20 % (not charging, until 25 %) and when hot.
+- Delete the original when done (setting, off by default): only after the new file passed every check and was saved
+  and read back; never for skipped/failed files; after the night pass when that is on. Moved to Android's trash
+  (30 days). With "Media management" allowed it happens without a dialog; otherwise the app asks once for all of
+  them while it is open. History: restore originals from the trash.
+
 ## Not in 1.0
-- Different CRF per scene inside one video (1.0 tunes one CRF per video on its hardest scenes).
+- Different CRF per scene inside one video: since 1.1 per one-minute part (not per scene cut).
 - Removing duplicate frames (FFmpeg's mpdecimate is GPL-only).
 - HDR10 mastering metadata and Dolby Vision are not carried over (HDR transfer and colours are).
 - AV2 (no phone can play it yet).
