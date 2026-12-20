@@ -105,7 +105,7 @@ class ConvertService : Service() {
                         outCodec = o.codec, outW = o.w, outH = o.h, mode = "small", nightDone = 1, ts = System.currentTimeMillis()) else item.copy(nightDone = 1)
                     Db.save(newer); Diag.count("night.${o.status}")
                 } else {
-                    Db.save(item.copy(status = o.status, reason = o.reason, outUri = o.outUri, outSize = o.outSize, outFp = o.outFp, crf = o.crf, vmaf = o.vmaf,
+                    Db.save(item.copy(status = o.status, reason = o.reason, fp = o.fp.ifEmpty { item.fp }, outUri = o.outUri, outSize = o.outSize, outFp = o.outFp, crf = o.crf, vmaf = o.vmaf,
                         outCodec = o.codec, outW = o.w, outH = o.h, mode = o.mode.ifEmpty { item.mode }, ts = System.currentTimeMillis(),
                         srcW = if (o.srcW > 0) o.srcW else item.srcW, srcH = if (o.srcH > 0) o.srcH else item.srcH, srcCodec = o.srcCodec.ifEmpty { item.srcCodec }))
                     if (o.status == "done") { Jobs.savedThisRun += item.size - o.outSize; Library.learnSpeed(mode, System.currentTimeMillis() - t0, item.durMs) }

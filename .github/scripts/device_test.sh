@@ -1,0 +1,24 @@
+#!/bin/bash
+# Emulator test: installs the optimised release build and its test, runs SmokeTest, collects report, screenshots, logs.
+mkdir -p smoke-out
+PKG=com.goonightza.meconverter
+adb install -r -g rel/app-release.apk && adb install -r -g rel/app-release-androidTest.apk || { echo "install failed" > smoke-out/instrument.txt; exit 0; }
+adb shell getprop ro.product.cpu.abilist > smoke-out/abis.txt
+adb logcat -c || true
+adb logcat -v time > smoke-out/logcat.txt 2>&1 & LP=$!
+# the ARM FFmpeg program, run directly from the app's library folder
+D=$(adb shell pm path $PKG | head -1 | tr -d '\r' | sed 's/^package://; s/base\.apk$//')
+adb shell ls -la "${D}lib/arm64/" > smoke-out/ffmpeg_shell.txt 2>&1
+adb shell "${D}lib/arm64/libffmpeg.so" -hide_banner -version 2>&1 | head -5 >> smoke-out/ffmpeg_shell.txt
+echo "=== instrument start $(date +%T)"
+timeout 4800 adb shell am instrument -w -r -e class $PKG.SmokeTest $PKG.test/androidx.test.runner.AndroidJUnitRunner > smoke-out/instrument.txt 2>&1
+echo "=== instrument end $(date +%T)"
+kill $LP 2>/dev/null
+tail -30 smoke-out/instrument.txt
+adb root > /dev/null 2>&1; sleep 3
+adb pull /data/data/$PKG/files/smoke smoke-out/smoke > /dev/null 2>&1
+adb pull /data/data/$PKG/files/crash smoke-out/crash > /dev/null 2>&1
+grep -E "MCTEST|AndroidRuntime|FATAL|$PKG" smoke-out/logcat.txt | tail -3000 > smoke-out/logcat_app.txt
+gzip -9 -f smoke-out/logcat.txt
+cat smoke-out/smoke/report.txt 2>/dev/null | tail -80
+exit 0

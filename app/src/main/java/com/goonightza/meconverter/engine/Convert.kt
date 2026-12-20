@@ -28,9 +28,9 @@ import java.util.Locale
 /** Stage shown on screen while one video is converted. */
 enum class Stage { ANALYZE, TEST, ENCODE, VERIFY, SAVE }
 
-class Outcome(val status: String, val reason: String = "", val outUri: String = "", val outSize: Long = 0, val outFp: String = "",
+data class Outcome(val status: String, val reason: String = "", val outUri: String = "", val outSize: Long = 0, val outFp: String = "",
               val crf: Int = 0, val vmaf: Double = 0.0, val codec: String = "", val w: Int = 0, val h: Int = 0, val mode: String = "",
-              val srcW: Int = 0, val srcH: Int = 0, val srcCodec: String = "")
+              val srcW: Int = 0, val srcH: Int = 0, val srcCodec: String = "", val fp: String = "")
 
 /**
  * One video, start to end: read it, look at it, decide, test, encode, check the result can really be played on this
@@ -39,13 +39,16 @@ class Outcome(val status: String, val reason: String = "", val outUri: String = 
 object Convert {
     var onStage: (Stage, Float, String) -> Unit = { _, _, _ -> }
 
+    private fun sizeOf(ctx: Context, u: Uri): Long = try { ctx.contentResolver.openFileDescriptor(u, "r")?.use { it.statSize } ?: 0L } catch (_: Throwable) { 0L }
     private fun freeBytes(dir: File) = try { StatFs(dir.path).availableBytes } catch (_: Throwable) { Long.MAX_VALUE }
 
     suspend fun run(ctx: Context, it: Item, mode: String, night: Boolean = false): Outcome = withContext(Dispatchers.IO) {
         val work = File(ctx.cacheDir, "work${it.id}").apply { deleteRecursively(); mkdirs() }
-        try { body(ctx, it, mode, night, work) }
+        // fingerprint of the source, stored with the result so the same content is never converted twice
+        val fp = if (night) it.fp else it.fp.ifEmpty { try { Probe.fingerprint(ctx, Uri.parse(it.uri), it.size.takeIf { s -> s > 0 } ?: sizeOf(ctx, Uri.parse(it.uri)), it.durMs) } catch (_: Throwable) { "" } }
+        try { body(ctx, it.copy(fp = fp), mode, night, work).copy(fp = fp) }
         catch (e: CancellationException) { throw e }
-        catch (e: Throwable) { CrashLog.record(e, "convert"); Diag.count("convert.fail"); Outcome("failed", t("เกิดข้อผิดพลาด: ", "Error: ") + (e.message ?: e.javaClass.simpleName).take(80)) }
+        catch (e: Throwable) { CrashLog.record(e, "convert"); Diag.count("convert.fail"); Outcome("failed", t("เกิดข้อผิดพลาด: ", "Error: ") + (e.message ?: e.javaClass.simpleName).take(80), fp = fp) }
         finally { work.deleteRecursively() }
     }
 
@@ -54,7 +57,7 @@ object Convert {
         onStage(Stage.ANALYZE, 0f, "")
         val info = try { Probe.read(ctx, uri) } catch (e: Throwable) { return Outcome("failed", t("เปิดไฟล์นี้ไม่ได้", "Can't open this file")) }
         if (!night) {
-            val fp = item.fp.ifEmpty { try { Probe.fingerprint(ctx, uri, info.size, info.durMs) } catch (_: Throwable) { "" } }
+            val fp = item.fp
             if (Db.isOutput(fp)) return Outcome("skipped", t("เป็นไฟล์ที่แอปบีบแล้ว", "Already made by this app"))
             Db.doneFor(fp)?.let { d -> if (d.id != item.id) return Outcome("skipped", t("เคยบีบแล้ว", "Converted before")) }
         }

@@ -7,3 +7,4 @@ local.properties
 native/
 app/src/main/jniLibs/
 app/src/main/assets/ffmpeg-versions.txt
+app/src/androidTest/assets/

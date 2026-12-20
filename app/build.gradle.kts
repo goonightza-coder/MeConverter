@@ -8,6 +8,8 @@ plugins {
 
 val ksPath: String? = System.getenv("KEYSTORE_FILE")
 val hasKs = ksPath != null && file(ksPath).exists()
+// -PrelTest: emulator test of the optimised release build (R8 on), so what is tested is what ships.
+val relTest = project.hasProperty("relTest")
 
 android {
     namespace = "com.goonightza.meconverter"
@@ -20,6 +22,7 @@ android {
         versionName = "1.0"
         // FFmpeg (SVT-AV1, Opus, dav1d, libvmaf) is built for 64-bit ARM only: every phone from the last years.
         ndk { abiFilters += listOf("arm64-v8a") }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {
         create("release") {
@@ -35,9 +38,11 @@ android {
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (relTest) proguardFile("proguard-test.pro")
             signingConfig = if (hasKs) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
         }
     }
+    if (relTest) testBuildType = "release"
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -64,4 +69,11 @@ dependencies {
     val m3 = "1.5.1"
     implementation("androidx.media3:media3-transformer:$m3"); implementation("androidx.media3:media3-effect:$m3"); implementation("androidx.media3:media3-common:$m3")
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
+    androidTestImplementation(bom)
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
+    if (relTest) "releaseImplementation"("androidx.compose.ui:ui-test-manifest")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test:rules:1.6.1")
 }
