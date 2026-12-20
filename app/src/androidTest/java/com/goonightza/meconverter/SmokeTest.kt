@@ -32,6 +32,9 @@ import com.goonightza.meconverter.engine.Planner
 import com.goonightza.meconverter.engine.Probe
 import com.goonightza.meconverter.ui.MainActivity
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import com.goonightza.meconverter.core.Diag
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -68,7 +71,8 @@ class SmokeTest {
         File(out, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } } catch (e: Throwable) { log("shot $name failed: $e") } }
     private fun tap(text: String) { val n = rule.onAllNodesWithText(text).onLast(); try { n.performScrollTo() } catch (_: Throwable) {}; n.performClick(); rule.waitForIdle(); Thread.sleep(600) }
 
-    private fun convert(asset: String, mode: String, expect: String) = runBlocking {
+    private fun convert(asset: String, mode: String, expect: String): com.goonightza.meconverter.engine.Outcome = convertId(asset, mode, expect).first
+    private fun convertId(asset: String, mode: String, expect: String) = runBlocking {
         val name = "test_" + asset.substringBefore('.') + "_" + mode + ".mp4"
         val u = add(asset, name)
         val info = Probe.read(ctx, u)
@@ -94,9 +98,22 @@ class SmokeTest {
             if (o.vmaf > 0) check("$asset VMAF meets target", o.vmaf >= Prefs.quality - 0.5, "%.2f".format(Locale.US, o.vmaf))
             check("$asset output readable", oi.durMs > 0 && oi.size == o.outSize, "${oi.codecName} ${oi.dw}x${oi.dh} ${oi.fps}fps audio=${oi.aMime} dur ${oi.durMs} vs ${info.durMs}")
             check("$asset smaller", o.outSize < info.size, "${o.outSize * 100 / info.size.coerceAtLeast(1)}%")
+            check("$asset same length", kotlin.math.abs(oi.durMs - info.durMs) <= maxOf(1500L, info.durMs * 3 / 100), "${oi.durMs} vs ${info.durMs}")
         }
-        o
+        o to id
     }
+
+    /** Starts a conversion in the background and returns it with the item id (for pause and kill tests). */
+    private fun startAsync(asset: String, name: String): Pair<kotlinx.coroutines.Deferred<com.goonightza.meconverter.engine.Outcome>, Long> {
+        val u = add(asset, name); val info = Probe.read(ctx, u)
+        log("--- $asset: ${info.dw}x${info.dh} ${info.fps}fps ${info.durMs / 1000}s ${info.size / 1000} KB")
+        val id = Db.save(Item(mediaId = info.mediaId, uri = u.toString(), name = name, size = info.size, durMs = info.durMs, status = "running", mode = "auto", ts = System.currentTimeMillis()))
+        val d = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).async { Convert.run(ctx, Db.get(id)!!, "auto") }
+        return d to id
+    }
+    @Volatile private var curStage: com.goonightza.meconverter.engine.Stage? = null
+    @Volatile private var curPct = 0f
+    private fun watch() { var last = ""; Convert.onStage = { s, pr, d -> curStage = s; curPct = pr; val k = "$s $d"; if (k != last) { last = k; log("  stage $s ${(pr * 100).toInt()}% $d") } } }
 
     @Test fun all() {
         Prefs.set("lang", "en")
@@ -122,7 +139,47 @@ class SmokeTest {
         // 3. duplicates found by the library scan
         runBlocking { Library.scan(ctx) }
         check("duplicate set found", Library.dups.isNotEmpty(), "sets ${Library.dups.size} · videos ${Library.all.size} · candidates ${Library.cand.size} · skipped ${Library.skipped.size}")
-        // 4. the queue service, fast mode (phone's HEVC encoder)
+        // 3b. unfinished work lives in a visible folder kept out of the gallery
+        val base = com.goonightza.meconverter.engine.Work.base(ctx)
+        check("work folder visible (Android/media)", base.path.contains("Android/media"), base.path)
+        check("work folder has .nomedia", File(base, ".nomedia").exists())
+        // 3c. portrait phone video (rotation 90): stays upright
+        val po = convert("p.mp4", "auto", "done")
+        if (po.status == "done") { val oi = Probe.read(ctx, Uri.parse(po.outUri)); check("portrait stays portrait", oi.dw < oi.dh, "${oi.dw}x${oi.dh} rot ${oi.rot}") }
+        // 3d. HDR (HLG): stays HDR
+        val ho = convert("h.mp4", "auto", "done")
+        if (ho.status == "done") { val oi = Probe.read(ctx, Uri.parse(ho.outUri)); check("HDR kept (HLG)", oi.hdr == 7, "transfer ${oi.hdr}") }
+        // 3e. long video: pieces, each part tested on its own
+        val pieces0 = Diag.get("resume.piece_skipped")
+        val (lo, lid) = convertId("l.mp4", "auto", "done")
+        log("part CRFs: " + Diag.noteOf("pieces"))
+        check("long video made in pieces", Diag.noteOf("pieces").split(',').size >= 2, Diag.noteOf("pieces"))
+        check("pieces folder removed when done", Db.job(lid) == null && (base.listFiles()?.none { it.name.startsWith("${lid}_") } ?: true))
+        // 3f. pause: FFmpeg is frozen, progress stays, resume carries on
+        watch()
+        val (d2, _) = startAsync("l2.mp4", "test_l2_pause.mp4")
+        var w = 0; while (w < 900 && !(curStage == com.goonightza.meconverter.engine.Stage.ENCODE && curPct > 0.25f) && !d2.isCompleted) { Thread.sleep(1000); w++ }
+        com.goonightza.meconverter.engine.Jobs.paused = true; com.goonightza.meconverter.engine.Ff.freeze()
+        Thread.sleep(1500); val p1 = curPct; Thread.sleep(8000); val p2 = curPct
+        check("pause freezes progress", p2 - p1 < 0.01f && p1 > 0.2f, "at ${(p1 * 100).toInt()}% -> ${(p2 * 100).toInt()}% after 8 s · frozen ${Diag.get("pause.frozen")}")
+        com.goonightza.meconverter.engine.Jobs.paused = false; com.goonightza.meconverter.engine.Ff.thaw()
+        val o2 = runBlocking { d2.await() }
+        check("resume after pause finishes", o2.status == "done", "${o2.reason} ${o2.outSize / 1000} KB")
+        // 3g. killed in the middle: finished pieces are kept and reused
+        val (d3, id3) = startAsync("l3.mp4", "test_l3_kill.mp4")
+        w = 0; while (w < 1200 && (Db.job(id3)?.done?.isEmpty() != false) && !d3.isCompleted) { Thread.sleep(1000); w++ }
+        runBlocking { d3.cancelAndJoin() }
+        val j3 = Db.job(id3)
+        check("unfinished work kept after a kill", j3 != null && j3.done.isNotEmpty() && File(j3.dir, "piece_000.mkv").exists(), "done ${j3?.done} at ${((j3?.pct ?: 0f) * 100).toInt()}% in ${j3?.dir}")
+        val before = Diag.get("resume.piece_skipped")
+        val o3 = runBlocking { Convert.run(ctx, Db.get(id3)!!, "auto") }
+        check("resumed without redoing finished pieces", o3.status == "done" && Diag.get("resume.piece_skipped") > before, "${o3.status} ${o3.reason} skipped ${Diag.get("resume.piece_skipped") - before}")
+        if (o3.status == "done") { val oi = Probe.read(ctx, Uri.parse(o3.outUri)); val si = Probe.read(ctx, Uri.parse(Db.get(id3)!!.uri))
+            check("resumed file has the full length", kotlin.math.abs(oi.durMs - si.durMs) <= 1500, "${oi.durMs} vs ${si.durMs}") }
+        log("pieces skipped overall ${Diag.get("resume.piece_skipped") - pieces0}")
+        // 4. the queue service, fast mode (phone's HEVC encoder), with "delete the original when done" on
+        Prefs.set("autoTrash", true)
+        log("media management allowed: ${com.goonightza.meconverter.engine.Originals.canSilent(ctx)}")
         val c = add("c.mp4", "test_c_service.mp4")
         Library.enqueueUri(ctx, c, "fast", "")
         rule.runOnUiThread { ConvertService.start(ctx) }
@@ -130,11 +187,20 @@ class SmokeTest {
         while (waited < 600) { Thread.sleep(2000); waited += 2; val row = Db.byUri(c.toString()); if (row != null && row.status !in listOf("queued", "running")) break }
         val row = Db.byUri(c.toString())
         check("service converted c (fast)", row?.status == "done", "${row?.status} ${row?.reason} ${row?.outCodec} ${(row?.size ?: 0) / 1000} KB -> ${(row?.outSize ?: 0) / 1000} KB in ${waited}s")
+        var tw = 0; while (tw < 60 && !com.goonightza.meconverter.engine.Originals.isTrashed(ctx, c)) { Thread.sleep(1000); tw++ }
+        check("original moved to the trash after the checks", com.goonightza.meconverter.engine.Originals.isTrashed(ctx, c), "after ${tw}s · silent ${Diag.get("trash.silent_done")} batch ${Diag.get("trash.batch_ok")} · row ${Db.byUri(c.toString())?.origTrashed}")
+        check("skipped/failed originals untouched", !com.goonightza.meconverter.engine.Originals.isTrashed(ctx, Uri.parse(Db.get(Db.recent(50).first { it.name == "test_e_auto.mp4" }.id)!!.uri)))
         // 5. every screen opens
         runBlocking { Library.scan(ctx) }
         rule.waitForIdle(); shot("02_home_after")
         tap("Queue"); shot("03_queue")
         tap("History"); shot("04_history")
+        // restore the trashed original from History
+        try { rule.waitForIdle(); Thread.sleep(1500); tap("Restore 1 originals from the trash"); var rw = 0
+            while (rw < 30 && com.goonightza.meconverter.engine.Originals.isTrashed(ctx, c)) { Thread.sleep(1000); rw++ }
+            check("original restored from the trash", !com.goonightza.meconverter.engine.Originals.isTrashed(ctx, c), "after ${rw}s")
+        } catch (e: Throwable) { check("restore button", false, e.toString()) }
+        Prefs.set("autoTrash", false)
         try { rule.onAllNodesWithText("test_a_auto.mp4", substring = true).onLast().performClick(); rule.waitForIdle(); Thread.sleep(2500); shot("05_compare"); tap("Keep both") } catch (e: Throwable) { check("compare screen", false, e.toString()) }
         tap("Settings"); shot("06_settings")
         tap("Diagnostics"); Thread.sleep(1500); shot("07_diag")

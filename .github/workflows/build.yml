@@ -114,6 +114,17 @@ jobs:
           ffmpeg -v error -y -f lavfi -i "testsrc2=size=1360x780:rate=60:duration=5" -f lavfi -i "sine=frequency=300:duration=5:sample_rate=48000" -vf "crop=1280:720:40+30*sin(n*1.9):30+25*cos(n*2.7),noise=alls=22:allf=t+u,format=yuv420p" -c:v libx264 -preset veryfast -b:v 14M -c:a aac -b:a 128k -ac 2 -shortest $T/b.mp4
           ffmpeg -v error -y -f lavfi -i "testsrc2=size=640x360:rate=30:duration=5" -f lavfi -i "sine=frequency=500:duration=5:sample_rate=48000" -c:v libx264 -preset veryfast -b:v 3M -pix_fmt yuv420p -c:a aac -b:a 128k -ac 2 -shortest $T/c.mp4
           ffmpeg -v error -y -f lavfi -i "testsrc2=size=640x360:rate=30:duration=5" -f lavfi -i "sine=frequency=600:duration=5:sample_rate=48000" -c:v libx264 -preset veryfast -b:v 120k -pix_fmt yuv420p -c:a aac -b:a 64k -ac 2 -shortest $T/e.mp4
+          # portrait phone video (rotation 90)
+          ffmpeg -v error -y -f lavfi -i "testsrc2=size=1280x720:rate=30:duration=5" -f lavfi -i "sine=frequency=350:duration=5:sample_rate=48000" -c:v libx264 -preset veryfast -b:v 6M -pix_fmt yuv420p -c:a aac -b:a 128k -ac 2 -shortest /tmp/p0.mp4
+          ffmpeg -v error -y -display_rotation 90 -i /tmp/p0.mp4 -c copy $T/p.mp4 || ffmpeg -v error -y -i /tmp/p0.mp4 -c copy -metadata:s:v:0 rotate=90 $T/p.mp4
+          # HDR (HLG, 10-bit HEVC)
+          ffmpeg -v error -y -f lavfi -i "testsrc2=size=1280x720:rate=30:duration=4" -f lavfi -i "sine=frequency=380:duration=4:sample_rate=48000" -vf format=yuv420p10le -c:v libx265 -preset ultrafast -b:v 6M \
+            -color_primaries bt2020 -color_trc arib-std-b67 -colorspace bt2020nc -x265-params "log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc" -tag:v hvc1 -c:a aac -b:a 128k -ac 2 -shortest $T/h.mp4
+          # long videos (pieces, pause, kill and resume), each with different content
+          ffmpeg -v error -y -f lavfi -i "testsrc2=size=320x180:rate=30:duration=150" -f lavfi -i "sine=frequency=420:duration=150:sample_rate=48000" -c:v libx264 -preset veryfast -b:v 1M -pix_fmt yuv420p -c:a aac -b:a 96k -ac 2 -shortest $T/l.mp4
+          ffmpeg -v error -y -f lavfi -i "testsrc=size=320x180:rate=30:duration=130" -f lavfi -i "sine=frequency=460:duration=130:sample_rate=48000" -c:v libx264 -preset veryfast -b:v 1M -pix_fmt yuv420p -c:a aac -b:a 96k -ac 2 -shortest $T/l2.mp4
+          ffmpeg -v error -y -f lavfi -i "testsrc2=size=320x180:rate=30:duration=130,hue=h=120" -f lavfi -i "sine=frequency=520:duration=130:sample_rate=48000" -c:v libx264 -preset veryfast -b:v 1M -pix_fmt yuv420p -c:a aac -b:a 96k -ac 2 -shortest $T/l3.mp4
+          ffprobe -v error -show_entries stream_side_data=rotation:stream=color_transfer -of compact $T/p.mp4 $T/h.mp4 || true
           ls -la $T
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: "8.13" }

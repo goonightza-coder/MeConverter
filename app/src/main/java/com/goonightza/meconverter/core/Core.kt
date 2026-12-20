@@ -146,6 +146,8 @@ object Diag {
     @Synchronized fun time(k: String, ms: Long) {
         if (::sp.isInitialized) sp.edit().putLong("t.$k.s", sp.getLong("t.$k.s", 0) + ms).putInt("t.$k.n", sp.getInt("t.$k.n", 0) + 1).apply()
     }
+    fun get(k: String): Int = if (::sp.isInitialized) sp.getInt("c.$k", 0) else 0
+    fun noteOf(k: String): String = if (::sp.isInitialized) sp.getString("n.$k", "") ?: "" else ""
     fun note(k: String, v: String) { if (::sp.isInitialized) sp.edit().putString("n.$k", v.take(300)).apply() }
 
     fun readExitReasons(ctx: Context) {

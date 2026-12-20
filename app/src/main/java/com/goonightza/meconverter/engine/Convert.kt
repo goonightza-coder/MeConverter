@@ -217,9 +217,7 @@ object Convert {
         if (n > 1) Diag.note("pieces", job.crfs.joinToString(","))
         // join: pieces in order + sound + the original's dates and place names
         onStage(Stage.VERIFY, 0f, t("รวมไฟล์", "Joining"))
-        val list = File(dir, "list.txt"); list.writeText((0 until n).joinToString("
-") { "file '" + "piece_%03d.mkv".format(Locale.US, it) + "'" } + "
-")
+        val list = File(dir, "list.txt"); list.writeText((0 until n).joinToString("\n") { "file '" + "piece_%03d.mkv".format(Locale.US, it) + "'" } + "\n")
         val out = File(dir, "out.mp4"); out.delete()
         val a = ArrayList<String>()
         a += listOf("-hide_banner", "-nostdin", "-y", "-f", "concat", "-safe", "0", "-i", list.path)
