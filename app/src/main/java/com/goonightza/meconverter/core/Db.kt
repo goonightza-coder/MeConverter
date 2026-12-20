@@ -74,10 +74,13 @@ object Db : SQLiteOpenHelper(appCtxOrNull(), "mc.db", null, 1) {
     @Synchronized fun clearQueue() { writableDatabase.execSQL("DELETE FROM files WHERE status='queued'") }
     @Synchronized fun delete(id: Long) { writableDatabase.delete("files", "id=?", arrayOf("$id")) }
 
+    @Volatile private var learnedCache: List<Pair<DoubleArray, Int>>? = null
     @Synchronized fun learn(f: DoubleArray, crf: Int, vmaf: Double) {
+        learnedCache = null
         writableDatabase.insert("learn", null, ContentValues().apply { put("f", f.joinToString(",")); put("crf", crf); put("vmaf", vmaf); put("ts", System.currentTimeMillis()) })
     }
-    fun learned(): List<Pair<DoubleArray, Int>> = readableDatabase.rawQuery("SELECT f,crf FROM learn ORDER BY id DESC LIMIT 400", null).use { c ->
+    fun learned(): List<Pair<DoubleArray, Int>> = learnedCache ?: readLearned().also { learnedCache = it }
+    private fun readLearned(): List<Pair<DoubleArray, Int>> = readableDatabase.rawQuery("SELECT f,crf FROM learn ORDER BY id DESC LIMIT 400", null).use { c ->
         buildList { while (c.moveToNext()) { val f = c.getString(0).split(',').mapNotNull { it.toDoubleOrNull() }.toDoubleArray(); add(f to c.getInt(1)) } } }
 
     fun seen(mediaId: Long, size: Long): String? = readableDatabase.rawQuery("SELECT fp FROM seen WHERE media_id=? AND size=?", arrayOf("$mediaId", "$size")).use { if (it.moveToFirst()) it.getString(0) else null }

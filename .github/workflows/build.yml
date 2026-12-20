@@ -119,7 +119,9 @@ jobs:
         with: { gradle-version: "8.13" }
       - name: Build release app + test (R8 on, like the shipping build)
         run: |
-          gradle -PrelTest assembleRelease assembleReleaseAndroidTest --no-daemon --warning-mode=none 2>&1 | tail -40
+          mkdir -p smoke-out
+          gradle -PrelTest assembleRelease assembleReleaseAndroidTest --no-daemon --warning-mode=none > smoke-out/gradle.txt 2>&1 || true
+          grep -E "^e: |error:|What went wrong|BUILD" -A4 smoke-out/gradle.txt | head -80
           mkdir -p rel && cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/androidTest/release/app-release-androidTest.apk rel/ && ls -la rel
           gradle --stop || true
       - name: Free disk space
