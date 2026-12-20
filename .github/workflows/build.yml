@@ -124,6 +124,8 @@ jobs:
           ffmpeg -v error -y -f lavfi -i "testsrc2=size=320x180:rate=30:duration=150" -f lavfi -i "sine=frequency=420:duration=150:sample_rate=48000" -c:v libx264 -preset veryfast -b:v 1M -pix_fmt yuv420p -c:a aac -b:a 96k -ac 2 -shortest $T/l.mp4
           ffmpeg -v error -y -f lavfi -i "testsrc=size=320x180:rate=30:duration=130" -f lavfi -i "sine=frequency=460:duration=130:sample_rate=48000" -c:v libx264 -preset veryfast -b:v 1M -pix_fmt yuv420p -c:a aac -b:a 96k -ac 2 -shortest $T/l2.mp4
           ffmpeg -v error -y -f lavfi -i "testsrc2=size=320x180:rate=30:duration=130,hue=h=120" -f lavfi -i "sine=frequency=520:duration=130:sample_rate=48000" -c:v libx264 -preset veryfast -b:v 1M -pix_fmt yuv420p -c:a aac -b:a 96k -ac 2 -shortest $T/l3.mp4
+          # a video that belongs to another app (pushed by the shell), for deleting the original in the background
+          ffmpeg -v error -y -f lavfi -i "testsrc2=size=640x360:rate=30:duration=5,hue=h=200" -f lavfi -i "sine=frequency=610:duration=5:sample_rate=48000" -c:v libx264 -preset veryfast -b:v 3M -pix_fmt yuv420p -c:a aac -b:a 128k -ac 2 -shortest /tmp/owned_o.mp4
           ffprobe -v error -show_entries stream_side_data=rotation:stream=color_transfer -of compact $T/p.mp4 $T/h.mp4 || true
           ls -la $T
       - uses: gradle/actions/setup-gradle@v4

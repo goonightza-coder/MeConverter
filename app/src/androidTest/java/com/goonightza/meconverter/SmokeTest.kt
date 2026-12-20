@@ -204,6 +204,26 @@ class SmokeTest {
         try { rule.onAllNodesWithText("test_a_auto.mp4", substring = true).onLast().performClick(); rule.waitForIdle(); Thread.sleep(2500); shot("05_compare"); tap("Keep both") } catch (e: Throwable) { check("compare screen", false, e.toString()) }
         tap("Settings"); shot("06_settings")
         tap("Diagnostics"); Thread.sleep(1500); shot("07_diag")
+        // 6. last (the app goes to the background): a video owned by another app, converted by the service while the
+        // app is not on screen, original moved to the trash with "Media management" and no dialog
+        val owned = ctx.contentResolver.query(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL), arrayOf(MediaStore.MediaColumns._ID),
+            "${MediaStore.MediaColumns.DISPLAY_NAME}=?", arrayOf("owned_o.mp4"), null)?.use { cur -> if (cur.moveToFirst()) android.content.ContentUris.withAppendedId(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL), cur.getLong(0)) else null }
+        check("video from another app found", owned != null)
+        if (owned != null) {
+            Prefs.set("autoTrash", true)
+            Library.enqueueUri(ctx, owned, "fast", "")
+            rule.runOnUiThread { ConvertService.start(ctx) }
+            Thread.sleep(300)
+            InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("input keyevent 3").close()
+            var ow = 0; while (ow < 300) { Thread.sleep(2000); ow += 2; val r = Db.byUri(owned.toString()); if (r != null && r.status !in listOf("queued", "running")) break }
+            val r = Db.byUri(owned.toString())
+            check("background: other app's video converted", r?.status == "done", "${r?.status} ${r?.reason}")
+            var tw2 = 0; while (tw2 < 40 && !com.goonightza.meconverter.engine.Originals.isTrashed(ctx, owned)) { Thread.sleep(1000); tw2++ }
+            val trashed = com.goonightza.meconverter.engine.Originals.isTrashed(ctx, owned)
+            log("background trash of another app's original: ${if (trashed) "DONE" else "waits until the app is opened"} · silent ${Diag.get("trash.silent_done")} silent_fail ${Diag.get("trash.silent_fail")} · row ${Db.byUri(owned.toString())?.origTrashed}")
+            check("other app's original handled (trashed now, or kept pending for the app)", trashed || Db.byUri(owned.toString())?.origTrashed == 2)
+            Prefs.set("autoTrash", false)
+        }
         log("diag:\n" + com.goonightza.meconverter.core.Diag.report(ctx, "test").lines().filter { it.startsWith("  ") || it.contains("crash") }.joinToString("\n"))
         log("RESULT ${if (fails == 0) "ALL PASS" else "$fails FAILED"}")
         assertEquals("failed checks (see report)", 0, fails)
