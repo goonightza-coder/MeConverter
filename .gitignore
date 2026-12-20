@@ -1,0 +1,9 @@
+.gradle/
+build/
+local.properties
+*.jks
+*.keystore
+.idea/
+native/
+app/src/main/jniLibs/
+app/src/main/assets/ffmpeg-versions.txt

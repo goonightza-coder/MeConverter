@@ -1,0 +1,83 @@
+name: build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  # Public repo: GitHub's machines are free. push to main = check build; commit message starting with "release" = GitHub release.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - name: SDK 36
+        run: |
+          SDKM=$(ls -d $ANDROID_HOME/cmdline-tools/*/bin | sort -V | tail -1)/sdkmanager
+          yes | $SDKM --licenses > /dev/null || true
+          $SDKM "platforms;android-36" "build-tools;36.0.0" > /dev/null
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+      # FFmpeg + SVT-AV1 + Opus + dav1d + libvmaf for arm64 Android. Built once, then taken from the cache until the script changes.
+      - uses: actions/cache/restore@v4
+        id: native
+        with:
+          path: native/out
+          key: native-${{ hashFiles('.github/scripts/build_ffmpeg.sh') }}
+      - name: Build FFmpeg (only when the script changed)
+        if: steps.native.outputs.cache-hit != 'true'
+        run: |
+          pip install -q meson ninja
+          set -o pipefail; bash .github/scripts/build_ffmpeg.sh 2>&1 | tee native.log
+      - uses: actions/cache/save@v4
+        if: steps.native.outputs.cache-hit != 'true'
+        with:
+          path: native/out
+          key: native-${{ hashFiles('.github/scripts/build_ffmpeg.sh') }}
+      - name: Put FFmpeg in the app
+        run: |
+          mkdir -p app/src/main/jniLibs/arm64-v8a && cp native/out/libffmpeg.so app/src/main/jniLibs/arm64-v8a/
+          mkdir -p app/src/main/assets && cp native/out/versions.txt app/src/main/assets/ffmpeg-versions.txt
+          ls -la app/src/main/jniLibs/arm64-v8a; cat native/out/versions.txt
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.13" }
+      - name: Privacy check (no telemetry libraries)
+        continue-on-error: true
+        run: |
+          gradle -q :app:dependencies --configuration releaseRuntimeClasspath > /tmp/deps.txt || true
+          grep -iE "firebase|crashlytics|analytics|clearcut|play-services-measurement|datatransport" /tmp/deps.txt && echo "::warning::Possible telemetry dependency" || echo "No telemetry libraries"
+      - name: Keystore
+        env: { KS: "${{ secrets.KEYSTORE_BASE64 }}" }
+        run: |
+          if [ -n "$KS" ]; then echo "$KS" | base64 -d > $RUNNER_TEMP/release.jks; echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> $GITHUB_ENV; else echo "::warning::No KEYSTORE_BASE64 secret: APK is signed with a temporary debug key"; fi
+      - name: Build
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -o pipefail
+          gradle assembleRelease --no-daemon --stacktrace --warning-mode=none 2>&1 | tee gradle.log
+          A=app/build/outputs/apk/release/app-release.apk; ls -la $A
+          unzip -l $A | grep -E "libffmpeg|classes" || true
+          M=$(find app/build/intermediates -name AndroidManifest.xml -path '*merged_manifest*release*' | head -1); grep -o 'uses-permission[^>]*' "$M"
+      - name: Release
+        if: startsWith(github.event.head_commit.message, 'release')
+        run: |
+          V=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          cp app/build/outputs/apk/release/app-release.apk MeConverter-$V.apk
+          gh release create "$V" MeConverter-$V.apk --title "MeConverter $V" --notes "${{ github.event.head_commit.message }}" || gh release upload "$V" MeConverter-$V.apk --clobber
+          echo "https://github.com/${{ github.repository }}/releases/download/$V/MeConverter-$V.apk"
+        env: { GH_TOKEN: "${{ github.token }}" }
+      # Build logs go to the "ci-log" branch so they can be read without signing in.
+      - name: Logs to ci-log branch
+        if: always()
+        run: |
+          mkdir -p /tmp/log && cd /tmp/log
+          { echo "run ${{ github.run_id }} · ${{ github.sha }} · ${{ job.status }}"; } > status.txt
+          [ -f $GITHUB_WORKSPACE/native.log ] && tail -400 $GITHUB_WORKSPACE/native.log > native.txt || true
+          [ -f $GITHUB_WORKSPACE/gradle.log ] && { grep -E "^e: |error:|FAILURE|What went wrong|BUILD" -A3 $GITHUB_WORKSPACE/gradle.log | head -400 > gradle-errors.txt; tail -150 $GITHUB_WORKSPACE/gradle.log > gradle-tail.txt; } || true
+          git init -q && git checkout -q -b ci-log && git add -A && git -c user.email=ci@meconverter -c user.name=ci commit -qm "log ${{ github.sha }}" \
+            && git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" ci-log || true
