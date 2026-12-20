@@ -33,6 +33,7 @@ import com.goonightza.meconverter.core.appScope
 import com.goonightza.meconverter.core.launchSafe
 import com.goonightza.meconverter.core.t
 import com.goonightza.meconverter.engine.ConvertService
+import com.goonightza.meconverter.engine.Jobs
 import com.goonightza.meconverter.engine.Library
 
 sealed class Scr {
@@ -110,7 +111,14 @@ private fun App(incoming: Uri?, goQueue: Boolean, consumed: () -> Unit) {
             toast = { toast = it },
         )
     }
-    LaunchedEffect(granted) { if (granted && Library.scannedAt == 0L) Library.scan(ctx) }
+    // permission may be given in Android's settings while the app is in the background: check again on return
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(owner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) granted = ContextCompat.checkSelfPermission(ctx, videoPermission()) == PackageManager.PERMISSION_GRANTED }
+        owner.lifecycle.addObserver(obs); onDispose { owner.lifecycle.removeObserver(obs) }
+    }
+    // scan at start and each time the queue finishes, so Home never offers what is already converted
+    LaunchedEffect(granted, Jobs.running) { if (granted && !Jobs.running) Library.scan(ctx) }
     LaunchedEffect(incoming, goQueue) { incoming?.let { scr = Scr.Analysis(it) }; if (goQueue) { tab = Scr.Queue; scr = Scr.Queue }; if (incoming != null || goQueue) consumed() }
     LaunchedEffect(toast) { if (toast != null) { kotlinx.coroutines.delay(3500); toast = null } }
     BackHandler(scr != tab || tab != Scr.Home) { scr = if (scr != tab) (if (scr is Scr.Diag) Scr.Settings else tab) else Scr.Home.also { tab = Scr.Home } }

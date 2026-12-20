@@ -2,8 +2,9 @@
 # Emulator test: installs the optimised release build and its test, runs SmokeTest, collects report, screenshots, logs.
 mkdir -p smoke-out
 PKG=com.goonightza.meconverter
-adb install -r -g rel/app-release.apk && adb install -r -g rel/app-release-androidTest.apk || { echo "install failed" > smoke-out/instrument.txt; exit 0; }
-adb shell getprop ro.product.cpu.abilist > smoke-out/abis.txt
+{ adb shell getprop ro.product.cpu.abilist; adb shell getprop ro.dalvik.vm.native.bridge; adb shell ls /system/bin/ | grep -i -E "ndk_translation|houdini"; } > smoke-out/abis.txt 2>&1
+adb install -r -g rel/app-release.apk > smoke-out/install.txt 2>&1 && adb install -r -g rel/app-release-androidTest.apk >> smoke-out/install.txt 2>&1 \
+  || { echo "install failed" > smoke-out/instrument.txt; cat smoke-out/install.txt smoke-out/abis.txt; exit 0; }
 adb logcat -c || true
 adb logcat -v time > smoke-out/logcat.txt 2>&1 & LP=$!
 # the ARM FFmpeg program, run directly from the app's library folder
