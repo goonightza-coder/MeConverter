@@ -76,7 +76,7 @@ jobs:
         if: always()
         run: |
           mkdir -p /tmp/log && cd /tmp/log
-          { echo "run ${{ github.run_id }} · ${{ github.sha }} · ${{ job.status }}"; } > status.txt
+          { echo "run ${{ github.run_id }} · ${{ github.sha }} · ${{ job.status }}"; if [ -n "$KEYSTORE_FILE" ]; then echo "signing: release key (Secrets)"; else echo "signing: TEMPORARY key (no Secrets)"; fi; } > status.txt
           [ -f $GITHUB_WORKSPACE/native.log ] && tail -400 $GITHUB_WORKSPACE/native.log > native.txt || true
           [ -f $GITHUB_WORKSPACE/gradle.log ] && { grep -E "^e: |error:|FAILURE|What went wrong|BUILD" -A3 $GITHUB_WORKSPACE/gradle.log | head -400 > gradle-errors.txt; tail -150 $GITHUB_WORKSPACE/gradle.log > gradle-tail.txt; } || true
           git init -q && git checkout -q -b ci-log && git add -A && git -c user.email=ci@meconverter -c user.name=ci commit -qm "log ${{ github.sha }}" \
