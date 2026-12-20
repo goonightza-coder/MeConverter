@@ -5,14 +5,14 @@
 # Output: native/out/libffmpeg.so (the ffmpeg program; the .so name lets Android unpack it into the app's library folder).
 set -euxo pipefail
 
-OPUS=1.5.2
-SVT=v2.3.0
-DAV1D=1.5.1
-VMAF=v3.0.0
-FF=n7.1.1
+OPUS=${OPUS:-1.5.2}
+SVT=${SVT:-v2.3.0}
+DAV1D=${DAV1D:-1.5.1}
+VMAF=${VMAF:-v3.0.0}
+FF=${FF:-n7.1.1}
 API=29
 
-ROOT=$(pwd)/native
+ROOT=${ROOT:-$(pwd)/native}
 SRC=$ROOT/src; P=$ROOT/prefix; OUT=$ROOT/out
 mkdir -p "$SRC" "$P" "$OUT"
 NDK=${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}

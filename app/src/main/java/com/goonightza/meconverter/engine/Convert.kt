@@ -234,9 +234,10 @@ object Convert {
         val sv = buildList { add("tune=0"); if (full && p.grain > 0) { add("film-grain=${p.grain}"); add("film-grain-denoise=1") } }.joinToString(":")
         // seek to 3 s before the piece (fast), then cut exactly on the source's own frame times
         val pre = (fromUs - 3_000_000).coerceAtLeast(0)
-        // no setpts here: it would hide the frame rate from the encoder (SVT-AV1 then refuses to start); the join
-        // step lines the pieces up by itself
-        val trim = "trim=start=${us(fromUs - pre)}" + (toUs?.let { ":end=${us(it - pre)}" } ?: "")
+        // each piece starts at time 0 (else the join leaves a gap); setpts hides the frame rate from SVT-AV1, so a fixed
+        // frame rate is set again right after (the plan's, or the source's own)
+        val trim = "trim=start=${us(fromUs - pre)}" + (toUs?.let { ":end=${us(it - pre)}" } ?: "") + ",setpts=PTS-STARTPTS" +
+            (if (p.fps == null) ",fps=${Tuner.fmt(info.fps)}" else "")
         val part = File(dir, "piece_%03d.part".format(Locale.US, i)); val done = File(dir, "piece_%03d.mkv".format(Locale.US, i))
         val a = ArrayList<String>()
         a += listOf("-hide_banner", "-nostdin", "-y", "-ss", us(pre), "-i", src, "-map", "0:v:0", "-an", "-sn", "-dn")
@@ -272,7 +273,7 @@ object Convert {
             val probe = MediaFormat.createAudioFormat(m, af.getInteger(MediaFormat.KEY_SAMPLE_RATE), af.getInteger(MediaFormat.KEY_CHANNEL_COUNT))
             if (list.findDecoderForFormat(probe) == null) return "no_audio"
         }
-        if (src.durMs > 0 && kotlin.math.abs(dur - src.durMs) > maxOf(1500L, src.durMs * 3 / 100)) { Diag.note("verify.dur", "$dur vs ${src.durMs}"); return "bad" }
+        if (src.durMs > 0 && kotlin.math.abs(dur - src.durMs) > 1500L + src.durMs * 3 / 1000) { Diag.note("verify.dur", "$dur vs ${src.durMs}"); return "bad" }
         val mr = MediaMetadataRetriever()
         try { mr.setDataSource(f.path); mr.getFrameAtTime(dur * 500, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.recycle() ?: return "bad" }
         catch (_: Throwable) { return "bad" } finally { try { mr.release() } catch (_: Throwable) {} }

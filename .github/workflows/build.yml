@@ -161,3 +161,48 @@ jobs:
           cd smoke-out && git init -q && git checkout -q -b smoke && git add -A && git -c user.email=ci@meconverter -c user.name=ci commit -qm "smoke ${{ github.sha }}" \
             && git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" smoke || true; cd ..
           grep -q "OK (1 test)" smoke-out/instrument.txt || { echo "::error::device test failed"; exit 1; }
+
+  # Experiment (only with [probe] in the commit message): which SVT-AV1 builds handle which picture sizes on Android.
+  probe:
+    if: contains(github.event.head_commit.message, '[probe]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        id: native
+        with:
+          path: native/out
+          key: native-${{ hashFiles('.github/scripts/build_ffmpeg.sh') }}
+      - name: Current FFmpeg (cache miss only)
+        if: steps.native.outputs.cache-hit != 'true'
+        run: pip install -q meson ninja && bash .github/scripts/build_ffmpeg.sh > native.log 2>&1 || { tail -60 native.log; exit 1; }
+      - name: Alternative FFmpeg 8.0 + SVT-AV1 3.1
+        run: |
+          pip install -q meson ninja
+          ROOT=$PWD/native-alt FF=n8.0 SVT=v3.1.0 bash .github/scripts/build_ffmpeg.sh > alt.log 2>&1 || { tail -80 alt.log; echo ALT_BUILD_FAILED; }
+          ls -la native-alt/out || true
+      - name: Source clip
+        run: |
+          command -v ffmpeg > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null; }
+          ffmpeg -v error -y -f lavfi -i "testsrc2=size=1920x1080:rate=30:duration=2" -c:v libx264 -preset veryfast -b:v 8M -pix_fmt yuv420p /tmp/src.mp4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Run on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          ram-size: 4096M
+          cores: 4
+          emulator-options: -no-window -no-metrics -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          script: bash .github/scripts/probe.sh
+      - name: Results to probe branch
+        if: always()
+        run: |
+          mkdir -p probe-out && cp probe.txt probe-out/ 2>/dev/null; tail -60 alt.log > probe-out/alt-build.txt 2>/dev/null || true
+          cd probe-out && git init -q && git checkout -q -b probe && git add -A && git -c user.email=ci@meconverter -c user.name=ci commit -qm "probe ${{ github.sha }}" \
+            && git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" probe || true

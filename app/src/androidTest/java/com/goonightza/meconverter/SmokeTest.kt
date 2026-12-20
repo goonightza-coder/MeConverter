@@ -98,7 +98,7 @@ class SmokeTest {
             if (o.vmaf > 0) check("$asset VMAF meets target", o.vmaf >= Prefs.quality - 0.5, "%.2f".format(Locale.US, o.vmaf))
             check("$asset output readable", oi.durMs > 0 && oi.size == o.outSize, "${oi.codecName} ${oi.dw}x${oi.dh} ${oi.fps}fps audio=${oi.aMime} dur ${oi.durMs} vs ${info.durMs}")
             check("$asset smaller", o.outSize < info.size, "${o.outSize * 100 / info.size.coerceAtLeast(1)}%")
-            check("$asset same length", kotlin.math.abs(oi.durMs - info.durMs) <= maxOf(1500L, info.durMs * 3 / 100), "${oi.durMs} vs ${info.durMs}")
+            check("$asset same length", kotlin.math.abs(oi.durMs - info.durMs) <= 700L, "${oi.durMs} vs ${info.durMs}")
         }
         o to id
     }
@@ -175,7 +175,7 @@ class SmokeTest {
         val o3 = runBlocking { Convert.run(ctx, Db.get(id3)!!, "auto") }
         check("resumed without redoing finished pieces", o3.status == "done" && Diag.get("resume.piece_skipped") > before, "${o3.status} ${o3.reason} skipped ${Diag.get("resume.piece_skipped") - before}")
         if (o3.status == "done") { val oi = Probe.read(ctx, Uri.parse(o3.outUri)); val si = Probe.read(ctx, Uri.parse(Db.get(id3)!!.uri))
-            check("resumed file has the full length", kotlin.math.abs(oi.durMs - si.durMs) <= 1500, "${oi.durMs} vs ${si.durMs}") }
+            check("resumed file has the full length", kotlin.math.abs(oi.durMs - si.durMs) <= 700, "${oi.durMs} vs ${si.durMs}") }
         log("pieces skipped overall ${Diag.get("resume.piece_skipped") - pieces0}")
         // 4. the queue service, fast mode (phone's HEVC encoder), with "delete the original when done" on
         Prefs.set("autoTrash", true)
@@ -201,7 +201,7 @@ class SmokeTest {
             check("original restored from the trash", !com.goonightza.meconverter.engine.Originals.isTrashed(ctx, c), "after ${rw}s")
         } catch (e: Throwable) { check("restore button", false, e.toString()) }
         Prefs.set("autoTrash", false)
-        try { rule.onAllNodesWithText("test_a_auto.mp4", substring = true).onLast().performClick(); rule.waitForIdle(); Thread.sleep(2500); shot("05_compare"); tap("Keep both") } catch (e: Throwable) { check("compare screen", false, e.toString()) }
+        try { rule.onAllNodesWithText("test_c_service.mp4", substring = true).onLast().performClick(); rule.waitForIdle(); Thread.sleep(2500); shot("05_compare"); tap("Keep both") } catch (e: Throwable) { check("compare screen", false, e.toString()) }
         tap("Settings"); shot("06_settings")
         tap("Diagnostics"); Thread.sleep(1500); shot("07_diag")
         // 6. last (the app goes to the background): a video owned by another app, converted by the service while the
