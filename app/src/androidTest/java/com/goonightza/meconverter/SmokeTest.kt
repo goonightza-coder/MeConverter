@@ -71,6 +71,7 @@ class SmokeTest {
         val name = "test_" + asset.substringBefore('.') + "_" + mode + ".mp4"
         val u = add(asset, name)
         val info = Probe.read(ctx, u)
+        check("$asset size known", info.size > 0, "${info.size}")
         log("--- $asset ($mode): ${info.dw}x${info.dh} ${info.fps}fps ${info.codecName} ${info.size / 1000} KB bpp=${"%.3f".format(Locale.US, info.bppH264)} audio=${info.aMime} hdr=${info.hdr}")
         if (mode != "fast") {
             val f = Analyze.run(ctx, info)
@@ -89,8 +90,9 @@ class SmokeTest {
         check("$asset $mode -> $expect", o.status == expect, o.reason)
         if (o.status == "done") {
             val oi = Probe.read(ctx, Uri.parse(o.outUri))
+            if (o.vmaf > 0) check("$asset VMAF meets target", o.vmaf >= Prefs.quality - 0.5, "%.2f".format(Locale.US, o.vmaf))
             check("$asset output readable", oi.durMs > 0 && oi.size == o.outSize, "${oi.codecName} ${oi.dw}x${oi.dh} ${oi.fps}fps audio=${oi.aMime} dur ${oi.durMs} vs ${info.durMs}")
-            check("$asset smaller", o.outSize < info.size, "${o.outSize * 100 / info.size}%")
+            check("$asset smaller", o.outSize < info.size, "${o.outSize * 100 / info.size.coerceAtLeast(1)}%")
         }
         o
     }

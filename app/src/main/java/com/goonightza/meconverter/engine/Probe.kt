@@ -47,6 +47,8 @@ object Probe {
             }
         } catch (_: Throwable) {}
         if (uri.scheme == "file") { val f = File(uri.path!!); name = f.name; size = f.length(); path = f.path }
+        // the media list can report 0 for a file that was just written: ask the file itself
+        if (size <= 0) size = try { ctx.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: 0L } catch (_: Throwable) { 0L }
         val ex = MediaExtractor()
         var w = 0; var h = 0; var rot = 0; var fps = 0f; var vMime = ""; var vBr = 0L; var aMime: String? = null; var aCh = 0; var aBr = 0L; var aN = 0; var hdr = 0; var durUs = 0L
         try {

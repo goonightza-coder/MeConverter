@@ -14,6 +14,8 @@ import java.util.Locale
 object Tuner {
     class Result(val crf: Int, val vmaf: Double, val kbps: Double, val tries: Int)
 
+    // VMAF pairs frames by timestamp. The test piece (Matroska, millisecond times) and the source round differently,
+    // which shifted the pairing by a frame (scores stuck near 70). Both sides are renumbered 0, 1, 2… on one time base.
     /** Picture steps shared by the test encodes and their reference: cut bars, resize, frame rate, 10-bit. */
     fun chain(p: Plan, final: Boolean): String = buildList {
         p.crop?.let { add("crop=${it.w}:${it.h}:${it.x}:${it.y}") }
@@ -46,7 +48,7 @@ object Tuner {
                     if (!e.ok || !enc.exists()) return null
                     kb += enc.length() * 8.0 / segLen
                     val v = Ff.run(listOf("-hide_banner", "-nostdin", "-i", enc.path, "-ss", sec(st), "-t", sec(segLen), "-i", src, "-an",
-                        "-lavfi", "[0:v]setpts=PTS-STARTPTS[d];[1:v]$chain,setpts=PTS-STARTPTS[r];[d][r]libvmaf=n_subsample=2:n_threads=4", "-f", "null", "-"), "vmaf")
+                        "-lavfi", "[0:v]settb=1/1000,setpts=N[d];[1:v]$chain,settb=1/1000,setpts=N[r];[d][r]libvmaf=n_subsample=2:n_threads=4", "-f", "null", "-"), "vmaf")
                     val score = v.vmaf ?: return null
                     minV = minOf(minV, score)
                 } finally { enc.delete() }
