@@ -77,6 +77,7 @@ cat "$P/lib/pkgconfig/libvmaf.pc"
 # --- FFmpeg
 get https://github.com/FFmpeg/FFmpeg/archive/refs/tags/$FF.tar.gz ffmpeg
 cd "$SRC/ffmpeg"
+echo "$FF" > VERSION   # version label from the release tag, not from the app's own git checkout
 ./configure --prefix="$P" --target-os=android --arch=aarch64 --cpu=armv8-a --enable-cross-compile \
   --cc="$CC" --cxx="$CXX" --ar="$TC/bin/llvm-ar" --nm="$TC/bin/llvm-nm" --ranlib="$TC/bin/llvm-ranlib" --strip="$TC/bin/llvm-strip" \
   --sysroot="$TC/sysroot" --pkg-config=pkg-config --pkg-config-flags=--static \

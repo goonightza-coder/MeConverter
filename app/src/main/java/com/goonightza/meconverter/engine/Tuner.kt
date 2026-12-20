@@ -60,9 +60,12 @@ object Tuner {
             n++; onTry(n, c, null)
             val r = probe(c) ?: break
             onTry(n, c, r.first)
-            val next = if (r.first >= plan.target) { pass = maxOf(pass ?: c, c); fail?.let { (c + it) / 2 } ?: (c + 4) }
-                       else { fail = minOf(fail ?: c, c); pass?.let { (c + it) / 2 } ?: (c - 5) }
-            if (next !in 18..55 || next == c || tested.containsKey(next) || (pass != null && fail != null && fail!! - pass!! <= 1)) break
+            // step size follows the distance from the target: far above it = big jump, close = small steps
+            val gap = r.first - plan.target
+            val step = (kotlin.math.abs(gap) * 2).toInt().coerceIn(2, 8)
+            val next = if (gap >= 0) { pass = maxOf(pass ?: c, c); fail?.let { (c + it) / 2 } ?: (c + step) }
+                       else { fail = minOf(fail ?: c, c); pass?.let { (c + it) / 2 } ?: (c - step - 1) }
+            if (next !in 18..60 || next == c || tested.containsKey(next) || (pass != null && fail != null && fail!! - pass!! <= 1)) break
             c = next
         }
         Diag.count("tune.tries", n)

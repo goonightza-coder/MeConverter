@@ -15,6 +15,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
@@ -65,7 +66,7 @@ class SmokeTest {
     }
     private fun shot(name: String) { try { rule.waitForIdle(); val b = rule.onRoot().captureToImage().asAndroidBitmap()
         File(out, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } } catch (e: Throwable) { log("shot $name failed: $e") } }
-    private fun tap(text: String) { rule.onAllNodesWithText(text).onLast().performClick(); rule.waitForIdle(); Thread.sleep(600) }
+    private fun tap(text: String) { val n = rule.onAllNodesWithText(text).onLast(); try { n.performScrollTo() } catch (_: Throwable) {}; n.performClick(); rule.waitForIdle(); Thread.sleep(600) }
 
     private fun convert(asset: String, mode: String, expect: String) = runBlocking {
         val name = "test_" + asset.substringBefore('.') + "_" + mode + ".mp4"

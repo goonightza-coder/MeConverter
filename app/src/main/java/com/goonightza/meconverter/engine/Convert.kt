@@ -77,7 +77,7 @@ object Convert {
             var c = plan.crf
             if (feat != null) {
                 onStage(Stage.TEST, 0f, "")
-                val tries = if (mode == "small" || night) 5 else 4
+                val tries = if (mode == "small" || night) 6 else 5
                 val r = Tuner.run(src, info, feat, plan, work, if (mode == "small" || night) 3 else 2, tries) { n, crfNow, v ->
                     onStage(Stage.TEST, (n - 1f + if (v == null) 0.3f else 1f) / tries, "CRF $crfNow" + (v?.let { String.format(Locale.US, " · VMAF %.1f", it) } ?: "")) }
                 if (r != null) { c = r.crf; vmaf = r.vmaf

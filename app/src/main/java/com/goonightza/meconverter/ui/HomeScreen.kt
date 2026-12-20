@@ -54,7 +54,7 @@ fun HomeScreen(act: Act) {
                     Txt(if (gb >= 10) "${gb.toInt()}" else String.format(Locale.US, "%.1f", gb), 52, AC, FontWeight.Bold)
                     Txt(" GB", 22, INK, FontWeight.SemiBold, Modifier.padding(bottom = 8.dp))
                     Spacer(Modifier.weight(1f))
-                    Txt(t("ใช้เวลา ", "Takes ") + hours(Library.estMs(cand, mode)), 13, MUT, modifier = Modifier.padding(bottom = 10.dp))
+                    if (cand.isNotEmpty()) Txt(t("ใช้เวลา ", "Takes ") + hours(Library.estMs(cand, mode)), 13, MUT, modifier = Modifier.padding(bottom = 10.dp))
                 }
                 if (Library.scanning) { Txt(t("กำลังสแกนวิดีโอ…", "Scanning videos…"), 13, SUB); Bar(Library.progress, 6.dp) }
                 val total = (cand.size + dupExtra + Library.skipped.size).coerceAtLeast(1)

@@ -28,7 +28,7 @@ object Planner {
         val near = all.map { (f, crf) -> var d = 0.0; for (i in v.indices) { val x = v[i] - (f.getOrNull(i) ?: 0.0); d += x * x }; sqrt(d) to crf }.sortedBy { it.first }.take(5)
         var ws = 0.0; var s = 0.0; near.forEach { (d, c) -> val w = 1 / (d + 0.15); ws += w; s += w * c }
         // learned at the target of that time; a stricter target now = a lower CRF
-        return ((s / ws) - (target - 93) * 1.2).roundToInt().coerceIn(18, 55)
+        return ((s / ws) - (target - 93) * 1.2).roundToInt().coerceIn(18, 58)
     }
 
     fun make(info: Info, feat: Feat?, mode: String, o: Opts, has: Set<String>, av1: Boolean = av1Possible()): Plan {
