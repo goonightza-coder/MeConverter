@@ -44,7 +44,7 @@ fun QueueScreen(act: Act) {
     val names = queued.associate { it.id to it.name }
     val left = queued.filter { it.status == "queued" }
     val total = Jobs.doneThisRun + queued.size
-    val etaMs = (left.sumOf { it.durMs } * Library.speed(Prefs.mode)).toLong()
+    val etaMs = (left.sumOf { it.durMs } * Library.speed()).toLong()
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
         item {
@@ -69,13 +69,16 @@ fun QueueScreen(act: Act) {
         }
         item {
             FlowChips {
-                Chip(t("ทำเฉพาะตอนชาร์จ", "Only while charging"), if (Prefs.chargingOnly) ACBG else CARD, if (Prefs.chargingOnly) ACINK else MUT, if (Prefs.chargingOnly) ACLINE else LINE, Ic.bolt) { Prefs.set("chargingOnly", !Prefs.chargingOnly) }
                 if (Jobs.waiting == "charge") Chip(t("รอเสียบชาร์จ", "Waiting for the charger"), WARNBG, WARNINK, Color(0xFF4A3820))
                 if (Jobs.waiting == "hot") Chip(t("เครื่องร้อน · พักรอ", "Phone is hot · resting"), WARNBG, WARNINK, Color(0xFF4A3820))
                 if (Jobs.waiting == "space") Chip(t("พื้นที่ใกล้เต็ม · พักรอ", "Storage almost full · waiting"), WARNBG, WARNINK, Color(0xFF4A3820))
-                if (Jobs.waiting == "battery") Chip(t("แบตต่ำ · รอชาร์จ", "Battery low · waiting"), WARNBG, WARNINK, Color(0xFF4A3820))
-                if (Prefs.night) Chip(t("รอบกลางคืน: เปิด", "Night pass: on"), CARD, SUB, LINE, Ic.moon)
+                if (Jobs.waiting == "battery") Chip(t("แบตต่ำกว่า ${Prefs.batLow}% · พักรอ", "Battery under ${Prefs.batLow}% · waiting"), WARNBG, WARNINK, Color(0xFF4A3820))
+                if (Jobs.measuring > 0) Chip(t("วัดคุณภาพ ${Jobs.measuring} ไฟล์", "Measuring quality · ${Jobs.measuring}"), CARD, SUB, LINE, Ic.check)
             }
+        }
+        // waiting for the charger or a fuller battery: the user can say "go now"
+        if (Jobs.waiting == "charge" || Jobs.waiting == "battery") item {
+            Box(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 14.dp)) { Primary(t("บีบเลยตอนนี้", "Convert now"), Ic.bolt) { ConvertService.start(ctx, "now") } }
         }
         if (old.isNotEmpty()) item {
             Card(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 14.dp), bg = WARNBG, line = Color(0xFF4A3820)) {
@@ -87,23 +90,15 @@ fun QueueScreen(act: Act) {
             }
         }
         if ((Jobs.running || Jobs.paused) && (Jobs.stage != null || Jobs.paused)) item {
-            Card(Modifier.padding(horizontal = 20.dp), bg = if (Jobs.paused) Color(0xFF1B1F27) else CARD) {
-                val pausedJob = if (Jobs.stage == null) work.firstOrNull() else null
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Column(Modifier.weight(1f)) {
-                        Txt((if (Jobs.paused) t("พักไว้ · ", "Paused · ") else "") + (if (Jobs.night) t("รอบกลางคืน · ", "Night pass · ") else "") + (Jobs.name.ifEmpty { pausedJob?.let { names[it.itemId] } ?: "" }), 14, w = FontWeight.Medium, maxLines = 1)
-                        Txt(if (Jobs.paused) t("กดทำต่อแล้วไปต่อจากจุดเดิม ความคืบหน้าไม่หาย", "Resume carries on from here; nothing is lost") else Jobs.detail.ifEmpty { " " }, 12, MUT, maxLines = 2)
-                    }
-                    Txt("${((if (Jobs.stage != null) Jobs.stagePct else pausedJob?.pct ?: 0f) * 100).toInt()}%", 20, if (Jobs.paused) MUT else AC, FontWeight.Bold)
+            Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val active = Jobs.slots.filter { it.stage != null }
+                if (active.isEmpty()) {
+                    val pausedJob = work.firstOrNull()
+                    SlotCard(true, pausedJob?.let { names[it.itemId] } ?: "", t("กดทำต่อแล้วไปต่อจากช่วงที่เสร็จแล้ว", "Resume carries on from the finished parts"), pausedJob?.pct ?: 0f, null)
+                } else active.forEach { sl ->
+                    SlotCard(Jobs.paused, sl.name, if (Jobs.paused) t("กดทำต่อแล้วไปต่อจากช่วงที่เสร็จแล้ว", "Resume carries on from the finished parts") else sl.detail.ifEmpty { " " }, sl.pct, sl.stage)
                 }
-                Bar(if (Jobs.stage != null) Jobs.stagePct else pausedJob?.pct ?: 0f, 6.dp, if (Jobs.paused) MUT else AC)
-                Jobs.stage?.let { st -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(Stage.ANALYZE to t("วิเคราะห์", "Analyse"), Stage.TEST to t("ทดสอบ", "Test"), Stage.ENCODE to t("กำลังบีบ", "Convert"), Stage.VERIFY to t("ตรวจไฟล์", "Check")).forEach { (s, label) ->
-                        val done = s.ordinal < st.ordinal; val now = s == st || (s == Stage.VERIFY && st == Stage.SAVE)
-                        Box(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(if (now) AC else if (done) ACBG else Color(0xFF222934)).padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
-                            Txt((if (done) "✓ " else "") + label, 11, if (now) BG else if (done) ACINK else MUT, if (now) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1) }
-                    }
-                } }
+                if (active.size == 2) Txt(t("บีบ 2 ไฟล์พร้อมกัน (เครื่องนี้ทำแบบนี้ได้เร็วกว่า)", "2 files at once (faster on this phone)"), 12, MUT)
             }
         }
         if (!Jobs.running && left.isEmpty() && recent.isEmpty()) item { Txt(t("คิวว่าง · กลับไปหน้าหลักเพื่อเริ่มบีบ", "Queue is empty · start from Home"), 14, MUT, modifier = Modifier.padding(20.dp)) }
@@ -126,6 +121,26 @@ fun QueueScreen(act: Act) {
         dismissButton = { androidx.compose.material3.TextButton(onClick = { work.forEach { Work.drop(ctx, it.itemId) }; Db.clearQueue(true); askClear = false; Jobs.tick++ }) { Txt(t("ลบทั้งหมด", "Delete all"), 14, WARNINK) } })
 }
 
+@Composable private fun SlotCard(paused: Boolean, name: String, detail: String, pct: Float, st: Stage?) {
+    Card(bg = if (paused) Color(0xFF1B1F27) else CARD) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f)) {
+                Txt((if (paused) t("พักไว้ · ", "Paused · ") else "") + name, 14, w = FontWeight.Medium, maxLines = 1)
+                Txt(detail, 12, MUT, maxLines = 2)
+            }
+            Txt("${(pct * 100).toInt()}%", 20, if (paused) MUT else AC, FontWeight.Bold)
+        }
+        Bar(pct, 6.dp, if (paused) MUT else AC)
+        st?.let { cur -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(Stage.ANALYZE to t("วิเคราะห์", "Analyse"), Stage.ENCODE to t("กำลังบีบ", "Convert"), Stage.VERIFY to t("ตรวจไฟล์", "Check")).forEach { (s, label) ->
+                val done = s.ordinal < cur.ordinal; val now = s == cur || (s == Stage.VERIFY && cur == Stage.SAVE)
+                Box(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(if (now) AC else if (done) ACBG else Color(0xFF222934)).padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+                    Txt((if (done) "✓ " else "") + label, 11, if (now) BG else if (done) ACINK else MUT, if (now) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1) }
+            }
+        } }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable private fun FlowChips(content: @Composable () -> Unit) =
     FlowRow(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
@@ -142,8 +157,8 @@ fun ItemRow(it: Item, onClick: (() -> Unit)?) {
         Column(Modifier.weight(1f)) {
             Txt(it.name, 14, maxLines = 1)
             Txt(when (it.status) {
-                "done" -> "${mb(it.size)} → ${mb(it.outSize)} · ${it.outCodec}" + (if (it.vmaf > 0) " · VMAF %.1f".format(it.vmaf) else "") + (if (it.nightDone == 1 && it.mode == "small") t(" · รอบกลางคืนแล้ว", " · night pass done") else "")
-                "queued" -> mb(it.size) + " · " + when (it.mode) { "fast" -> t("ด่วน", "Fast"); "small" -> t("เล็กสุด", "Smallest"); else -> t("อัตโนมัติ", "Auto") }
+                "done" -> "${mb(it.size)} → ${mb(it.outSize)} · ${it.outCodec}" + when { it.vmaf > 0 -> " · VMAF %.1f".format(java.util.Locale.US, it.vmaf); it.vmaf == -1.0 -> t(" · กำลังวัดคุณภาพ", " · measuring quality"); else -> "" }
+                "queued" -> mb(it.size) + (if (com.goonightza.meconverter.engine.Over.dec(it.over).share) t(" · บีบแล้วส่งต่อ", " · convert and share") else "")
                 "running" -> t("กำลังทำ", "Working")
                 else -> it.reason.ifEmpty { it.status }
             }, 12, MUT, maxLines = 1)

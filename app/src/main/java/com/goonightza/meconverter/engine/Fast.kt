@@ -1,12 +1,24 @@
 package com.goonightza.meconverter.engine
 
 import android.content.Context
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.os.Build
+import androidx.media3.common.ColorInfo
 import androidx.media3.common.Effect
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.Clock
+import androidx.media3.common.util.MediaFormatUtil
+import androidx.media3.effect.Crop
 import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.Presentation
+import androidx.media3.transformer.Codec
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultAssetLoaderFactory
+import androidx.media3.transformer.DefaultCodec
+import androidx.media3.transformer.DefaultDecoderFactory
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -16,6 +28,8 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
+import com.goonightza.meconverter.core.CrashLog
+import com.goonightza.meconverter.core.Diag
 import com.goonightza.meconverter.core.NativeStep
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -23,40 +37,117 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.roundToInt
 
-/** Fast mode: the phone's own HEVC encoder chip through Media3. Seconds to minutes, larger files than AV1. */
+/** Thrown when the user pauses in the middle of a piece: the piece is made again from its start on resume. */
+class PausedEx : Exception("paused")
+
+/**
+ * The phone's own encoder chip, through Media3. The picture goes decoder chip → GPU (drop frames, cut bars, resize,
+ * noise filter, all in one pass) → encoder chip. The decoder and encoder are asked to run as fast as they can, not at
+ * playback speed.
+ */
 object Fast {
-    suspend fun encode(ctx: Context, info: Info, p: Plan, out: File, onP: (Float) -> Unit) {
-        try { once(ctx, info, p, out, onP, toneMap = false) }
-        catch (e: ExportException) {
-            // some phones cannot encode HDR: try again turned into normal (SDR) colours
-            if (info.hdr == 0) throw e
-            out.delete(); once(ctx, info, p, out, onP, toneMap = true)
-        }
+    /** One way to encode: a codec, with or without the app's own encoder settings (B-frames, keyframe gap, frame rate). */
+    data class Way(val mime: String, val tuned: Boolean) {
+        fun enc() = "$mime|$tuned"
+        companion object { fun dec(s: String) = s.split('|').let { Way(it[0], it.getOrNull(1) == "true") } }
     }
 
-    private suspend fun once(ctx: Context, info: Info, p: Plan, out: File, onP: (Float) -> Unit, toneMap: Boolean) = withContext(Dispatchers.Main) {
+    /** Ways to try, best first. A file that one way cannot make is tried the next way instead of being skipped. */
+    fun ways(codec: String): List<Way> {
+        val l = ArrayList<Way>()
+        val tunedOk = com.goonightza.meconverter.core.Prefs.bool("tunedOk", true)
+        fun add(m: String, tuned: Boolean) { if (Caps.encoder(m) != null && l.none { it.mime == m && it.tuned == tuned }) l.add(Way(m, tuned)) }
+        if (tunedOk) add(codec, true); add(codec, false)
+        if (codec == MimeTypes.VIDEO_AV1) { if (tunedOk) add(MimeTypes.VIDEO_H265, true); add(MimeTypes.VIDEO_H265, false) }
+        add(MimeTypes.VIDEO_H264, false)
+        return l
+    }
+
+    /**
+     * One piece [fromUs, toUs) of the video (whole video when fromUs = 0 and toUs = null), picture only, to out.
+     * bps = bits per second for this piece.
+     */
+    suspend fun piece(ctx: Context, info: Info, p: Plan, way: Way, fromUs: Long, toUs: Long?, bps: Long, out: File, onP: (Float) -> Unit) = withContext(Dispatchers.Main) {
         NativeStep.run("encode_hw") {
             val fx = ArrayList<Effect>()
-            fx.add(Presentation.createForWidthAndHeight(p.w, p.h, Presentation.LAYOUT_SCALE_TO_FIT))
+            // drop frames first: fewer frames for everything after it
             p.fps?.let { fx.add(FrameDropEffect.createDefaultFrameDropEffect(it)) }
-            val em = EditedMediaItem.Builder(MediaItem.fromUri(info.uri)).setEffects(Effects(emptyList(), fx)).build()
-            val enc = DefaultEncoderFactory.Builder(ctx.applicationContext)
-                .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(p.hevcBps.toInt()).build())
-                .setEnableFallback(true).build()
+            p.crop?.let { c -> val W = info.dw.toFloat(); val H = info.dh.toFloat()
+                fx.add(Crop(c.x / W * 2 - 1, (c.x + c.w) / W * 2 - 1, 1 - (c.y + c.h) / H * 2, 1 - c.y / H * 2)) }
+            fx.add(Presentation.createForWidthAndHeight(p.w, p.h, Presentation.LAYOUT_SCALE_TO_FIT))
+            if (p.denoise > 0f && p.hdr != "keep") fx.add(Denoise(p.denoise))
+            val mi = MediaItem.Builder().setUri(info.uri).apply {
+                if (fromUs > 0 || toUs != null) setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionUs(fromUs)
+                    .apply { if (toUs != null) setEndPositionUs(toUs) }.build())
+            }.build()
+            val em = EditedMediaItem.Builder(mi).setRemoveAudio(true).setEffects(Effects(emptyList(), fx)).build()
+            val enc = Enc(ctx, bps.toInt().coerceAtLeast(100_000), p.fps ?: info.fps, way.tuned)
+            val dec = DefaultDecoderFactory.Builder(ctx.applicationContext).setShouldConfigureOperatingRate(true).setEnableDecoderFallback(true).build()
             val done = CompletableDeferred<Unit>()
-            val tr = Transformer.Builder(ctx.applicationContext).setVideoMimeType(MimeTypes.VIDEO_H265).setAudioMimeType(MimeTypes.AUDIO_AAC)
-                .setEncoderFactory(enc).addListener(object : Transformer.Listener {
+            val tr = Transformer.Builder(ctx.applicationContext).setVideoMimeType(way.mime).setEncoderFactory(enc)
+                .setAssetLoaderFactory(DefaultAssetLoaderFactory(ctx.applicationContext, dec, Clock.DEFAULT))
+                .addListener(object : Transformer.Listener {
                     override fun onCompleted(composition: Composition, exportResult: ExportResult) { done.complete(Unit) }
                     override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) { done.completeExceptionally(exportException) }
                 }).build()
-            if (toneMap) tr.start(Composition.Builder(EditedMediaItemSequence(em)).setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL).build(), out.path)
-            else tr.start(em, out.path)
+            val comp = Composition.Builder(EditedMediaItemSequence(em))
+                .setHdrMode(if (p.hdr == "sdr") Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL else Composition.HDR_MODE_KEEP_HDR).build()
+            out.delete()
+            tr.start(comp, out.path)
             try {
                 val ph = ProgressHolder()
-                while (!done.isCompleted) { if (tr.getProgress(ph) == Transformer.PROGRESS_STATE_AVAILABLE) onP(ph.progress / 100f); delay(400) }
+                while (!done.isCompleted) {
+                    if (Jobs.paused) { tr.cancel(); out.delete(); throw PausedEx() }
+                    if (tr.getProgress(ph) == Transformer.PROGRESS_STATE_AVAILABLE) onP(ph.progress / 100f)
+                    delay(250)
+                }
                 done.await()
+                Diag.note("encoder", "${enc.used} ${Caps.name(way.mime)}${if (enc.tunedUsed) " tuned" else ""}")
             } catch (e: CancellationException) { tr.cancel(); throw e }
+        }
+    }
+
+    /**
+     * Encoder settings Media3 does not offer: B-frames (smaller files at the same quality on chips that support them),
+     * a keyframe every 10 s, and the real output frame rate (after dropping frames) so the chip spreads the bits
+     * right. Falls back to Media3's own settings if the chip does not accept these.
+     */
+    private class Enc(private val ctx: Context, private val bps: Int, private val fps: Float, private val tuned: Boolean) : Codec.EncoderFactory {
+        private val def = DefaultEncoderFactory.Builder(ctx.applicationContext)
+            .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bps).setiFrameIntervalSeconds(10f).build())
+            .setEnableFallback(true).build()
+        var used = ""; var tunedUsed = false
+        override fun createForAudioEncoding(format: Format): Codec = def.createForAudioEncoding(format)
+        override fun createForVideoEncoding(format: Format): Codec {
+            if (tuned) try { return own(format) } catch (e: Throwable) { Diag.count("enc.tuned_refused"); CrashLog.note("encoder tuned refused", e.toString()) }
+            val c = def.createForVideoEncoding(format); used = c.name; return c
+        }
+        override fun videoNeedsEncoding() = true
+        override fun audioNeedsEncoding() = false
+
+        private fun own(format: Format): Codec {
+            val mime = format.sampleMimeType ?: throw IllegalStateException("no type")
+            if (ColorInfo.isTransferHdr(format.colorInfo)) throw IllegalStateException("hdr: Media3 settings")
+            val e = Caps.encoder(mime) ?: throw IllegalStateException("no encoder")
+            val vc = e.info.getCapabilitiesForType(mime).videoCapabilities
+            if (!vc.isSizeSupported(format.width, format.height)) throw IllegalStateException("size ${format.width}x${format.height}")
+            val f = format.buildUpon().setAverageBitrate(bps).setPeakBitrate(Format.NO_VALUE).setFrameRate(fps).build()
+            val mf = MediaFormatUtil.createMediaFormatFromFormat(f)
+            mf.setInteger(MediaFormat.KEY_BIT_RATE, bps)
+            val ec = e.info.getCapabilitiesForType(mime).encoderCapabilities
+            if (ec.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)) mf.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+            mf.setInteger(MediaFormat.KEY_FRAME_RATE, fps.roundToInt().coerceAtLeast(1))
+            mf.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            mf.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL, 10f)
+            mf.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 2)
+            // full speed, not playback speed (same values Media3 uses)
+            mf.setInteger(MediaFormat.KEY_PRIORITY, 1)
+            mf.setInteger(MediaFormat.KEY_OPERATING_RATE, if (Build.VERSION.SDK_INT in 31..34 && Build.SOC_MODEL in setOf("SM8550", "SM7450", "SM6450")) 1000 else Int.MAX_VALUE)
+            val c = DefaultCodec(ctx.applicationContext, f, mf, e.info.name, false, null)
+            used = e.info.name; tunedUsed = true
+            return c
         }
     }
 }

@@ -39,13 +39,16 @@ object Work {
 
     /** At app start: folders whose video is no longer waiting in the queue are leftovers. */
     fun cleanup(ctx: Context) {
-        val keep = Db.queued().map { it.id }.toSet() + Db.nightPending().map { it.id }
+        val keep = Db.queued().map { it.id }.toSet()
         var n = 0
         base(ctx).listFiles()?.filter { it.isDirectory }?.forEach { d ->
             val id = idOf(d)
             if (id == null || id !in keep) { d.deleteRecursively(); id?.let { Db.deleteJob(it) }; n++ }
         }
-        Db.jobs().filter { it.itemId !in keep || !File(it.dir).exists() }.forEach { Db.deleteJob(it.itemId); n++ }
+        // also work from version 1 (AV1 pieces): cannot be continued by this version
+        Db.jobs().filter { it.itemId !in keep || !File(it.dir).exists() || it.mode != "v2" }.forEach { j -> File(j.dir).deleteRecursively(); Db.deleteJob(j.itemId); n++ }
+        // private copies kept for quality measuring whose entry is gone
+        val qa = File(ctx.filesDir, "qa"); if (Db.qaCount() == 0) qa.deleteRecursively()
         if (n > 0) Diag.count("work.cleaned", n)
     }
 }
@@ -66,8 +69,12 @@ object Originals {
         } else ctx.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { !it.moveToFirst() } ?: true
     } catch (_: SecurityException) { false } catch (_: Throwable) { false }
 
-    /** After a file is done: should its original go to the trash now? (Not while the night pass still needs it.) */
-    fun wanted(it: Item) = Prefs.autoTrash && it.mediaId > 0 && it.origTrashed == 0 && it.status == "done" && !(Prefs.night && it.nightDone == 0 && it.mode != "small")
+    /**
+     * After a file is done and its quality measured: should its original go to the trash now? Not while the quality is
+     * still being measured (it needs the original), and never when the measured quality is clearly below the target.
+     */
+    fun wanted(it: Item) = Prefs.autoTrash && it.mediaId > 0 && it.origTrashed == 0 && it.status == "done" && it.vmaf != -1.0 &&
+        !(it.vmaf > 0 && it.vmaf < Prefs.quality - 8)
 
     fun mark(it: Item) { if (wanted(it)) Db.save(it.copy(origTrashed = 2)) }
 

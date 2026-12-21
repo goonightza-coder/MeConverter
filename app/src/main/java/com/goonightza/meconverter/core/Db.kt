@@ -10,7 +10,7 @@ import android.database.sqlite.SQLiteOpenHelper
 data class Item(
     val id: Long = 0, val mediaId: Long = 0, val uri: String = "", val path: String = "", val name: String = "", val relPath: String = "",
     val size: Long = 0, val durMs: Long = 0, val dateTaken: Long = 0, val fp: String = "",
-    val status: String = "queued", val reason: String = "", val mode: String = "auto", val over: String = "",
+    val status: String = "queued", val reason: String = "", val mode: String = "fast", val over: String = "",
     val outUri: String = "", val outSize: Long = 0, val outFp: String = "", val crf: Int = 0, val vmaf: Double = 0.0,
     val outCodec: String = "", val outW: Int = 0, val outH: Int = 0, val srcW: Int = 0, val srcH: Int = 0, val srcCodec: String = "",
     val estSave: Long = 0, val nightDone: Int = 0, val origTrashed: Int = 0, val ts: Long = 0, val prio: Long = 0,
@@ -21,7 +21,7 @@ data class Item(
  * A video is recognised by its fingerprint (size + hash of its first and last 64 KB), not its name,
  * so moving or renaming a video never makes the app convert it twice.
  */
-object Db : SQLiteOpenHelper(appCtxOrNull(), "mc.db", null, 2) {
+object Db : SQLiteOpenHelper(appCtxOrNull(), "mc.db", null, 3) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE files(id INTEGER PRIMARY KEY AUTOINCREMENT, media_id INTEGER, uri TEXT, path TEXT, name TEXT, rel_path TEXT,
             size INTEGER, dur_ms INTEGER, date_taken INTEGER, fp TEXT, status TEXT, reason TEXT, mode TEXT, over TEXT,
@@ -32,11 +32,25 @@ object Db : SQLiteOpenHelper(appCtxOrNull(), "mc.db", null, 2) {
         db.execSQL("CREATE INDEX i_ofp ON files(out_fp)")
         db.execSQL("CREATE TABLE learn(id INTEGER PRIMARY KEY AUTOINCREMENT, f TEXT, crf INTEGER, vmaf REAL, ts INTEGER)")
         db.execSQL("CREATE TABLE seen(media_id INTEGER PRIMARY KEY, size INTEGER, fp TEXT)")
-        createJobs(db)
+        createJobs(db); createQa(db)
     }
     private fun createJobs(db: SQLiteDatabase) = db.execSQL("""CREATE TABLE IF NOT EXISTS jobs(item_id INTEGER PRIMARY KEY, dir TEXT, plan TEXT, crf0 INTEGER, vmaf0 REAL,
         bounds TEXT, crfs TEXT, vmafs TEXT, done TEXT, pct REAL, ts INTEGER, mode TEXT, night INTEGER, fp TEXT)""")
-    override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) { if (o < 2) createJobs(db) }
+    /** Finished files whose quality (VMAF) is still to be measured, with what is needed to measure it. */
+    private fun createQa(db: SQLiteDatabase) = db.execSQL("CREATE TABLE IF NOT EXISTS qa(item_id INTEGER PRIMARY KEY, plan TEXT, src TEXT, out TEXT, tmp INTEGER, ts INTEGER)")
+    override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) { if (o < 2) createJobs(db); if (o < 3) createQa(db) }
+
+    // ---- quality measured after the file is done (by the CPU while the encoder chip works on the next file)
+    data class Qa(val itemId: Long, val plan: String, val src: String, val out: String, val tmp: Boolean)
+    @Synchronized fun putQa(q: Qa) { writableDatabase.insertWithOnConflict("qa", null, ContentValues().apply {
+        put("item_id", q.itemId); put("plan", q.plan); put("src", q.src); put("out", q.out); put("tmp", if (q.tmp) 1 else 0); put("ts", System.currentTimeMillis()) }, SQLiteDatabase.CONFLICT_REPLACE) }
+    fun qaNext(): Qa? = readableDatabase.rawQuery("SELECT item_id,plan,src,out,tmp FROM qa ORDER BY ts ASC LIMIT 1", null).use { c ->
+        if (!c.moveToFirst()) null else Qa(c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getString(3) ?: "", c.getInt(4) == 1) }
+    fun qaCount(): Int = readableDatabase.rawQuery("SELECT COUNT(*) FROM qa", null).use { it.moveToFirst(); it.getInt(0) }
+    @Synchronized fun deleteQa(itemId: Long) { writableDatabase.delete("qa", "item_id=?", arrayOf("$itemId")) }
+
+    /** Takes the next waiting video and marks it running, in one step (two converters may ask at once). */
+    @Synchronized fun claimNext(): Item? { val i = nextQueued() ?: return null; save(i.copy(status = "running")); return i.copy(status = "running") }
 
     // ---- unfinished work: one row per video being converted in pieces (see Convert)
     private fun jl(s: String?) = s.orEmpty().split(',').mapNotNull { it.toLongOrNull() }
@@ -88,8 +102,6 @@ object Db : SQLiteOpenHelper(appCtxOrNull(), "mc.db", null, 2) {
     fun queued(): List<Item> = q("status IN ('queued','running')", order = "prio DESC, id ASC")
     fun recent(n: Int = 30): List<Item> = q("status IN ('done','skipped','failed','dup')", order = "ts DESC", limit = "$n")
     fun done(): List<Item> = q("status='done'", order = "ts DESC")
-    /** Converted while night mode is on: the original is still there and the smallest pass has not run yet. */
-    fun nightPending(): List<Item> = q("status='done' AND night_done=0 AND orig_trashed=0 AND mode!='small'", order = "size DESC")
     fun count(status: String): Int = readableDatabase.rawQuery("SELECT COUNT(*) FROM files WHERE status=?", arrayOf(status)).use { it.moveToFirst(); it.getInt(0) }
     fun savedBytes(): Long = readableDatabase.rawQuery("SELECT SUM(size-out_size) FROM files WHERE status='done'", null).use { it.moveToFirst(); it.getLong(0) }
     /** Running entries left by a killed run go back into the queue. */

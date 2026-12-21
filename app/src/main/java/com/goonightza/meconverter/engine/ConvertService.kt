@@ -20,7 +20,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.goonightza.meconverter.R
 import com.goonightza.meconverter.core.CrashLog
+import android.net.Uri
 import com.goonightza.meconverter.core.Db
+import com.goonightza.meconverter.core.Item
 import com.goonightza.meconverter.core.Diag
 import com.goonightza.meconverter.core.Prefs
 import com.goonightza.meconverter.core.appCtx
@@ -29,9 +31,21 @@ import com.goonightza.meconverter.core.mb
 import com.goonightza.meconverter.core.t
 import com.goonightza.meconverter.ui.MainActivity
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+/** One converter's current file (two can run at once when that is faster on this phone). */
+class Slot {
+    var name by mutableStateOf("")
+    var stage by mutableStateOf<Stage?>(null)
+    var pct by mutableFloatStateOf(0f)
+    var detail by mutableStateOf("")
+    fun clear() { name = ""; stage = null; pct = 0f; detail = "" }
+}
 
 /** What the queue is doing right now, for the screens (Compose state). */
 object Jobs {
@@ -39,11 +53,16 @@ object Jobs {
     var paused by mutableStateOf(false)
     /** "" · "charge" (waiting for the charger) · "hot" (phone too warm) · "space" (storage almost full) · "battery" (low, not charging) */
     var waiting by mutableStateOf("")
-    var name by mutableStateOf("")
-    var stage by mutableStateOf<Stage?>(null)
-    var stagePct by mutableFloatStateOf(0f)
-    var detail by mutableStateOf("")
-    var night by mutableStateOf(false)
+    /** "Convert now": the user chose not to wait for the charger or a fuller battery (until the queue ends). */
+    var override by mutableStateOf(false)
+    val slots = listOf(Slot(), Slot())
+    /** Quality measuring in progress (files left). */
+    var measuring by mutableIntStateOf(0)
+    // the first converter, for screens that show one file
+    val name get() = slots[0].name.ifEmpty { slots[1].name }
+    val stage get() = slots[0].stage ?: slots[1].stage
+    val stagePct get() = if (slots[0].stage != null) slots[0].pct else slots[1].pct
+    val detail get() = if (slots[0].stage != null) slots[0].detail else slots[1].detail
     var doneThisRun by mutableIntStateOf(0)
     var totalThisRun by mutableIntStateOf(0)
     var savedThisRun by mutableLongStateOf(0L)
@@ -52,10 +71,11 @@ object Jobs {
 }
 
 /**
- * Converts the queue in a foreground service (it keeps going with the screen off). Started only from the app's screen,
- * which Android requires for long work. Waits for the charger when asked, rests when the phone is hot, and puts an
- * interrupted file back in the queue. Android 15 limits this kind of work to about 6 hours a day: then it stops and
- * continues the next time it is started.
+ * Converts the queue in a foreground service (it keeps going with the screen off). No charger needed. One or two files
+ * at a time (whichever this phone does faster), the next file's quick analysis prepared while the current one encodes,
+ * and quality measured on the CPU next to the encoder chip. Rests when the phone is hot, the battery is low (setting)
+ * or storage is short. Android 15 limits this kind of work to about 6 hours a day: then it stops and continues the
+ * next time it is started.
  */
 class ConvertService : Service() {
     private var job: Job? = null
@@ -68,12 +88,13 @@ class ConvertService : Service() {
         try { startFg(t("เตรียมบีบวิดีโอ…", "Getting ready…"), -1) } catch (e: Throwable) { CrashLog.record(e, "fgs.start"); Diag.count("fgs.start_fail"); stopSelf(); return START_NOT_STICKY }
         Convert.gate = { need -> gate(need) }
         when (intent?.action) {
-            // pause: FFmpeg is frozen where it is (nothing is lost); other steps stop at their next check
+            // pause: the piece being encoded stops (it is made again on resume); finished pieces stay; FFmpeg is frozen
             "pause" -> { setPaused(true); Ff.freeze(); try { wake?.release() } catch (_: Throwable) {}; Diag.count("queue.pause")
                 if (job?.isActive != true) job = appScope.launch { loop() }
                 notifyText(pausedText(), -1, paused = true); return START_NOT_STICKY }
             // stop: the queue and every finished piece stay; the piece in progress is redone next time
             "stop" -> { setPaused(false); Ff.thaw(); job?.cancel(); job = null; Db.requeueRunning(); Diag.count("queue.stop"); stopNow(); return START_NOT_STICKY }
+            "now" -> { Jobs.override = true; Diag.count("queue.convert_now") }
             else -> { if (Jobs.paused) Diag.count("queue.resume"); setPaused(false); Ff.thaw(); holdWake() }
         }
         if (job?.isActive != true) job = appScope.launch { loop() }
@@ -89,14 +110,16 @@ class ConvertService : Service() {
     private fun batteryPct(): Int = try { (getSystemService(BATTERY_SERVICE) as BatteryManager).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) } catch (_: Throwable) { 100 }
     private var lowBattery = false
 
-    /** Waits while paused, while free space is short, while the battery is low (not charging) and while the phone is hot. */
+    /** Waits while paused, while free space is short, for the charger (setting), while the battery is low and while the phone is hot. */
     private suspend fun gate(need: Long) {
         var counted = ""
         while (true) {
             if (Jobs.paused) { Jobs.waiting = ""; delay(500); continue }
+            val low = Prefs.batLow
             val why = when {
                 need > 0 && Convert.freeBytes(Work.base(this)) < need -> "space"
-                !charging() && batteryPct().let { b -> if (lowBattery) b < 25 else b < 20 } -> { lowBattery = true; "battery" }
+                Prefs.chargingOnly && !Jobs.override && !charging() -> "charge"
+                low > 0 && !Jobs.override && !charging() && batteryPct().let { b -> if (lowBattery) b < low + 5 else b < low } -> { lowBattery = true; "battery" }
                 thermal() >= PowerManager.THERMAL_STATUS_SEVERE -> "hot"
                 else -> { lowBattery = false; "" }
             }
@@ -104,57 +127,89 @@ class ConvertService : Service() {
             Jobs.waiting = why
             if (counted != why) { Diag.count("queue.wait_$why"); counted = why
                 notifyText(when (why) { "space" -> t("พื้นที่ใกล้เต็ม · พักรอ (ลบไฟล์เพื่อทำต่อ)", "Storage almost full · waiting (free some space)")
-                    "battery" -> t("แบตต่ำ · รอชาร์จ", "Battery low · waiting for the charger"); else -> t("เครื่องร้อน · พักรอ", "Phone is hot · resting") }, -1) }
-            delay(15_000)
+                    "charge" -> t("รอเสียบชาร์จ", "Waiting for the charger")
+                    "battery" -> t("แบตต่ำ · พักรอ", "Battery low · waiting"); else -> t("เครื่องร้อน · พักรอ", "Phone is hot · resting") }, -1) }
+            delay(if (why == "space") 15_000 else 3_000)
         }
     }
 
     private fun charging() = (getSystemService(BATTERY_SERVICE) as BatteryManager).isCharging
     private fun thermal(): Int = try { (getSystemService(POWER_SERVICE) as PowerManager).currentThermalStatus } catch (_: Throwable) { 0 }
 
+    /** One file on one converter. */
+    private suspend fun one(slot: Int, item: Item, together: () -> Boolean) {
+        val sl = Jobs.slots[slot]
+        sl.name = item.name; sl.stage = Stage.ANALYZE; sl.pct = Db.job(item.id)?.pct ?: 0f; sl.detail = ""; Jobs.tick++
+        val t0 = System.currentTimeMillis(); var tog = together()
+        val o = Convert.run(this, item) { s, p, d -> sl.stage = s; sl.pct = p; if (d.isNotEmpty()) sl.detail = d; tog = tog && together(); notifyStage(item.name, s, p) }
+        val wall = System.currentTimeMillis() - t0
+        val now = Db.get(item.id) ?: item
+        val saved = now.copy(status = o.status, reason = o.reason, fp = o.fp.ifEmpty { item.fp }, outUri = o.outUri, outSize = o.outSize, outFp = o.outFp, crf = o.kbps, vmaf = o.vmaf,
+            outCodec = o.codec, outW = o.w, outH = o.h, mode = "fast", ts = System.currentTimeMillis(),
+            srcW = if (o.srcW > 0) o.srcW else item.srcW, srcH = if (o.srcH > 0) o.srcH else item.srcH, srcCodec = o.srcCodec.ifEmpty { item.srcCodec })
+        Db.save(saved)
+        if (o.status == "done") {
+            Jobs.savedThisRun += item.size - o.outSize
+            Library.learnSpeed(wall, item.durMs)
+            Learn.recordSpeed(o.denoise, wall, o.outPx)
+            Learn.recordFile(o.srcPx / (wall / 1000.0).coerceAtLeast(0.05), tog)
+        }
+        Diag.count("queue.${o.status}")
+        // original to the trash only after every check passed, the new file was saved and read back, and its quality measured
+        Originals.mark(saved); Originals.trySilent(this)
+        if (o.status == "done" && Over.dec(item.over).share) notifyShare(saved)
+        Jobs.doneThisRun++; Jobs.tick++
+        sl.clear()
+    }
+
+    /** The next waiting file's quick analysis, done now on the CPU while the encoder chip is busy. */
+    private fun prepareNext() {
+        val nx = Db.nextQueued() ?: return
+        if (Convert.ahead.containsKey(nx.id) || Db.job(nx.id) != null) return
+        Convert.ahead[nx.id] = appScope.async(Dispatchers.Default) {
+            try { val i = Probe.read(this@ConvertService, Uri.parse(nx.uri))
+                if (Planner.make(i, null, early = true).skip != null) null else Analyze.quick(this@ConvertService, i) }
+            catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+        }
+    }
+
     private suspend fun loop() {
         Jobs.running = true; Jobs.doneThisRun = 0; Jobs.savedThisRun = 0; Jobs.totalThisRun = Db.queued().size
         if (!Jobs.paused) holdWake()
         Db.requeueRunning()
+        Caps.note()
         try {
-            while (true) {
-                gate(0)
-                val night = Db.nextQueued() == null
-                val item = Db.nextQueued() ?: if (Prefs.night) Db.nightPending().firstOrNull() else null
-                if (item == null) break
-                // wait for the charger (setting, smallest mode, and always for the night pass)
-                while ((Prefs.chargingOnly || night || item.mode == "small") && !charging()) { Jobs.waiting = "charge"; notifyText(t("รอเสียบชาร์จ", "Waiting for the charger"), -1); delay(15_000) }
-                Jobs.waiting = ""
-                Jobs.name = item.name; Jobs.night = night; Jobs.stage = Stage.ANALYZE; Jobs.stagePct = Db.job(item.id)?.pct ?: 0f; Jobs.detail = ""
-                if (!night) Db.save(item.copy(status = "running")); Jobs.tick++
-                Convert.onStage = { s, p, d -> Jobs.stage = s; Jobs.stagePct = p; if (d.isNotEmpty()) Jobs.detail = d; notifyStage(item.name, s, p) }
-                val t0 = System.currentTimeMillis()
-                val mode = if (night) "small" else item.mode
-                val o = Convert.run(this, item, mode, night)
-                val saved: com.goonightza.meconverter.core.Item
-                if (night) {
-                    // the night pass only replaces the earlier file when it really is smaller
-                    saved = if (o.status == "done" && o.outSize < item.outSize) item.copy(outUri = o.outUri, outSize = o.outSize, outFp = o.outFp, crf = o.crf, vmaf = o.vmaf,
-                        outCodec = o.codec, outW = o.w, outH = o.h, mode = "small", nightDone = 1, ts = System.currentTimeMillis()) else item.copy(nightDone = 1)
-                    Diag.count("night.${o.status}")
-                } else {
-                    saved = item.copy(status = o.status, reason = o.reason, fp = o.fp.ifEmpty { item.fp }, outUri = o.outUri, outSize = o.outSize, outFp = o.outFp, crf = o.crf, vmaf = o.vmaf,
-                        outCodec = o.codec, outW = o.w, outH = o.h, mode = o.mode.ifEmpty { item.mode }, ts = System.currentTimeMillis(),
-                        srcW = if (o.srcW > 0) o.srcW else item.srcW, srcH = if (o.srcH > 0) o.srcH else item.srcH, srcCodec = o.srcCodec.ifEmpty { item.srcCodec })
-                    if (o.status == "done") { Jobs.savedThisRun += item.size - o.outSize; Library.learnSpeed(mode, System.currentTimeMillis() - t0, item.durMs) }
-                    Diag.count("queue.${o.status}")
+            coroutineScope {
+                // quality of finished files, next to the converters (CPU, low thread count)
+                var qa: kotlinx.coroutines.Job? = null
+                fun startQa() { if (qa?.isActive != true && Db.qaCount() > 0) qa = launch(Dispatchers.IO) { Jobs.measuring = Db.qaCount()
+                    Quality.drain { id -> Jobs.measuring = Db.qaCount(); Db.get(id)?.let { Originals.mark(it) }; Originals.trySilent(this@ConvertService); Jobs.tick++ }
+                    Jobs.measuring = 0 } }
+                val busy = arrayOfNulls<kotlinx.coroutines.Job>(2)
+                while (true) {
+                    startQa()
+                    gate(0)
+                    val left = Db.queued().count { it.status == "queued" }
+                    val want = if (thermal() >= PowerManager.THERMAL_STATUS_MODERATE) 1 else Learn.workers(left + busy.count { it?.isActive == true })
+                    for (s in 0 until want) {
+                        if (busy[s]?.isActive == true) continue
+                        if (s == 1 && busy[0]?.isActive != true) continue
+                        val item = Db.claimNext() ?: break
+                        busy[s] = launch { one(s, item) { busy.count { it?.isActive == true } == 2 } }
+                        prepareNext()
+                    }
+                    if (busy.none { it?.isActive == true } && Db.nextQueued() == null) break
+                    delay(400)
                 }
-                Db.save(saved)
-                // original to the trash only after every check passed and the new file was saved and read back
-                Originals.mark(saved); Originals.trySilent(this)
-                Jobs.doneThisRun++; Jobs.tick++
-                if (thermal() >= PowerManager.THERMAL_STATUS_MODERATE) delay(20_000)
+                // last files' quality, then done
+                startQa(); qa?.join()
             }
             notifyDone()
         } catch (e: CancellationException) { Db.requeueRunning(); throw e }
         catch (e: Throwable) { CrashLog.record(e, "queue"); Db.requeueRunning() }
         finally {
-            Jobs.running = false; Jobs.stage = null; Jobs.waiting = ""; Jobs.tick++
+            Jobs.running = false; Jobs.slots.forEach { it.clear() }; Jobs.waiting = ""; Jobs.override = false; Jobs.measuring = 0; Jobs.tick++
+            Convert.ahead.values.forEach { it.cancel() }; Convert.ahead.clear()
             try { wake?.release() } catch (_: Throwable) {}
             // the loop ends only when nothing is left (or on stop): a paused queue keeps waiting inside gate()
             stopNow()
@@ -191,7 +246,7 @@ class ConvertService : Service() {
     private fun notifyStage(name: String, s: Stage, p: Float) {
         if (Jobs.paused) return
         val now = System.currentTimeMillis(); if (now - lastNote < 1500) return; lastNote = now
-        val st = when (s) { Stage.ANALYZE -> t("วิเคราะห์", "Analysing"); Stage.TEST -> t("ทดสอบคุณภาพ", "Testing quality"); Stage.ENCODE -> t("กำลังบีบ", "Converting")
+        val st = when (s) { Stage.ANALYZE -> t("วิเคราะห์", "Analysing"); Stage.ENCODE -> t("กำลังบีบ", "Converting")
             Stage.VERIFY -> t("ตรวจไฟล์", "Checking"); Stage.SAVE -> t("บันทึก", "Saving") }
         notifyText("${Jobs.doneThisRun + 1}/${Jobs.totalThisRun.coerceAtLeast(Jobs.doneThisRun + 1)} · $st ${(p * 100).toInt()}% · $name", (p * 100).toInt())
     }
@@ -206,6 +261,15 @@ class ConvertService : Service() {
             .setContentText(t("แตะเพื่อเปิดแอปแล้วย้ายให้เสร็จ", "Tap to open the app and finish")).setAutoCancel(true)
             .setContentIntent(PendingIntent.getActivity(this, 3, Intent(this, MainActivity::class.java).putExtra("go", "history"), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build()
         nm.notify(3, note); Diag.count("trash.waiting_note")
+    }
+    /** "Convert and share": done → one tap opens Android's share sheet with the new file. */
+    private fun notifyShare(it: Item) {
+        val send = Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, Uri.parse(it.outUri)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val chooser = Intent.createChooser(send, t("ส่งวิดีโอที่บีบแล้ว", "Share the smaller video"))
+        val note = Notification.Builder(this, "convert").setSmallIcon(R.drawable.ic_notif)
+            .setContentTitle(t("บีบเสร็จ พร้อมส่งต่อ", "Ready to share")).setContentText("${it.name} · ${mb(it.size)} → ${mb(it.outSize)}").setAutoCancel(true)
+            .setContentIntent(PendingIntent.getActivity(this, 4 + (it.id % 1000).toInt(), chooser, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build()
+        nm.notify(4, note); Diag.count("share.ready")
     }
     private fun notifyDone() {
         notifyTrashWaiting()

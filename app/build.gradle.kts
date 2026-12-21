@@ -18,9 +18,9 @@ android {
         applicationId = "com.goonightza.meconverter"
         minSdk = 29
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1"
-        // FFmpeg (SVT-AV1, Opus, dav1d, libvmaf) is built for 64-bit ARM only: every phone from the last years.
+        versionCode = 3
+        versionName = "2.0"
+        // FFmpeg (Opus, dav1d, libvmaf) is built for 64-bit ARM only: every phone from the last years.
         ndk { abiFilters += listOf("arm64-v8a") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

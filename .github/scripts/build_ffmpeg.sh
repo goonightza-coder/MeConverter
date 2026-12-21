@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Builds the FFmpeg program for 64-bit ARM Android, with:
-#   SVT-AV1 (AV1 encoder), libopus (audio), dav1d (AV1 decoder), libvmaf (quality score, built-in models).
+#   libopus (audio), dav1d (AV1 decoder), libvmaf (quality score, built-in models).
+# Video is encoded by the phone's own chip (Media3), so no software video encoder is built in (2.0: no AV1 software encoder).
+# FFmpeg's jobs: sound, joining pieces without re-encoding, and measuring quality (VMAF).
 # LGPL build: no --enable-gpl, so GPL-only filters and encoders (x264, x265, vidstab, hqdn3d) are left out.
 # Output: native/out/libffmpeg.so (the ffmpeg program; the .so name lets Android unpack it into the app's library folder).
 set -euxo pipefail
 
 OPUS=${OPUS:-1.5.2}
-SVT=${SVT:-v2.3.0}
 DAV1D=${DAV1D:-1.5.1}
 VMAF=${VMAF:-v3.0.0}
 FF=${FF:-n7.1.1}
@@ -54,11 +55,6 @@ get https://github.com/xiph/opus/archive/refs/tags/v$OPUS.tar.gz opus
 cmake -S "$SRC/opus" -B "$SRC/opus/b" $CM -DOPUS_BUILD_TESTING=OFF -DOPUS_BUILD_PROGRAMS=OFF -DOPUS_INSTALL_PKG_CONFIG_MODULE=ON
 cmake --build "$SRC/opus/b" -j$J && cmake --install "$SRC/opus/b"
 
-# --- SVT-AV1
-get https://gitlab.com/AOMediaCodec/SVT-AV1/-/archive/$SVT/SVT-AV1-$SVT.tar.gz svt
-cmake -S "$SRC/svt" -B "$SRC/svt/b" $CM -DBUILD_APPS=OFF -DBUILD_DEC=OFF -DBUILD_TESTING=OFF -DENABLE_NASM=OFF
-cmake --build "$SRC/svt/b" -j$J && cmake --install "$SRC/svt/b"
-
 # --- dav1d
 get https://code.videolan.org/videolan/dav1d/-/archive/$DAV1D/dav1d-$DAV1D.tar.gz dav1d
 meson setup "$SRC/dav1d/b" "$SRC/dav1d" --cross-file "$ROOT/android.cross" --prefix="$P" --libdir=lib \
@@ -85,12 +81,12 @@ echo "$FF" > VERSION   # version label from the release tag, not from the app's 
   --disable-shared --enable-static --enable-pic --disable-doc --disable-debug --disable-ffplay --disable-ffprobe \
   --disable-autodetect --enable-zlib --disable-network --disable-devices \
   --disable-protocols --enable-protocol=file,pipe \
-  --disable-encoders --enable-encoder=libsvtav1,libopus,aac,wrapped_avframe,pcm_s16le,rawvideo \
-  --disable-muxers --enable-muxer=mp4,mov,matroska,null,ivf \
-  --enable-libsvtav1 --enable-libopus --enable-libdav1d --enable-libvmaf \
+  --disable-encoders --enable-encoder=libopus,aac,wrapped_avframe,pcm_s16le,rawvideo \
+  --disable-muxers --enable-muxer=mp4,mov,matroska,null,mpegts \
+  --enable-libopus --enable-libdav1d --enable-libvmaf \
   || { tail -80 ffbuild/config.log; exit 1; }
 make -j$J ffmpeg
 "$TC/bin/llvm-strip" ffmpeg
 cp ffmpeg "$OUT/libffmpeg.so"
-{ echo "FFmpeg $FF · SVT-AV1 $SVT · Opus $OPUS · dav1d $DAV1D · libvmaf $VMAF · NDK $(basename "$NDK") · API $API"; } > "$OUT/versions.txt"
+{ echo "FFmpeg $FF · Opus $OPUS · dav1d $DAV1D · libvmaf $VMAF · NDK $(basename "$NDK") · API $API"; } > "$OUT/versions.txt"
 ls -la "$OUT"

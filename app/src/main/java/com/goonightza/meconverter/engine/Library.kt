@@ -18,17 +18,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** A video found on the phone (from Android's media list: no file is opened for this). */
-data class Vid(val id: Long, val uri: Uri, val name: String, val size: Long, val durMs: Long, val w: Int, val h: Int, val rel: String, val taken: Long) {
+data class Vid(val id: Long, val uri: Uri, val name: String, val size: Long, val durMs: Long, val w: Int, val h: Int, val rel: String, val taken: Long, val added: Long = 0) {
     private val px get() = if (w > 0 && h > 0) w.toDouble() * h else 1920.0 * 1080
     /** Rough bits per pixel, assuming 30 fps (the real number is read when the video is analysed). */
     val bppQuick get() = if (durMs > 0) size * 8.0 * 1000 / durMs / (px * 30) else 0.0
     val short get() = if (w > 0 && h > 0) minOf(w, h) else 1080
-    fun estNew(mode: String): Long {
+    /** Rough new size before any frame is looked at (the same model as the planner, for an ordinary video at 30 fps). */
+    fun estNew(): Long {
         val f = (minOf(short, Prefs.maxShort).toDouble() / short).coerceAtMost(1.0)
-        val bpp = if (mode == "fast") 0.065 else if (mode == "small") 0.024 else 0.03
-        return ((px * f * f * 30 * bpp + 64_000) * durMs / 8000).toLong().coerceAtMost(size)
+        val opx = px * f * f
+        val resF = Math.pow(2_073_600.0 / opx, 0.25).coerceIn(0.6, 1.8)
+        val qf = when { Prefs.quality >= 95 -> 1.35; Prefs.quality <= 90 -> 0.75; else -> 1.0 }
+        val bpp = 0.06 * resF * qf * Learn.k("general") * Planner.codecFactor(Caps.best())
+        return ((opx * 30 * bpp + 56_000) * durMs / 8000).toLong().coerceAtMost(size)
     }
-    fun estSave(mode: String) = size - estNew(mode)
+    fun estSave() = size - estNew()
 }
 
 object Library {
@@ -40,6 +44,10 @@ object Library {
     var scanning by mutableStateOf(false); private set
     var progress by mutableFloatStateOf(0f); private set
     var scannedAt by mutableStateOf(0L); private set
+    /** Worth-converting videos added since the app last asked about new ones. */
+    var fresh by mutableStateOf<List<Vid>>(emptyList()); private set
+    /** "Not now" / "convert": new videos up to now are no longer offered as new. */
+    fun seenNew() { val m = all.maxOfOrNull { it.added } ?: 0L; Prefs.putLong("lastAdded", m); fresh = emptyList() }
 
     fun isMine(v: Vid, outs: Set<String>) = v.rel.contains("MeConverter") || v.name.endsWith("_mc.mp4") || v.uri.toString() in outs
 
@@ -50,17 +58,16 @@ object Library {
             val t0 = System.currentTimeMillis()
             val col = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
             val proj = arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.SIZE, MediaStore.Video.Media.DURATION,
-                MediaStore.Video.Media.WIDTH, MediaStore.Video.Media.HEIGHT, MediaStore.Video.Media.RELATIVE_PATH, MediaStore.Video.Media.DATE_TAKEN)
+                MediaStore.Video.Media.WIDTH, MediaStore.Video.Media.HEIGHT, MediaStore.Video.Media.RELATIVE_PATH, MediaStore.Video.Media.DATE_TAKEN, MediaStore.Video.Media.DATE_ADDED)
             val list = ArrayList<Vid>()
             ctx.contentResolver.query(col, proj, null, null, "${MediaStore.Video.Media.SIZE} DESC")?.use { c ->
                 while (c.moveToNext()) {
                     val id = c.getLong(0)
-                    list.add(Vid(id, ContentUris.withAppendedId(col, id), c.getString(1) ?: "video", c.getLong(2), c.getLong(3), c.getInt(4), c.getInt(5), c.getString(6) ?: "", c.getLong(7)))
+                    list.add(Vid(id, ContentUris.withAppendedId(col, id), c.getString(1) ?: "video", c.getLong(2), c.getLong(3), c.getInt(4), c.getInt(5), c.getString(6) ?: "", c.getLong(7), c.getLong(8)))
                 }
             }
             val outs = Db.outputUris()
             val mine = list.filter { isMine(it, outs) }.map { it.id }.toSet()
-            val mode = Prefs.mode
             val cd = ArrayList<Vid>(); val sk = ArrayList<Vid>(); val dn = ArrayList<Vid>()
             for (v in list) {
                 if (v.id in mine) continue
@@ -70,7 +77,7 @@ object Library {
                     row != null && row.status in listOf("skipped", "dup") && row.size == v.size -> sk.add(v)
                     v.durMs < 1500 || v.size < 3_000_000 -> sk.add(v)
                     v.bppQuick < 0.045 && v.short <= Prefs.maxShort -> sk.add(v)
-                    v.estSave(mode) < v.size * 0.15 -> sk.add(v)
+                    v.estSave() < v.size * 0.15 -> sk.add(v)
                     else -> cd.add(v)
                 }
             }
@@ -83,40 +90,45 @@ object Library {
                 byFp.values.filter { it.size >= 2 }.forEach { dg.add(it.sortedBy { v -> if (v.taken > 0) v.taken else Long.MAX_VALUE }) }
             }
             val dupExtra = dg.flatMap { it.drop(1) }.map { it.id }.toSet()
-            all = list; cand = cd.filter { it.id !in dupExtra }.sortedByDescending { it.estSave(mode) }; skipped = sk; done = dn; dups = dg
+            all = list; cand = cd.filter { it.id !in dupExtra }.sortedByDescending { it.estSave() }; skipped = sk; done = dn; dups = dg
+            // first scan ever: nothing counts as new yet
+            if (Prefs.long("lastAdded", -1) < 0) Prefs.putLong("lastAdded", list.maxOfOrNull { it.added } ?: 0L)
+            val last = Prefs.long("lastAdded", 0); val queued = Db.queued().map { it.mediaId }.toSet()
+            fresh = cand.filter { it.added > last && it.id !in queued }
             scannedAt = System.currentTimeMillis()
             Diag.time("scan", scannedAt - t0); Diag.note("scan", "videos ${list.size} · candidates ${cand.size} · skip ${sk.size} · done ${dn.size} · dup groups ${dg.size}")
         } finally { scanning = false; progress = 1f }
     }
 
     /** Seconds of work per second of video, learned on this phone (start values are guesses). */
-    fun speed(mode: String): Double = Prefs.long("speed_$mode", 0L).takeIf { it > 0 }?.let { it / 1000.0 } ?: when (mode) { "fast" -> 0.3; "small" -> 8.0; else -> 2.5 }
-    fun learnSpeed(mode: String, workMs: Long, videoMs: Long) {
+    fun speed(): Double = Prefs.long("speed_fast", 0L).takeIf { it > 0 }?.let { it / 1000.0 } ?: 0.25
+    fun learnSpeed(workMs: Long, videoMs: Long) {
         if (videoMs <= 0) return
-        val now = workMs.toDouble() / videoMs; val old = speed(mode)
-        Prefs.putLong("speed_$mode", ((old * 0.7 + now * 0.3) * 1000).toLong())
+        val now = workMs.toDouble() / videoMs; val old = speed()
+        Prefs.putLong("speed_fast", ((old * 0.7 + now * 0.3) * 1000).toLong())
     }
-    fun estMs(vs: List<Vid>, mode: String): Long = (vs.sumOf { it.durMs } * speed(mode)).toLong()
+    fun estMs(vs: List<Vid>): Long = (vs.sumOf { it.durMs } * speed()).toLong()
 
     /** Adds videos to the queue, biggest saving first. Videos already queued or finished are left alone. */
-    fun enqueue(vs: List<Vid>, mode: String, over: String = "") {
+    fun enqueue(vs: List<Vid>, over: String = "", prio: Long? = null) {
+        val mode = "fast"
         for (v in vs) {
             val row = Db.byMedia(v.id)
             if (row != null && row.status in listOf("queued", "running") ) continue
             if (row != null && row.status in listOf("done", "skipped", "dup") && row.size == v.size && over.isEmpty()) continue
             Db.save(Item(id = if (row != null && row.status in listOf("failed", "skipped")) row.id else 0, mediaId = v.id, uri = v.uri.toString(), name = v.name, relPath = v.rel,
-                size = v.size, durMs = v.durMs, dateTaken = v.taken, status = "queued", mode = mode, over = over, estSave = v.estSave(mode),
-                ts = System.currentTimeMillis(), prio = v.estSave(mode) / 1_000_000))
+                size = v.size, durMs = v.durMs, dateTaken = v.taken, status = "queued", mode = mode, over = over, estSave = v.estSave(),
+                ts = System.currentTimeMillis(), prio = prio ?: (v.estSave() / 1_000_000)))
         }
     }
     /** A video picked from another app (not in the media list). */
-    fun enqueueUri(ctx: Context, uri: Uri, mode: String, over: String) {
+    fun enqueueUri(ctx: Context, uri: Uri, over: String, prio: Long = 1_000_000) {
         val i = Probe.read(ctx, uri)
-        if (i.mediaId > 0) { enqueue(listOf(Vid(i.mediaId, uri, i.name, i.size, i.durMs, i.dw, i.dh, i.relPath, i.dateTaken)), mode, over); return }
+        if (i.mediaId > 0) { enqueue(listOf(Vid(i.mediaId, uri, i.name, i.size, i.durMs, i.dw, i.dh, i.relPath, i.dateTaken)), over, prio); return }
         val row = Db.byUri(uri.toString())
         if (row != null && row.status in listOf("queued", "running")) return
-        Db.save(Item(id = row?.id ?: 0, uri = uri.toString(), name = i.name, size = i.size, durMs = i.durMs, status = "queued", mode = mode, over = over,
-            ts = System.currentTimeMillis(), prio = 1_000_000))
+        Db.save(Item(id = row?.id ?: 0, uri = uri.toString(), name = i.name, size = i.size, durMs = i.durMs, status = "queued", mode = "fast", over = over,
+            ts = System.currentTimeMillis(), prio = prio))
     }
 
     /** Android's own "move to trash" request (the user confirms once for the whole list). Android 11+. */

@@ -14,11 +14,17 @@ adb shell mkdir -p /sdcard/Movies/MCOwned && adb push /tmp/owned_o.mp4 /sdcard/M
 D=$(adb shell pm path $PKG | head -1 | tr -d '\r' | sed 's/^package://; s/base\.apk$//')
 adb shell ls -la "${D}lib/arm64/" > smoke-out/ffmpeg_shell.txt 2>&1
 adb shell "${D}lib/arm64/libffmpeg.so" -hide_banner -version 2>&1 | head -5 >> smoke-out/ffmpeg_shell.txt
-echo "=== instrument start $(date +%T)"
-timeout 4800 adb shell am instrument -w -r -e class $PKG.SmokeTest $PKG.test/androidx.test.runner.AndroidJUnitRunner > smoke-out/instrument.txt 2>&1
-echo "=== instrument end $(date +%T)"
+# two tiers: a quick check first (minutes); the full test runs only if it passes
+echo "=== quick start $(date +%T)"
+timeout 900 adb shell am instrument -w -r -e class $PKG.SmokeTest#quick $PKG.test/androidx.test.runner.AndroidJUnitRunner > smoke-out/quick.txt 2>&1
+echo "=== quick end $(date +%T)"; tail -8 smoke-out/quick.txt
+adb root > /dev/null 2>&1; sleep 2; adb pull /data/data/$PKG/files/smoke smoke-out/smoke_quick > /dev/null 2>&1
+if grep -q "OK (1 test)" smoke-out/quick.txt; then
+  echo "=== full start $(date +%T)"
+  timeout 3000 adb shell am instrument -w -r -e class $PKG.SmokeTest#full $PKG.test/androidx.test.runner.AndroidJUnitRunner > smoke-out/full.txt 2>&1
+  echo "=== full end $(date +%T)"; tail -8 smoke-out/full.txt
+else echo "quick test failed: full test not run" > smoke-out/full.txt; fi
 kill $LP 2>/dev/null
-tail -30 smoke-out/instrument.txt
 adb root > /dev/null 2>&1; sleep 3
 adb pull /data/data/$PKG/files/smoke smoke-out/smoke > /dev/null 2>&1
 adb pull /data/data/$PKG/files/crash smoke-out/crash > /dev/null 2>&1

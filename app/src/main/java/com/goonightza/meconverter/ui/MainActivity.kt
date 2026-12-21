@@ -54,6 +54,8 @@ class Act(
     val pickFolder: () -> Unit,
     val go: (Scr) -> Unit,
     val toast: (String) -> Unit,
+    /** Opens Android's share sheet with a converted file. */
+    val share: (Uri) -> Unit,
 )
 
 class MainActivity : ComponentActivity() {
@@ -122,6 +124,12 @@ private fun App(incoming: Uri?, goTab: String, consumed: () -> Unit) {
             pickFolder = { treeLauncher.launch(null) },
             go = { s -> if (s is Scr.Home || s is Scr.Queue || s is Scr.History || s is Scr.Settings) tab = s; scr = s },
             toast = { toast = it },
+            share = { u ->
+                try { ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, u)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), t("ส่งวิดีโอที่บีบแล้ว", "Share the smaller video")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    com.goonightza.meconverter.core.Diag.count("share.sheet") }
+                catch (_: Throwable) { toast = t("ไม่มีแอปให้ส่งต่อ", "No app to share with") }
+            },
         )
     }
     // permission may be given in Android's settings while the app is in the background: check again on return
@@ -155,8 +163,32 @@ private fun App(incoming: Uri?, goTab: String, consumed: () -> Unit) {
     }
     // scan at start and each time the queue finishes, so Home never offers what is already converted
     LaunchedEffect(granted, Jobs.running) { if (granted && !Jobs.running) Library.scan(ctx) }
+    // "convert and share": when its file is done while the app is open, the share sheet opens by itself
+    LaunchedEffect(Jobs.tick) {
+        val ready = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.goonightza.meconverter.core.Db.recent(15).firstOrNull { it.status == "done" && it.outUri.isNotEmpty() && com.goonightza.meconverter.engine.Over.dec(it.over).share }
+                ?.also { r -> com.goonightza.meconverter.core.Db.save(r.copy(over = com.goonightza.meconverter.engine.Over.dec(r.over).copy(share = false).enc())) } }
+        if (ready != null && owner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+            (ctx.getSystemService(android.app.NotificationManager::class.java)).cancel(4); act.share(Uri.parse(ready.outUri)) }
+    }
+    // quality still to be measured from an earlier run: measured now, in the background
+    LaunchedEffect(Unit) { if (!Jobs.running && kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.goonightza.meconverter.core.Db.qaCount() } > 0) ConvertService.start(ctx) }
     LaunchedEffect(incoming, goTab) {
-        incoming?.let { scr = Scr.Analysis(it) }
+        incoming?.let { u ->
+            // shared from the gallery or another app: converted at once, then the share sheet opens
+            val done = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val i = try { com.goonightza.meconverter.engine.Probe.read(ctx, u) } catch (_: Throwable) { null }
+                (i?.mediaId?.takeIf { it > 0 }?.let { com.goonightza.meconverter.core.Db.byMedia(it) } ?: com.goonightza.meconverter.core.Db.byUri(u.toString()))
+                    ?.takeIf { it.status == "done" && it.outUri.isNotEmpty() && it.size == i?.size } }
+            if (done != null) act.share(Uri.parse(done.outUri))
+            else {
+                appScope.launchSafe("share.enqueue") {
+                    Library.enqueueUri(ctx, u, com.goonightza.meconverter.engine.Over(share = true).enc(), prio = Long.MAX_VALUE / 2); Jobs.tick++
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { act.startQueue() } }
+                tab = Scr.Queue; scr = Scr.Queue
+                toast = t("กำลังบีบด่วน เสร็จแล้วจะเปิดหน้าส่งต่อให้", "Converting now; the share sheet opens when it's done")
+            }
+        }
         when (goTab) { "queue" -> { tab = Scr.Queue; scr = Scr.Queue }; "history" -> { tab = Scr.History; scr = Scr.History } }
         if (incoming != null || goTab.isNotEmpty()) consumed()
     }

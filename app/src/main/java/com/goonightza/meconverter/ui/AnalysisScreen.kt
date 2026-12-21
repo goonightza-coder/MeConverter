@@ -23,7 +23,7 @@ import com.goonightza.meconverter.core.mb
 import com.goonightza.meconverter.core.t
 import com.goonightza.meconverter.engine.Analyze
 import com.goonightza.meconverter.engine.Feat
-import com.goonightza.meconverter.engine.Ff
+import com.goonightza.meconverter.engine.Caps
 import com.goonightza.meconverter.engine.Info
 import com.goonightza.meconverter.engine.Jobs
 import com.goonightza.meconverter.engine.Library
@@ -31,11 +31,9 @@ import com.goonightza.meconverter.engine.Opts
 import com.goonightza.meconverter.engine.Plan
 import com.goonightza.meconverter.engine.Planner
 import com.goonightza.meconverter.engine.Probe
-import com.goonightza.meconverter.engine.Tuner
+import com.goonightza.meconverter.engine.Over
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.util.Locale
 
 fun kindName(k: String) = when (k) {
@@ -48,25 +46,19 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
     val ctx = LocalContext.current
     var info by remember { mutableStateOf<Info?>(null) }
     var feat by remember { mutableStateOf<Feat?>(null) }
-    var has by remember { mutableStateOf<Set<String>>(emptySet()) }
     var err by remember { mutableStateOf<String?>(null) }
     var prog by remember { mutableFloatStateOf(0f) }
     var opts by remember { mutableStateOf(Opts()) }
-    var test by remember { mutableStateOf<String?>(null) }
-    var testing by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
+    var target by remember { mutableLongStateOf(0L) }
     LaunchedEffect(uri) {
         try {
             val i = withContext(Dispatchers.IO) { Probe.read(ctx, uri) }; info = i
-            has = withContext(Dispatchers.IO) { buildSet { for (n in listOf("deshake", "atadenoise", "libvmaf", "libsvtav1")) if (Ff.available() && Ff.has(n)) add(n) } }
-            feat = withContext(Dispatchers.Default) { Analyze.run(ctx, i) { prog = it } }
+            feat = withContext(Dispatchers.Default) { Analyze.quick(ctx, i) { prog = it } }
         } catch (e: Throwable) { if (e is kotlinx.coroutines.CancellationException) throw e; CrashLog.record(e, "analysis"); err = t("วิเคราะห์ไฟล์นี้ไม่ได้", "Couldn't analyse this file") }
     }
-    val mode = Prefs.mode
     val i = info; val f = feat
-    val av1 = Planner.av1Possible() && "libsvtav1" in has
-    val plan: Plan? = if (i != null && f != null) Planner.make(i, f, mode, opts, has, av1) else null
-    fun without(o: Opts): Long = if (i != null && f != null) Planner.make(i, f, mode, o, has, av1).estBytes else 0
+    val plan: Plan? = if (i != null && f != null) Planner.make(i, f, opts, target) else null
+    fun without(o: Opts): Long = if (i != null && f != null) Planner.make(i, f, o, target).estBytes else 0
     fun pct(o: Opts) = plan?.let { p -> val w = without(o); if (w <= 0) 0 else ((1 - p.estBytes.toDouble() / w) * 100).toInt().coerceAtLeast(0) } ?: 0
 
     Column(Modifier.fillMaxSize()) {
@@ -82,8 +74,7 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
                 res(i.dw, i.dh)?.let { Tag(it) }; Tag("${i.fps.toInt()}fps"); Tag(i.codecName); Tag(String.format(Locale.US, "BPP %.3f", i.bppH264)); Tag(mb(i.size))
                 if (i.hdr != 0) Tag("HDR", WARNBG, WARNINK, Color(0xFF4A3820))
                 f?.let { ft ->
-                    if (ft.shaky) Tag(t("กล้องสั่น", "Shaky"), WARNBG, WARNINK, Color(0xFF4A3820))
-                    if (ft.noisy) Tag(t("noise สูง", "Noisy"), WARNBG, WARNINK, Color(0xFF4A3820))
+                    if (ft.noise >= 2.5) Tag(t("noise สูง", "Noisy"), WARNBG, WARNINK, Color(0xFF4A3820))
                     if (ft.dark) Tag(t("แสงน้อย", "Low light"), WARNBG, WARNINK, Color(0xFF4A3820))
                     ft.crop?.let { Tag(t("มีขอบดำ", "Black bars"), WARNBG, WARNINK, Color(0xFF4A3820)) }
                 }
@@ -91,51 +82,52 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
             if (f == null && err == null) Card { Txt(t("กำลังดูภาพในวิดีโอ… ${(prog * 100).toInt()}%", "Looking at the video… ${(prog * 100).toInt()}%"), 14, SUB); Bar(prog, 6.dp) }
             if (i != null && f != null && plan != null) {
                 Card(pad = 14.dp) {
-                    val all = Opts()
-                    if (minOf(i.dw, i.dh) > minOf(plan.w, plan.h) || !opts.res) SwitchRow(t("ลด ${res(i.dw, i.dh)} → ${res(Planner.make(i, f, mode, all, has, av1).w, Planner.make(i, f, mode, all, has, av1).h)}", "Lower ${res(i.dw, i.dh)} → ${res(Planner.make(i, f, mode, all, has, av1).w, Planner.make(i, f, mode, all, has, av1).h)}"),
-                        if (plan.effShort < minOf(i.dw, i.dh) && f.detail < 0.28) t("ภาพจริงมีรายละเอียดน้อยกว่าขนาดไฟล์", "The picture holds less detail than its size") else t("ดูบนมือถือแทบไม่ต่าง", "Looks the same on a phone"),
+                    val full = Planner.make(i, f, Opts(), target)
+                    if (minOf(i.dw, i.dh) > minOf(full.w, full.h) || !opts.res) SwitchRow(t("ลด ${res(i.dw, i.dh)} → ${res(full.w, full.h)}", "Lower ${res(i.dw, i.dh)} → ${res(full.w, full.h)}"),
+                        if (full.effShort < minOf(i.dw, i.dh) && f.detail < 0.28) t("ภาพจริงมีรายละเอียดน้อยกว่าขนาดไฟล์", "The picture holds less detail than its size") else t("ดูบนมือถือแทบไม่ต่าง", "Looks the same on a phone"),
                         opts.res, "−${pct(opts.copy(res = false))}%") { opts = opts.copy(res = it) }
-                    if (f.crop != null && plan.engine == "av1") SwitchRow(t("ตัดขอบดำ", "Cut black bars"), "", opts.crop, "−${pct(opts.copy(crop = false))}%") { opts = opts.copy(crop = it) }
+                    if (f.crop != null) SwitchRow(t("ตัดขอบดำ", "Cut black bars"), "", opts.crop, "−${pct(opts.copy(crop = false))}%") { opts = opts.copy(crop = it) }
                     if (i.fps > 32 && i.fps < 100 && f.kind != "action") SwitchRow(t("ลดเป็น 30fps", "Lower to 30 fps"), t("ภาพไม่ได้เคลื่อนไหวเร็ว", "Motion isn't fast"), opts.fps, "−${pct(opts.copy(fps = false))}%") { opts = opts.copy(fps = it) }
-                    if (f.shaky && "deshake" in has && plan.engine == "av1") SwitchRow(t("กันสั่น", "Stabilise"), t("พบภาพสั่นจากการถือมือ", "Hand shake found"), opts.stab, null) { opts = opts.copy(stab = it) }
-                    if ((f.noisy || f.noise >= 2.2) && plan.engine == "av1") SwitchRow(t("ลด noise", "Reduce noise"), if (f.noisy) t("noise มาก: ใช้ film grain ของ AV1", "Heavy noise: AV1 film grain") else t("noise เล็กน้อย", "Light noise"), opts.denoise, "−${pct(opts.copy(denoise = false))}%") { opts = opts.copy(denoise = it) }
+                    if (f.noise >= 2.5 && i.hdr == 0) SwitchRow(t("ลด noise ด้วย GPU", "GPU noise filter"), t("ทำในรอบเดียวกับการย่อภาพ แทบไม่เพิ่มเวลา", "Done in the same pass as resizing: almost no extra time"), opts.denoise, "−${pct(opts.copy(denoise = false))}%") { opts = opts.copy(denoise = it) }
                     if (i.aMime != null) SwitchRow(t("บีบเสียงใหม่", "Re-encode sound"), if (plan.audio == "copy") t("เก็บเสียงเดิม", "Keeps the original sound") else "${plan.audio.uppercase()} ${plan.aKbps} kbps", opts.audio, "−${pct(opts.copy(audio = false))}%") { opts = opts.copy(audio = it) }
                     Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Ico(Ic.info, 18.dp, BLUE)
                         Txt(buildString {
-                            append(if (plan.engine == "av1") t("AV1 10-bit แทน ${i.codecName}", "AV1 10-bit instead of ${i.codecName}") else t("HEVC ด้วยชิปเครื่อง", "HEVC on the phone's chip"))
+                            append(t("${Caps.name(plan.codec)} ด้วยชิปเครื่อง · ${plan.vBps / 1000} kbps", "${Caps.name(plan.codec)} on the phone's chip · ${plan.vBps / 1000} kbps"))
                             if (i.fps >= 100) append(t(" · คง fps เดิม (slow motion)", " · frame rate kept (slow motion)"))
-                            else if (i.fps > 32 && f.kind == "action") append(t(" · คง ${i.fps.toInt()}fps เพราะเคลื่อนไหวเร็ว", " · ${i.fps.toInt()} fps kept for fast motion"))
-                            if (i.hdr != 0) append(t(" · คง HDR", " · HDR kept"))
+                            else if (i.fps > 32 && f.kind == "action" && plan.fps == null) append(t(" · คง ${i.fps.toInt()}fps เพราะเคลื่อนไหวเร็ว", " · ${i.fps.toInt()} fps kept for fast motion"))
+                            if (plan.hdr == "keep") append(t(" · คง HDR", " · HDR kept")) else if (plan.hdr == "sdr") append(t(" · HDR → ภาพปกติ", " · HDR → normal"))
                         }, 12, SUB, modifier = Modifier.weight(1f))
                     }
+                }
+                Card(pad = 14.dp) {
+                    Txt(t("ขนาดไฟล์สูงสุด", "Largest file"), 14, w = FontWeight.SemiBold)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(0L, 10_000_000L, 25_000_000L, 50_000_000L).forEach { v -> val on = target == v
+                            Chip(if (v == 0L) t("ไม่กำหนด", "No limit") else "${v / 1_000_000} MB", if (on) ACBG else CARD, if (on) AC else SUB, if (on) AC else LINE) { target = v } }
+                    }
+                    if (target > 0) Txt(t("แอปคำนวณ bitrate ให้พอดี ถ้าจำเป็นจะลดความละเอียดให้ภาพยังดูดี", "The app fits the bitrate to the size, lowering the resolution if needed so it still looks good"), 12, MUT)
                 }
                 plan.skip?.let { Card(bg = WARNBG, line = Color(0xFF4A3820)) { Txt(t("ไม่แนะนำให้บีบ: ", "Not worth converting: ") + it, 14, WARNINK) } }
                 Row(verticalAlignment = Alignment.Bottom) {
                     Column(Modifier.weight(1f)) {
                         Txt("${mb(i.size)} → " + t("คาดว่าเหลือ", "about"), 12, MUT)
-                        Txt(test ?: mb(plan.estBytes), 32, INK, FontWeight.Bold)
+                        Txt(mb(plan.estBytes), 32, INK, FontWeight.Bold)
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Txt("−${((1 - plan.estBytes.toDouble() / i.size.coerceAtLeast(1)) * 100).toInt().coerceAtLeast(0)}%", 22, AC, FontWeight.Bold)
                         Txt(t("เป้าหมาย VMAF ${Prefs.quality}", "Target VMAF ${Prefs.quality}"), 12, MUT)
                     }
                 }
-                if (plan.engine == "av1" && "libvmaf" in has) Ghost(if (testing) t("กำลังทดสอบ…", "Testing…") else t("ทดสอบจริงก่อน (วัด VMAF)", "Test first (measure VMAF)"), Ic.check, modifier = Modifier.fillMaxWidth()) {
-                    if (testing) return@Ghost; testing = true
-                    scope.launch {
-                        val work = File(ctx.cacheDir, ".test").apply { deleteRecursively(); mkdirs() }
-                        try {
-                            val src = i.path.takeIf { it.isNotEmpty() && File(it).canRead() }
-                            if (src == null) { test = null; act.toast(t("ไฟล์นี้ทดสอบล่วงหน้าไม่ได้ แต่ยังบีบได้", "Can't test this file ahead, but it can be converted")) }
-                            else { val r = Tuner.run(src, i, f, plan, work, 2, 4) { n, c, v -> test = t("ลองที่ $n · CRF $c", "Try $n · CRF $c") + (v?.let { String.format(Locale.US, " · %.1f", it) } ?: "") }
-                                test = r?.let { mb((it.kbps * 1000 * i.durMs / 8000 + plan.aKbps * 125L * i.durMs / 1000).toLong()) + String.format(Locale.US, " · VMAF %.1f", it.vmaf) } ?: t("ทดสอบไม่สำเร็จ", "Test failed") }
-                        } catch (e: Throwable) { if (e is kotlinx.coroutines.CancellationException) throw e; CrashLog.record(e, "test"); test = t("ทดสอบไม่สำเร็จ", "Test failed") }
-                        finally { work.deleteRecursively(); testing = false }
-                    }
+                Primary(t("บีบวิดีโอนี้", "Convert this video"), Ic.bolt, enabled = plan.skip == null) {
+                    val ov = Over(opts, false, target).enc()
+                    appScope.launchSafe("enqueue1") { Library.enqueueUri(ctx, uri, ov); Jobs.tick++; withContext(Dispatchers.Main) { act.startQueue() } }
+                    act.go(Scr.Queue)
                 }
-                Primary(t("บีบวิดีโอนี้", "Convert this video"), enabled = plan.skip == null) {
-                    appScope.launchSafe("enqueue1") { Library.enqueueUri(ctx, uri, mode, opts.enc()); Jobs.tick++; withContext(Dispatchers.Main) { act.startQueue() } }
+                Ghost(t("บีบแล้วส่งต่อ", "Convert and share"), Ic.share, modifier = Modifier.fillMaxWidth()) {
+                    if (plan.skip != null) { act.share(uri); return@Ghost }
+                    val ov = Over(opts, true, target).enc()
+                    appScope.launchSafe("enqueue1s") { Library.enqueueUri(ctx, uri, ov, prio = Long.MAX_VALUE / 2); Jobs.tick++; withContext(Dispatchers.Main) { act.startQueue() } }
                     act.go(Scr.Queue)
                 }
             }

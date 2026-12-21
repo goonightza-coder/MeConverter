@@ -20,7 +20,7 @@ jobs:
           yes | $SDKM --licenses > /dev/null || true
           $SDKM "platforms;android-36" "build-tools;36.0.0" > /dev/null
           echo "sdk.dir=$ANDROID_HOME" > local.properties
-      # FFmpeg + SVT-AV1 + Opus + dav1d + libvmaf for arm64 Android. Built once, then taken from the cache until the script changes.
+      # FFmpeg + Opus + dav1d + libvmaf for arm64 Android (sound, joining, quality measuring). Built once, then taken from the cache until the script changes.
       - uses: actions/cache/restore@v4
         id: native
         with:
@@ -110,23 +110,29 @@ jobs:
           mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/assets && cp native/out/libffmpeg.so app/src/main/jniLibs/arm64-v8a/ && cp native/out/versions.txt app/src/main/assets/ffmpeg-versions.txt
           command -v ffmpeg > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null; }
           T=app/src/androidTest/assets; mkdir -p $T
-          ffmpeg -v error -y -f lavfi -i "testsrc2=size=960x540:rate=30:duration=8" -f lavfi -i "sine=frequency=440:duration=8:sample_rate=48000" -c:v libx264 -preset veryfast -b:v 5M -pix_fmt yuv420p -c:a aac -b:a 128k -ac 2 -shortest $T/a.mp4
+          G="-c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -b:a 128k -ac 2 -shortest"
+          clip() { ffmpeg -v error -y -f lavfi -i "$1" -f lavfi -i "sine=frequency=$2:duration=$3:sample_rate=48000" -b:v $4 $G "${@:6}" $T/$5; }
+          clip "testsrc2=size=960x540:rate=30:duration=8" 440 8 5M a.mp4 -metadata location=+13.7563+100.5018/ -metadata creation_time=2024-05-01T08:30:00Z
           ffmpeg -v error -y -f lavfi -i "testsrc2=size=1360x780:rate=60:duration=5" -f lavfi -i "sine=frequency=300:duration=5:sample_rate=48000" -vf "crop=1280:720:40+30*sin(n*1.9):30+25*cos(n*2.7),noise=alls=22:allf=t+u,format=yuv420p" -c:v libx264 -preset veryfast -b:v 14M -c:a aac -b:a 128k -ac 2 -shortest $T/b.mp4
-          ffmpeg -v error -y -f lavfi -i "testsrc2=size=640x360:rate=30:duration=5" -f lavfi -i "sine=frequency=500:duration=5:sample_rate=48000" -c:v libx264 -preset veryfast -b:v 3M -pix_fmt yuv420p -c:a aac -b:a 128k -ac 2 -shortest $T/c.mp4
-          ffmpeg -v error -y -f lavfi -i "testsrc2=size=640x360:rate=30:duration=5" -f lavfi -i "sine=frequency=600:duration=5:sample_rate=48000" -c:v libx264 -preset veryfast -b:v 120k -pix_fmt yuv420p -c:a aac -b:a 64k -ac 2 -shortest $T/e.mp4
+          clip "testsrc2=size=640x360:rate=30:duration=5" 500 5 3M c.mp4
+          clip "testsrc2=size=640x360:rate=30:duration=5" 600 5 120k e.mp4
+          for k in 1 2 3 4; do clip "testsrc2=size=640x360:rate=30:duration=4,hue=h=$((k*70))" $((300+k*50)) 4 3M q$k.mp4; done
           # portrait phone video (rotation 90)
           ffmpeg -v error -y -f lavfi -i "testsrc2=size=1280x720:rate=30:duration=5" -f lavfi -i "sine=frequency=350:duration=5:sample_rate=48000" -c:v libx264 -preset veryfast -b:v 6M -pix_fmt yuv420p -c:a aac -b:a 128k -ac 2 -shortest /tmp/p0.mp4
           ffmpeg -v error -y -display_rotation 90 -i /tmp/p0.mp4 -c copy $T/p.mp4 || ffmpeg -v error -y -i /tmp/p0.mp4 -c copy -metadata:s:v:0 rotate=90 $T/p.mp4
           # HDR (HLG, 10-bit HEVC)
           ffmpeg -v error -y -f lavfi -i "testsrc2=size=1280x720:rate=30:duration=4" -f lavfi -i "sine=frequency=380:duration=4:sample_rate=48000" -vf format=yuv420p10le -c:v libx265 -preset ultrafast -b:v 6M \
             -color_primaries bt2020 -color_trc arib-std-b67 -colorspace bt2020nc -x265-params "log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc" -tag:v hvc1 -c:a aac -b:a 128k -ac 2 -shortest $T/h.mp4
-          # long videos (pieces, pause, kill and resume), each with different content
-          ffmpeg -v error -y -f lavfi -i "testsrc2=size=320x180:rate=30:duration=150" -f lavfi -i "sine=frequency=420:duration=150:sample_rate=48000" -c:v libx264 -preset veryfast -b:v 1M -pix_fmt yuv420p -c:a aac -b:a 96k -ac 2 -shortest $T/l.mp4
-          ffmpeg -v error -y -f lavfi -i "testsrc=size=320x180:rate=30:duration=130" -f lavfi -i "sine=frequency=460:duration=130:sample_rate=48000" -c:v libx264 -preset veryfast -b:v 1M -pix_fmt yuv420p -c:a aac -b:a 96k -ac 2 -shortest $T/l2.mp4
-          ffmpeg -v error -y -f lavfi -i "testsrc2=size=320x180:rate=30:duration=130,hue=h=120" -f lavfi -i "sine=frequency=520:duration=130:sample_rate=48000" -c:v libx264 -preset veryfast -b:v 1M -pix_fmt yuv420p -c:a aac -b:a 96k -ac 2 -shortest $T/l3.mp4
+          # longer videos for pieces and resume (the test makes pieces of 6 s)
+          clip "testsrc2=size=320x180:rate=30:duration=20" 420 20 1M l.mp4
+          clip "testsrc=size=320x180:rate=30:duration=20" 460 20 1M l2.mp4
+          clip "testsrc2=size=320x180:rate=30:duration=20,hue=h=120" 520 20 1M l3.mp4
+          clip "testsrc2=size=640x360:rate=30:duration=4,hue=h=300" 640 4 3M s.mp4
+          # a "new video" for the prompt on Home (big enough to be worth converting)
+          clip "testsrc2=size=960x540:rate=30:duration=6,hue=h=40" 700 6 6M n.mp4
           # a video that belongs to another app (pushed by the shell), for deleting the original in the background
           ffmpeg -v error -y -f lavfi -i "testsrc2=size=640x360:rate=30:duration=5,hue=h=200" -f lavfi -i "sine=frequency=610:duration=5:sample_rate=48000" -c:v libx264 -preset veryfast -b:v 3M -pix_fmt yuv420p -c:a aac -b:a 128k -ac 2 -shortest /tmp/owned_o.mp4
-          ffprobe -v error -show_entries stream_side_data=rotation:stream=color_transfer -of compact $T/p.mp4 $T/h.mp4 || true
+          ffprobe -v error -show_entries stream_side_data=rotation:stream=color_transfer -of compact $T/p.mp4 $T/h.mp4 || true; ffprobe -v error -show_entries format_tags -of compact $T/a.mp4 || true
           ls -la $T
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: "8.13" }
@@ -160,49 +166,5 @@ jobs:
           cat smoke-out/smoke/report.txt 2>/dev/null | tail -60 || true
           cd smoke-out && git init -q && git checkout -q -b smoke && git add -A && git -c user.email=ci@meconverter -c user.name=ci commit -qm "smoke ${{ github.sha }}" \
             && git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" smoke || true; cd ..
-          grep -q "OK (1 test)" smoke-out/instrument.txt || { echo "::error::device test failed"; exit 1; }
-
-  # Experiment (only with [probe] in the commit message): which SVT-AV1 builds handle which picture sizes on Android.
-  probe:
-    if: contains(github.event.head_commit.message, '[probe]')
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache/restore@v4
-        id: native
-        with:
-          path: native/out
-          key: native-${{ hashFiles('.github/scripts/build_ffmpeg.sh') }}
-      - name: Current FFmpeg (cache miss only)
-        if: steps.native.outputs.cache-hit != 'true'
-        run: pip install -q meson ninja && bash .github/scripts/build_ffmpeg.sh > native.log 2>&1 || { tail -60 native.log; exit 1; }
-      - name: Alternative FFmpeg 8.0 + SVT-AV1 3.1
-        run: |
-          pip install -q meson ninja
-          ROOT=$PWD/native-alt FF=n8.0 SVT=v3.1.0 bash .github/scripts/build_ffmpeg.sh > alt.log 2>&1 || { tail -80 alt.log; echo ALT_BUILD_FAILED; }
-          ls -la native-alt/out || true
-      - name: Source clip
-        run: |
-          command -v ffmpeg > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null; }
-          ffmpeg -v error -y -f lavfi -i "testsrc2=size=1920x1080:rate=30:duration=2" -c:v libx264 -preset veryfast -b:v 8M -pix_fmt yuv420p /tmp/src.mp4
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-      - name: Run on emulator
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 34
-          target: google_apis
-          arch: x86_64
-          ram-size: 4096M
-          cores: 4
-          emulator-options: -no-window -no-metrics -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
-          script: bash .github/scripts/probe.sh
-      - name: Results to probe branch
-        if: always()
-        run: |
-          mkdir -p probe-out && cp probe.txt probe-out/ 2>/dev/null; tail -60 alt.log > probe-out/alt-build.txt 2>/dev/null || true
-          cd probe-out && git init -q && git checkout -q -b probe && git add -A && git -c user.email=ci@meconverter -c user.name=ci commit -qm "probe ${{ github.sha }}" \
-            && git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" probe || true
+          grep -q "OK (1 test)" smoke-out/quick.txt || { echo "::error::quick test failed"; exit 1; }
+          grep -q "OK (1 test)" smoke-out/full.txt || { echo "::error::full test failed"; exit 1; }

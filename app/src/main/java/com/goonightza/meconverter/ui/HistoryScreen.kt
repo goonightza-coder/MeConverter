@@ -51,8 +51,8 @@ fun HistoryScreen(act: Act) {
     var refresh by remember { mutableIntStateOf(0) }
     LaunchedEffect(tick, refresh) { done = withContext(Dispatchers.IO) { Db.done() } }
     val origs = done.filter { it.origTrashed == 0 && it.mediaId > 0 }
-    val needNight = if (Prefs.night) origs.filter { it.nightDone == 0 && it.mode != "small" } else emptyList()
-    val canTrash = origs - needNight.toSet()
+    val measuring = origs.filter { it.vmaf == -1.0 }
+    val canTrash = origs - measuring.toSet()
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
         item { Header(t("ประวัติ", "History")) }
         item {
@@ -60,7 +60,9 @@ fun HistoryScreen(act: Act) {
                 Txt(t("ได้พื้นที่คืนแล้ว", "Space freed"), 14, MUT)
                 Txt(mb(done.sumOf { it.size - it.outSize }), 36, AC, FontWeight.Bold)
                 Txt(t("${done.size} ไฟล์ · ต้นฉบับยังอยู่ ${origs.size} ไฟล์ (${mb(origs.sumOf { it.size })})", "${done.size} files · ${origs.size} originals still kept (${mb(origs.sumOf { it.size })})"), 13, SUB)
-                if (needNight.isNotEmpty()) Txt(t("${needNight.size} ไฟล์รอรอบกลางคืน จึงยังเก็บต้นฉบับไว้", "${needNight.size} files wait for the night pass, so their originals stay"), 12, MUT)
+                if (measuring.isNotEmpty()) Txt(t("${measuring.size} ไฟล์กำลังวัดคุณภาพ ต้นฉบับยังต้องใช้", "${measuring.size} files are being measured; their originals are still needed"), 12, MUT)
+                val q = done.filter { it.vmaf > 0 }
+                if (q.isNotEmpty()) Txt(t("คุณภาพเฉลี่ย VMAF %.1f (เป้าหมาย ${Prefs.quality}) จาก ${q.size} ไฟล์", "Average quality VMAF %.1f (target ${Prefs.quality}) over ${q.size} files").format(Locale.US, q.map { it.vmaf }.average()), 12, ACINK)
                 if (canTrash.isNotEmpty() && Build.VERSION.SDK_INT >= 30)
                     Primary(t("ย้ายต้นฉบับ ${canTrash.size} ไฟล์ไปถังขยะ", "Move ${canTrash.size} originals to trash"), Ic.trash) {
                         act.trash(canTrash.map { Uri.parse(it.uri) }) { ok -> if (ok) { canTrash.forEach { Db.save(it.copy(origTrashed = 1)) }; refresh++ } }
@@ -120,16 +122,17 @@ fun CompareScreen(id: Long, act: Act, onBack: () -> Unit) {
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Stat(t("ขนาด", "Size"), "−${((1 - it.outSize.toDouble() / it.size.coerceAtLeast(1)) * 100).toInt()}%", Modifier.weight(1f))
-                Stat(t("คุณภาพ (VMAF)", "Quality (VMAF)"), if (it.vmaf > 0) String.format(Locale.US, "%.1f", it.vmaf) else "–", Modifier.weight(1f))
+                Stat(t("คุณภาพ (VMAF)", "Quality (VMAF)"), when { it.vmaf > 0 -> String.format(Locale.US, "%.1f", it.vmaf); it.vmaf == -1.0 -> t("กำลังวัด…", "Measuring…"); else -> "–" }, Modifier.weight(1f))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Stat(t("ความละเอียด", "Resolution"), "${res(it.srcW, it.srcH) ?: "?"} → ${res(it.outW, it.outH) ?: "?"}", Modifier.weight(1f))
-                Stat(t("รูปแบบ", "Format"), it.outCodec.ifEmpty { "?" } + if (it.crf > 0) " · CRF ${it.crf}" else "", Modifier.weight(1f))
+                Stat(t("รูปแบบ", "Format"), it.outCodec.ifEmpty { "?" } + if (it.crf > 0) " · ${it.crf} kbps" else "", Modifier.weight(1f))
             }
             Card(bg = ACBG, line = ACLINE, pad = 14.dp) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { Ico(Ic.check, 18.dp, AC)
-                    Txt(t("ตรวจไฟล์ใหม่แล้ว: เปิดได้บนเครื่องนี้ ความยาวตรงกัน มีเสียงครบ วันที่ถ่ายยังอยู่", "New file checked: plays on this phone, same length, sound kept, date kept"), 12, ACINK) }
+                    Txt(t("ตรวจไฟล์ใหม่แล้ว: เปิดได้บนเครื่องนี้ ความยาวตรงกัน มีเสียงครบ วันที่ถ่ายและตำแหน่งยังอยู่", "New file checked: plays on this phone, same length, sound kept, date and place kept"), 12, ACINK) }
             }
+            Ghost(t("ส่งต่อไฟล์ใหม่", "Share the new file"), Ic.share, modifier = Modifier.fillMaxWidth()) { act.share(Uri.parse(it.outUri)) }
             Ghost(t("เปิดดูไฟล์ใหม่", "Open the new file"), Ic.play, modifier = Modifier.fillMaxWidth()) {
                 try { ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(it.outUri), "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
                 catch (_: Throwable) { act.toast(t("ไม่มีแอปเปิดวิดีโอ", "No app to play videos")) }
@@ -138,9 +141,7 @@ fun CompareScreen(id: Long, act: Act, onBack: () -> Unit) {
                 act.restore(listOf(Uri.parse(it.uri))) { ok -> if (ok && !com.goonightza.meconverter.engine.Originals.isTrashed(ctx, Uri.parse(it.uri))) { Db.save(it.copy(origTrashed = 0)); item = it.copy(origTrashed = 0) } }
             }
             if (it.origTrashed == 0 && it.mediaId > 0 && Build.VERSION.SDK_INT >= 30) {
-                val waitNight = Prefs.night && it.nightDone == 0 && it.mode != "small"
-                if (waitNight) Txt(t("รอบกลางคืนยังต้องใช้ต้นฉบับของไฟล์นี้", "The night pass still needs this original"), 12, MUT)
-                Primary(t("ใช้ไฟล์ใหม่ · ย้ายต้นฉบับไปถังขยะ", "Use the new file · original to trash"), enabled = !waitNight) {
+                Primary(t("ใช้ไฟล์ใหม่ · ย้ายต้นฉบับไปถังขยะ", "Use the new file · original to trash")) {
                     act.trash(listOf(Uri.parse(it.uri))) { ok -> if (ok) { Db.save(it.copy(origTrashed = 1)); item = it.copy(origTrashed = 1); a = null } }
                 }
             }

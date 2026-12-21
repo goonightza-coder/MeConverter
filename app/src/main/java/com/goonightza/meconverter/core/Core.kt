@@ -93,21 +93,24 @@ object NativeStep {
 object Prefs {
     private lateinit var sp: SharedPreferences
     var lang by mutableStateOf("th"); private set
-    /** fast = phone's HEVC chip · auto = AV1, AI picks · small = AV1 slowest, smallest */
-    var mode by mutableStateOf("auto"); private set
-    /** Night pass: re-encode from the original at the smallest setting while charging. Off by default. */
-    var night by mutableStateOf(false); private set
+    /** Wait for the charger before converting (off by default: every file converts on battery too). */
     var chargingOnly by mutableStateOf(false); private set
-    /** folder = Movies/MeConverter · replace = next to the original, original to trash after checks · custom = chosen folder */
+    /** Rest when the battery drops below this (not charging): 20, 10 or 0 = never rest. */
+    var batLow by mutableStateOf(20); private set
+    /** folder = Movies/MeConverter · replace = next to the original · custom = chosen folder */
     var place by mutableStateOf("folder"); private set
     var tree by mutableStateOf(""); private set
     var treeName by mutableStateOf(""); private set
     /** Quality target (VMAF): 95 high · 93 balanced · 90 saver */
     var quality by mutableStateOf(93); private set
+    /** Largest short side: 480, 720, 1080, 1440 or 4320 (= keep) */
     var maxShort by mutableStateOf(1080); private set
+    /** HDR videos become normal (SDR) videos: smaller and play everywhere. Off = HDR kept. */
+    var hdrSdr by mutableStateOf(false); private set
+    /** Largest file for "convert and share" (bytes, 0 = no limit). */
+    var shareMax by mutableStateOf(0L); private set
     /** Learned on this phone: false once an Opus track in MP4 could not be read back here (then AAC is used). */
     var opusOk by mutableStateOf(true); private set
-    var av1Ok by mutableStateOf(true); private set
     /** The queue is paused by the user (kept across app restarts). */
     var paused by mutableStateOf(false); private set
     /** Move the original to the trash once its new file has passed every check. Off by default. */
@@ -115,24 +118,26 @@ object Prefs {
     fun init(ctx: Context) {
         sp = ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE)
         lang = sp.getString("lang", if (Locale.getDefault().language == "th") "th" else "en")!!
-        mode = sp.getString("mode", "auto")!!; night = sp.getBoolean("night", false); chargingOnly = sp.getBoolean("chargingOnly", false)
+        chargingOnly = sp.getBoolean("chargingOnly", false); batLow = sp.getInt("batLow", 20)
         place = sp.getString("place", "folder")!!; tree = sp.getString("tree", "")!!; treeName = sp.getString("treeName", "")!!
-        quality = sp.getInt("quality", 93); maxShort = sp.getInt("maxShort", 1080)
-        opusOk = sp.getBoolean("opusOk", true); av1Ok = sp.getBoolean("av1Ok", true)
-        paused = sp.getBoolean("paused", false); autoTrash = sp.getBoolean("autoTrash", false)
+        quality = sp.getInt("quality", 93); maxShort = sp.getInt("maxShort", 1080); hdrSdr = sp.getBoolean("hdrSdr", false); shareMax = sp.getLong("shareMax", 0L)
+        opusOk = sp.getBoolean("opusOk", true); paused = sp.getBoolean("paused", false); autoTrash = sp.getBoolean("autoTrash", false)
     }
     fun set(key: String, v: Any) {
         when (key) {
-            "lang" -> lang = v as String; "mode" -> mode = v as String; "night" -> night = v as Boolean
-            "chargingOnly" -> chargingOnly = v as Boolean; "place" -> place = v as String; "tree" -> tree = v as String
-            "treeName" -> treeName = v as String; "quality" -> quality = v as Int; "maxShort" -> maxShort = v as Int
-            "opusOk" -> opusOk = v as Boolean; "av1Ok" -> av1Ok = v as Boolean
-            "paused" -> paused = v as Boolean; "autoTrash" -> autoTrash = v as Boolean
+            "lang" -> lang = v as String; "chargingOnly" -> chargingOnly = v as Boolean; "batLow" -> batLow = v as Int
+            "place" -> place = v as String; "tree" -> tree = v as String; "treeName" -> treeName = v as String
+            "quality" -> quality = v as Int; "maxShort" -> maxShort = v as Int; "hdrSdr" -> hdrSdr = v as Boolean; "shareMax" -> shareMax = v as Long
+            "opusOk" -> opusOk = v as Boolean; "paused" -> paused = v as Boolean; "autoTrash" -> autoTrash = v as Boolean
         }
         sp.edit().apply { when (v) { is String -> putString(key, v); is Int -> putInt(key, v); is Boolean -> putBoolean(key, v); is Long -> putLong(key, v) } }.apply()
     }
     fun long(key: String, def: Long = 0L) = sp.getLong(key, def)
     fun putLong(key: String, v: Long) = sp.edit().putLong(key, v).apply()
+    fun bool(key: String, def: Boolean) = sp.getBoolean(key, def)
+    fun putBool(key: String, v: Boolean) = sp.edit().putBoolean(key, v).apply()
+    fun int(key: String, def: Int) = sp.getInt(key, def)
+    fun putInt(key: String, v: Int) = sp.edit().putInt(key, v).apply()
     var lastExit: Long
         get() = sp.getLong("lastExit", 0L)
         set(v) { sp.edit().putLong("lastExit", v).apply() }
@@ -185,7 +190,7 @@ object Diag {
         sb.appendLine("${Build.MANUFACTURER} ${Build.MODEL} · ${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else Build.HARDWARE} · cores ${Runtime.getRuntime().availableProcessors()}")
         sb.appendLine("RAM free ${mi.availMem / 1048576} / ${mi.totalMem / 1048576} MB · storage free ${st.availableBytes / 1073741824} GB")
         sb.appendLine("app files ${dirMb(ctx.filesDir)} MB · cache ${dirMb(ctx.cacheDir)} MB")
-        sb.appendLine("settings: lang=${Prefs.lang} mode=${Prefs.mode} quality=${Prefs.quality} maxShort=${Prefs.maxShort} night=${Prefs.night} chargingOnly=${Prefs.chargingOnly} place=${Prefs.place} opusOk=${Prefs.opusOk} av1Ok=${Prefs.av1Ok} paused=${Prefs.paused} autoTrash=${Prefs.autoTrash}")
+        sb.appendLine("settings: lang=${Prefs.lang} quality=${Prefs.quality} maxShort=${Prefs.maxShort} hdrSdr=${Prefs.hdrSdr} shareMax=${Prefs.shareMax} chargingOnly=${Prefs.chargingOnly} batLow=${Prefs.batLow} place=${Prefs.place} opusOk=${Prefs.opusOk} paused=${Prefs.paused} autoTrash=${Prefs.autoTrash}")
         sb.appendLine(extra)
         sb.appendLine(); sb.appendLine("counters")
         sp.all.filterKeys { it.startsWith("c.") }.toSortedMap().forEach { (k, v) -> sb.appendLine("  ${k.drop(2)} $v") }

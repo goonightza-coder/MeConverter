@@ -2,6 +2,8 @@ package com.goonightza.meconverter.engine
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import com.goonightza.meconverter.core.Diag
 import kotlinx.coroutines.currentCoroutineContext
@@ -26,8 +28,10 @@ data class Feat(
     /** Real detail compared with the file's resolution (low = the video was enlarged from a smaller one). */
     val detail: Double,
     val crop: Crop?,
-    /** Sample times, hardest (most motion) first: test encodes use these. */
+    /** Sample times, hardest (most motion) first. */
     val hardMs: List<Long>,
+    /** (time ms, motion) of every sample, in time order: calm parts of long videos get fewer bits. */
+    val samples: List<Pair<Long, Double>> = emptyList(),
 ) {
     val shaky get() = shake >= 1.0
     val noisy get() = noise >= 3.5
@@ -88,44 +92,50 @@ object Analyze {
         return f.toDouble() / n.coerceAtLeast(1)
     }
 
-    suspend fun run(ctx: Context, info: Info, onP: (Float) -> Unit = {}): Feat {
+    /**
+     * Quick look (fast mode): frames are taken at keyframes, so the phone decodes only a few frames per sample instead of
+     * up to a second of video. Runs on the CPU while the encoder chip works on the previous file.
+     */
+    suspend fun quick(ctx: Context, info: Info, onP: (Float) -> Unit = {}): Feat {
         val t0 = System.currentTimeMillis()
+        val durUs = info.durMs * 1000; val gapUs = (2_000_000 / info.fps.coerceAtLeast(1f)).toLong()
+        val want = if (info.durMs < 6000) 3 else (info.durMs / 20_000).toInt().coerceIn(4, 12)
+        // keyframe times near evenly spread points
+        val syncs = ArrayList<Long>()
+        val ex = MediaExtractor()
+        try {
+            ex.setDataSource(ctx, info.uri, null)
+            val vt = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
+            if (vt != null) { ex.selectTrack(vt)
+                for (k in 0 until want) { val t = (durUs * (k + 0.5) / want).toLong(); ex.seekTo(t, MediaExtractor.SEEK_TO_PREVIOUS_SYNC); val st = ex.sampleTime; if (st >= 0) syncs.add(st) } }
+        } catch (_: Throwable) {} finally { ex.release() }
+        val times = syncs.distinct().filter { it < durUs - 2 * gapUs }.ifEmpty { listOf(0L) }
         val mr = MediaMetadataRetriever()
         try {
             mr.setDataSource(ctx, info.uri)
-            val durUs = info.durMs * 1000; val gapUs = (2_000_000 / info.fps).toLong()
-            val sw = 320; val sh = (320.0 * info.dh / info.dw).toInt().coerceAtLeast(16)
-            fun small(t: Long, opt: Int): Pair<IntArray, Int>? = mr.getScaledFrameAtTime(t, opt, sw, sh)?.let { b -> val r = luma(b); b.recycle(); r }
-            val n = if (info.durMs < 6000) 4 else 8
+            val sw = 320; val sh = (320.0 * info.dh / info.dw.coerceAtLeast(1)).toInt().coerceAtLeast(16)
+            fun small(t: Long, opt: Int): Pair<IntArray, Int>? = try { mr.getScaledFrameAtTime(t, opt, sw, sh)?.let { b -> val r = luma(b); b.recycle(); r } } catch (_: Throwable) { null }
+            val n = times.size
             val motions = ArrayList<Pair<Long, Double>>(); var lumaSum = 0.0; var lumaN = 0
             val tops = IntArray(n) { Int.MAX_VALUE }; val bots = IntArray(n) { Int.MAX_VALUE }; val lefts = IntArray(n) { Int.MAX_VALUE }; val rights = IntArray(n) { Int.MAX_VALUE }
-            var fw = 0; var fh = 0; val jitters = ArrayList<Double>()
-            for (k in 0 until n) {
-                currentCoroutineContext().ensureActive(); onP(k / (n + 3f))
-                val t = (durUs * (k + 0.5) / n).toLong().coerceAtMost((durUs - 4 * gapUs).coerceAtLeast(0))
-                val (a, w) = small(t, MediaMetadataRetriever.OPTION_CLOSEST) ?: continue
+            var fw = 0; var fh = 0
+            for ((k, t) in times.withIndex()) {
+                currentCoroutineContext().ensureActive(); onP(k / (n + 2f))
+                val (a, w) = small(t, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: continue
                 val h = a.size / w; fw = w; fh = h
                 lumaSum += a.average(); lumaN++
-                // black bars: rows/columns from each edge that stay black
                 fun rowDark(y: Int) = (0 until w).all { a[y * w + it] < 28 }
                 fun colDark(x: Int) = (0 until h).all { a[it * w + x] < 28 }
                 tops[k] = (0 until h / 3).takeWhile { rowDark(it) }.count(); bots[k] = (0 until h / 3).takeWhile { rowDark(h - 1 - it) }.count()
                 lefts[k] = (0 until w / 3).takeWhile { colDark(it) }.count(); rights[k] = (0 until w / 3).takeWhile { colDark(w - 1 - it) }.count()
                 val b = small(t + gapUs, MediaMetadataRetriever.OPTION_CLOSEST) ?: continue
                 if (b.first.size != a.size) continue
-                val s1 = shift(a, b.first, w, h); motions.add(t to s1.third)
-                // shake: two more steps; a steady pan moves the same way each step, a shaking hand does not
-                if (k % 3 == 1) {
-                    val c = small(t + 2 * gapUs, MediaMetadataRetriever.OPTION_CLOSEST)
-                    if (c != null && c.first.size == a.size) { val s2 = shift(b.first, c.first, w, h)
-                        jitters.add(sqrt(((s2.first - s1.first) * (s2.first - s1.first) + (s2.second - s1.second) * (s2.second - s1.second)).toDouble())) }
-                }
+                motions.add(t / 1000 to shift(a, b.first, w, h).third)
             }
-            // full-resolution frames: noise, flat areas, real detail (centre 768×768)
             var nz = 0.0; var fl = 0.0; var dt = 0.0; var m = 0
-            for (k in 0 until 2) {
-                currentCoroutineContext().ensureActive(); onP((n + 1 + k) / (n + 3f))
-                val bmp = try { mr.getFrameAtTime(durUs * (k + 1) / 3, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) } catch (_: OutOfMemoryError) { null } ?: continue
+            for (t in listOf(times.first(), times[times.size / 2]).distinct()) {
+                currentCoroutineContext().ensureActive(); onP((n + 1f) / (n + 2f))
+                val bmp = try { mr.getFrameAtTime(t, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) } catch (_: Throwable) { null } ?: continue
                 val cw = minOf(768, bmp.width); val ch = minOf(768, bmp.height)
                 val part = Bitmap.createBitmap(bmp, (bmp.width - cw) / 2, (bmp.height - ch) / 2, cw, ch); bmp.recycle()
                 val (p, w) = luma(part); part.recycle(); val h = p.size / w
@@ -133,22 +143,20 @@ object Analyze {
             }
             if (m > 0) { nz /= m; fl /= m; dt /= m } else dt = 1.0
             var crop: Crop? = null
-            if (fw > 0 && lumaN > 0 && (fw > fh) == (info.dw > info.dh)) {
+            if (fw > 0 && lumaN > 0 && n >= 2) {
                 val top = tops.min(); val bot = bots.min(); val lf = lefts.min(); val rt = rights.min()
                 if (top != Int.MAX_VALUE && (top + bot > fh * 0.04 || lf + rt > fw * 0.04) && top + bot < fh / 2 && lf + rt < fw / 2) {
                     val sx = info.dw.toDouble() / fw; val sy = info.dh.toDouble() / fh
-                    // one pixel inside the bar edge at small size = a few pixels at full size: stay inside the picture
                     val x = ((lf + 1) * sx).toInt() and 1.inv(); val y = ((top + 1) * sy).toInt() and 1.inv()
                     val w = ((info.dw - x - (rt + 1) * sx).toInt()) and 1.inv(); val h = ((info.dh - y - (bot + 1) * sy).toInt()) and 1.inv()
                     if (w > 64 && h > 64) crop = Crop(x, y, w, h)
                 }
             }
             val mo = if (motions.isEmpty()) 5.0 else motions.map { it.second }.average()
-            val hard = motions.sortedByDescending { it.second }.map { it.first / 1000 }
             onP(1f)
-            Diag.time("analyze", System.currentTimeMillis() - t0)
-            return Feat(mo, if (jitters.isEmpty()) 0.0 else jitters.average(), nz, if (lumaN > 0) lumaSum / lumaN else 128.0, fl, dt, crop,
-                hard.ifEmpty { listOf(info.durMs / 2) })
+            Diag.time("analyze.quick", System.currentTimeMillis() - t0)
+            return Feat(mo, 0.0, nz, if (lumaN > 0) lumaSum / lumaN else 128.0, fl, dt, crop,
+                motions.sortedByDescending { it.second }.map { it.first }.ifEmpty { listOf(info.durMs / 2) }, motions.sortedBy { it.first })
         } finally { try { mr.release() } catch (_: Throwable) {} }
     }
 }

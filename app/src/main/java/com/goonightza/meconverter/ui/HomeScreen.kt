@@ -33,9 +33,9 @@ fun hours(ms: Long): String { val m = ms / 60000; return if (m >= 60) t("~${m / 
 @Composable
 fun HomeScreen(act: Act) {
     val ctx = LocalContext.current
-    val mode = Prefs.mode
     val cand = Library.cand
-    val save = cand.sumOf { it.estSave(mode) }
+    val save = cand.sumOf { it.estSave() }
+    val fresh = Library.fresh
     val dupExtra = Library.dups.sumOf { it.size - 1 }
     @Suppress("UNUSED_VARIABLE") val tick = Jobs.tick
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
@@ -54,7 +54,7 @@ fun HomeScreen(act: Act) {
                     Txt(if (gb >= 10) "${gb.toInt()}" else String.format(Locale.US, "%.1f", gb), 52, AC, FontWeight.Bold)
                     Txt(" GB", 22, INK, FontWeight.SemiBold, Modifier.padding(bottom = 8.dp))
                     Spacer(Modifier.weight(1f))
-                    if (cand.isNotEmpty()) Txt(t("ใช้เวลา ", "Takes ") + hours(Library.estMs(cand, mode)), 13, MUT, modifier = Modifier.padding(bottom = 10.dp))
+                    if (cand.isNotEmpty()) Txt(t("ใช้เวลา ", "Takes ") + hours(Library.estMs(cand)), 13, MUT, modifier = Modifier.padding(bottom = 10.dp))
                 }
                 if (Library.scanning) { Txt(t("กำลังสแกนวิดีโอ…", "Scanning videos…"), 13, SUB); Bar(Library.progress, 6.dp) }
                 val total = (cand.size + dupExtra + Library.skipped.size).coerceAtLeast(1)
@@ -70,29 +70,31 @@ fun HomeScreen(act: Act) {
                     Legend(t("ข้าม (เล็กแล้ว)", "Skip (small)"), "${Library.skipped.size}", Color(0xFF5A6575), Modifier.weight(1f))
                 }
                 if (Library.done.isNotEmpty()) Txt(t("บีบแล้ว ${Library.done.size} ไฟล์ · ได้คืนแล้ว ${mb(Db.savedBytes())}", "${Library.done.size} converted · ${mb(Db.savedBytes())} freed"), 13, ACINK)
-                Primary(t("เริ่มบีบไฟล์ที่คุ้มที่สุดก่อน", "Start with the biggest wins"), Ic.bolt, enabled = cand.isNotEmpty() && !Library.scanning) {
-                    appScope.launchSafe("enqueue") { Library.enqueue(cand, mode); Jobs.tick++; kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { act.startQueue() } }
+                Primary(t("บีบด่วนทั้งเครื่อง · คุ้มที่สุดก่อน", "Convert everything · biggest wins first"), Ic.bolt, enabled = cand.isNotEmpty() && !Library.scanning) {
+                    appScope.launchSafe("enqueue") { Library.enqueue(cand); Library.seenNew(); Jobs.tick++; kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { act.startQueue() } }
                     act.go(Scr.Queue)
                 }
+                Txt(t("ใช้ชิปบีบวิดีโอของเครื่อง · AI เลือกความละเอียด เฟรมเรต และ bitrate ให้แต่ละไฟล์ แล้ววัดคุณภาพทุกไฟล์",
+                    "Uses the phone's video chip · the AI picks resolution, frame rate and bitrate per file, then measures the quality of every file"), 12, MUT)
             }
         }
-        item {
-            Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Txt(t("โหมด", "Mode"), 14, w = FontWeight.SemiBold)
+        // videos added since the app was last opened
+        if (fresh.isNotEmpty() && !Library.scanning) item {
+            Card(Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp), bg = ACBG, line = ACLINE) {
+                Txt(t("มีวิดีโอใหม่ ${fresh.size} คลิป บีบด่วนเลยไหม", "${fresh.size} new videos · convert them now?"), 15, ACINK, FontWeight.SemiBold)
+                Txt(t("ได้คืนประมาณ ${mb(fresh.sumOf { it.estSave() })} · ${hours(Library.estMs(fresh))}", "About ${mb(fresh.sumOf { it.estSave() })} back · ${hours(Library.estMs(fresh))}"), 13, ACINK)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ModeBox("fast", t("ด่วน", "Fast"), t("ใช้ชิปเครื่อง", "Phone chip"), Modifier.weight(1f))
-                    ModeBox("auto", t("อัตโนมัติ", "Auto"), t("AI เลือกให้", "AI decides"), Modifier.weight(1f))
-                    ModeBox("small", t("เล็กสุด", "Smallest"), t("ตอนชาร์จ", "When charging"), Modifier.weight(1f))
+                    Primary(t("บีบเลย", "Convert"), Ic.bolt, modifier = Modifier.weight(1f)) {
+                        val l = fresh
+                        appScope.launchSafe("enqueue.new") { Library.enqueue(l); Library.seenNew(); Jobs.tick++; kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { act.startQueue() } }
+                        act.go(Scr.Queue)
+                    }
+                    Ghost(t("ไม่ใช่ตอนนี้", "Not now"), modifier = Modifier.weight(1f)) { Library.seenNew() }
                 }
-                Txt(when (mode) {
-                    "fast" -> t("HEVC ด้วยชิปของเครื่อง เร็วมาก ไฟล์ใหญ่กว่าโหมดอื่น", "HEVC on the phone's chip: very fast, bigger files")
-                    "small" -> t("AV1 ช้าที่สุด ไฟล์เล็กที่สุด ทำเฉพาะตอนเสียบชาร์จ", "Slowest AV1, smallest files, only while charging")
-                    else -> t("AV1 · AI ทดลองบีบฉากที่ยากที่สุดแล้ววัดคุณภาพจริงก่อนบีบทั้งไฟล์", "AV1 · the AI test-encodes the hardest scenes and measures quality before the whole file")
-                }, 12, MUT)
             }
         }
         item {
-            Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Txt(t("คุ้มที่สุด", "Biggest wins"), 14, w = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 Txt(t("เลือกวิดีโอเอง", "Pick a video"), 13, AC, modifier = Modifier.clickable(role = Role.Button) { act.pickVideo() }.padding(vertical = 10.dp))
             }
@@ -108,8 +110,8 @@ fun HomeScreen(act: Act) {
                     Txt(listOfNotNull(res(v.w, v.h), dur(v.durMs)).joinToString(" · "), 12, MUT, maxLines = 1)
                 }
                 Column(horizontalAlignment = Alignment.End) {
-                    Txt("−${(v.estSave(mode) * 100 / v.size.coerceAtLeast(1))}%", 14, AC, FontWeight.SemiBold)
-                    Txt("${mb(v.size)} → ~${mb(v.estNew(mode))}", 12, MUT)
+                    Txt("−${(v.estSave() * 100 / v.size.coerceAtLeast(1))}%", 14, AC, FontWeight.SemiBold)
+                    Txt("${mb(v.size)} → ~${mb(v.estNew())}", 12, MUT)
                 }
             }
         }
@@ -121,12 +123,4 @@ fun res(w: Int, h: Int): String? { val s = minOf(w, h); return when { s <= 0 -> 
 @Composable private fun Legend(label: String, n: String, c: Color, m: Modifier) = Column(m) {
     Row(verticalAlignment = Alignment.CenterVertically) { Box(Modifier.size(8.dp).clip(RoundedCornerShape(4.dp)).background(c)); Spacer(Modifier.width(6.dp)); Txt(label, 12, MUT, maxLines = 1) }
     Txt(n, 16, INK, FontWeight.SemiBold)
-}
-
-@Composable private fun ModeBox(id: String, title: String, sub: String, m: Modifier) {
-    val on = Prefs.mode == id
-    Column(m.height(64.dp).clip(RoundedCornerShape(14.dp)).background(if (on) ACBG else CARD).border(if (on) 2.dp else 1.dp, if (on) AC else LINE, RoundedCornerShape(14.dp))
-        .selectable(on, role = Role.RadioButton) { Prefs.set("mode", id) }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        Txt(title, 14, if (on) AC else INK, FontWeight.SemiBold); Txt(sub, 11, if (on) Color(0xFFC9D2BC) else MUT)
-    }
 }
