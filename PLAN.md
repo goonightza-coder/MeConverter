@@ -207,3 +207,6 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - Pieces: bounds found in the one pass over the file that counts frames (first keyframe at/after each share), no jumps.
 - Softening resize done at the new size (4 reads per new pixel) instead of a full-size pass (3.2's file was slower).
 - speed.files shows "in fragments" and "softened resize".
+
+## 3.4
+- A .mp4 in fragments whose length Android reads as under 3 s gets its length from FFmpeg (emulator test: a fragmented copy was skipped as too short).

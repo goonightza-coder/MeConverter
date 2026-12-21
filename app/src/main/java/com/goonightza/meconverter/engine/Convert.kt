@@ -124,6 +124,14 @@ object Convert {
         } catch (e: Throwable) { CrashLog.record(e, "pieces"); return listOf(0L) to emptyList() } finally { ex.release() }
     }
 
+    /** Length from FFmpeg (ms), 0 if unknown. */
+    private suspend fun ffDurMs(path: String): Long {
+        val r = Ff.run(listOf("-hide_banner", "-nostdin", "-i", path), "probe", keepLines = 40)
+        val m = Regex("Duration: (\\d+):(\\d+):(\\d+)\\.(\\d+)").find(r.tail) ?: return 0
+        val (h, mi, se, f) = m.destructured
+        return ((h.toLong() * 3600 + mi.toLong() * 60 + se.toLong()) * 1000 + f.padEnd(3, '0').take(3).toLong())
+    }
+
     private fun sec(us: Long) = String.format(Locale.US, "%.6f", us / 1e6)
 
     /** Emulator test only: the encoded piece looks wrong once (the encoder is blamed). */
@@ -228,7 +236,11 @@ object Convert {
     private suspend fun body(ctx: Context, item: Item, tmp: File, onStage: (Stage, Float, String) -> Unit): Outcome {
         val uri = Uri.parse(item.uri)
         onStage(Stage.ANALYZE, 0f, "")
-        val info = try { Probe.read(ctx, uri) } catch (e: Throwable) { return Outcome("failed", t("เปิดไฟล์นี้ไม่ได้", "Can't open this file")) }
+        val info0 = try { Probe.read(ctx, uri) } catch (e: Throwable) { return Outcome("failed", t("เปิดไฟล์นี้ไม่ได้", "Can't open this file")) }
+        // a .mp4 in fragments can lack the length where Android looks for it (it reads 0 or the first part only);
+        // FFmpeg reads it from the file's index of parts
+        val info = if (Probe.fragmented(info0.path) && info0.durMs < 3_000) ffDurMs(info0.path).takeIf { it > info0.durMs }
+            ?.let { Diag.count("probe.fragment_length"); info0.copy(durMs = it) } ?: info0 else info0
         if (Db.isOutput(item.fp)) return Outcome("skipped", t("เป็นไฟล์ที่แอปบีบแล้ว", "Already made by this app"))
         Db.doneFor(item.fp)?.let { d -> if (d.id != item.id) return Outcome("skipped", t("เคยบีบแล้ว", "Converted before")) }
         gate(0)
