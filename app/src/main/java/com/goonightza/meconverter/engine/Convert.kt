@@ -136,7 +136,6 @@ object Convert {
         val tol = maxOf((3_000_000 / fps.coerceAtLeast(1f)).toLong(), 250_000L) + wantUs / 200
         return got > 0 && got - wantUs <= tol && wantUs - got <= tol + (if (last) 1_500_000 else 0)
     }
-    }
 
     /** Cuts piece i out of the original without decoding (it starts on a keyframe): exactly its own frames. */
     private suspend fun cut(src: String, startUs: Long, frames: Int, fps: Float, seg: File, limitUs: Long = 0): File? {
