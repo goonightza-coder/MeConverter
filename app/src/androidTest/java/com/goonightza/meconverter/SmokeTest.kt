@@ -266,7 +266,7 @@ class SmokeTest {
         w = 0; while (w < 600 && (Db.job(id3)?.done?.isEmpty() != false) && !d3.isCompleted) { Thread.sleep(500); w++ }
         runBlocking { d3.cancelAndJoin() }
         val j3 = Db.job(id3)
-        check("unfinished work kept after a kill", j3 != null && j3.done.isNotEmpty() && File(j3.dir, "piece_000.mp4").exists(), "done ${j3?.done} at ${((j3?.pct ?: 0f) * 100).toInt()}%")
+        check("unfinished work kept after a kill", j3 != null && j3.done.isNotEmpty() && j3.done.all { File(j3.dir, "piece_%03d.mp4".format(Locale.US, it)).exists() }, "done ${j3?.done} at ${((j3?.pct ?: 0f) * 100).toInt()}%")
         val before = Diag.get("resume.piece_skipped")
         val o3 = runBlocking { Convert.run(ctx, Db.get(id3)!!) }; store(id3, o3)
         check("resumed without redoing finished pieces", o3.status == "done" && Diag.get("resume.piece_skipped") > before, "${o3.status} ${o3.reason} skipped ${Diag.get("resume.piece_skipped") - before}")
