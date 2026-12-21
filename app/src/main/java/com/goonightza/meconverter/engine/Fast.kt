@@ -166,7 +166,8 @@ object Fast {
                 // few bits for the picture: a higher ceiling, or the chip cannot get down to the bits asked (2.9 on the
                 // OnePlus 10T, 480p: asked 363 kbps, made 439). Quality is watched by the measuring instead.
                 val bpp = bps.toDouble() / (format.width.toDouble() * format.height * fps.coerceAtLeast(1f))
-                val qMax = when { format.width <= 0 || format.height <= 0 -> QP_MAX; bpp < 0.035 -> QP_MAX + 4; bpp < 0.05 -> QP_MAX + 2; else -> QP_MAX }
+                // hardware chips only: Android's software encoder (emulator test) made a size-limited file bigger with it
+                val qMax = when { !e.info.isHardwareAccelerated || format.width <= 0 || format.height <= 0 -> QP_MAX; bpp < 0.035 -> QP_MAX + 4; bpp < 0.05 -> QP_MAX + 2; else -> QP_MAX }
                 mf.setInteger(MediaFormat.KEY_VIDEO_QP_MAX, qMax); mf.setInteger(MediaFormat.KEY_VIDEO_QP_I_MAX, QP_I_MAX + (qMax - QP_MAX))
             }
             // full speed, not playback speed (same values Media3 uses)
