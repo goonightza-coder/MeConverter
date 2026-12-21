@@ -87,7 +87,7 @@ object Planner {
         var tooSmall = false
         if (target > 0 && info.durMs > 0) {
             // largest file: bits for the whole length, a little room for the container and the encoder's swings
-            val tb = (target * 8 * 0.92 * 1000 / info.durMs - ak * 1000L)
+            val tb = (target * 8 * 0.92 * 1000 / info.durMs - ak * 1000L).toLong()
             if (tb < 100_000) tooSmall = true
             else if (tb < vBps) {
                 vBps = tb
