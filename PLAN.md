@@ -178,3 +178,8 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - Three pieces at once: tried once per phone, kept if 5 % faster (lanes3).
 - Videos of 12+ minutes in 2-minute pieces.
 - Keyframe spacing test (10 s vs 20 s), once per phone, only when the queue is empty (Experiment, gopS).
+
+## 3.0
+- In-file control decides from the weakest spot of the measured piece, at most −30 % per step (2.9: a later part fell to 74.7).
+- Learning uses the average but never more than 6 above the weakest spot. Lower floor 0.15 (was 0.3).
+- QP ceiling follows the bits: +2 under 0.05 bits/pixel, +4 under 0.035 (2.9: 480p asked 363 kbps, made 439).

@@ -34,7 +34,7 @@ object Learn {
         val far = gap < -3
         val step = (ideal / kUsed).coerceIn(if (far) 0.6 else 0.75, 1.2)
         val wNew = if (n < 3) 1.0 else if (far) 0.75 else 0.5
-        val next = (now * (1 - wNew) + kUsed * step * wNew).coerceIn(0.3, 2.5)
+        val next = (now * (1 - wNew) + kUsed * step * wNew).coerceIn(0.15, 2.5)
         Prefs.putLong("k3v_$key", (vmaf * 10).toLong())
         Prefs.putLong("k3_$key", (next * 1000).toLong()); Prefs.putInt("k3n_$key", n + 1)
         Diag.count("learn.updates"); Diag.note("learn.$key", String.format(Locale.US, "vmaf %.1f with k %.2f -> k %.2f (n %d)", vmaf, kUsed, next, n + 1))

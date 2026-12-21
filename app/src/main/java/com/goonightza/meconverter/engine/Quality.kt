@@ -107,7 +107,8 @@ object Quality {
         val rest = all.sorted().drop(1)
         val odd = all.size >= 3 && all.min() < 60 && rest.min() >= 85
         if (odd) { Diag.count("vmaf.odd_spot"); Diag.note("vmaf.odd", "$lastSpots") }
-        return Score(worst.coerceAtMost(100.0), all.average(), if (odd) rest.average() else all.average())
+        // the learning hears about weak parts too: the average, but never more than 6 above the weakest spot
+        return Score(worst.coerceAtMost(100.0), all.average(), if (odd) rest.average() else minOf(all.average(), all.min() + 6))
     }
 
     /** Measures every waiting file (called by the service next to the converters). Returns when none is left. */

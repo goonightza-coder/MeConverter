@@ -308,9 +308,10 @@ object Convert {
                     try {
                         val sc = Quality.score(ref.path, piece.path, pp(i), len(i) / 1000, emptyList())
                         if (sc != null) {
-                            val gap = Prefs.quality + 0.5 - sc.learn
-                            // far above the target (4+): down to half the bits at once
-                            val f = Math.pow(2.0, if (gap < 0) gap / 4 else gap / 5).coerceIn(if (gap <= -4) 0.5 else 0.7, 1.15)
+                            // from the weakest spot of the piece, not its average (2.9 on the OnePlus 10T: an easy piece read 99.4,
+                            // the rest got half the bits and a harder part later fell to 74.7); at most −30 % per step
+                            val gap = Prefs.quality + 0.5 - sc.min
+                            val f = Math.pow(2.0, if (gap < 0) gap / 4 else gap / 5).coerceIn(0.7, if (gap > 3) 1.3 else 1.15)
                             val m = (usedKb[i] ?: kb0[i]).toDouble() / kb0[i].coerceAtLeast(1) * f
                             Diag.count("infile.measured")
                             Diag.note("infile", (Diag.noteOf("infile").split(" | ").filter { it.startsWith("part") }.takeLast(4) +
