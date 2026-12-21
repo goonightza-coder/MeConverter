@@ -6,6 +6,8 @@ Mockups: https://claude.ai/artifact/WEvvKVHkB1fZ6RXVPJyWpa
 
 ## Build
 - push to main = check build (GitHub's machines; the repo is public, so minutes are free).
+- `[test:pieces,replace]` = quick check + only those sections of the full test (convert, pieces, quality, replace,
+  service), for rounds during a fix; the last round before a release runs everything with `[test]`.
 - commit message starting with `release` = GitHub release with the APK and a direct download link.
 - `[test]` in the commit message (or Run workflow) = emulator test in two tiers: `SmokeTest#quick` (FFmpeg, one real
   conversion with quality measuring, screens) first; `SmokeTest#full` only if quick passes. Report and screenshots go
@@ -89,6 +91,17 @@ learned bitrate, place (location) kept.
 9. Picture only: per video (analysis screen) or for every file (Settings); originals of such files are never deleted.
 Emulator test 21/12/2026: quick + full ALL PASS (adds: picture-only, full-screen player plays and steps, chips).
 Not yet tested on the OnePlus 10T: all of the above.
+
+## 2.2
+- "The original when done": keep / move to the trash / replace (delete for good). Replace: the new file is saved next
+  to the original (name_mc.mp4); after every check and the quality measuring, the original is deleted for good and the
+  new file takes its name (.mp4). A confirm step when turning it on. Never for picture-only files or files below the
+  quality target. Files the app may delete go at once; other apps' files from the open app (no dialog with Media
+  management), like the trash. History shows "replaced"; no restore, no full-screen compare for those.
+- Test: the full test has sections (convert, pieces, quality, replace, service); `[test:replace]` in a commit message
+  runs the quick check + those sections only (1.4 min on the emulator instead of 6). The last round before a release
+  always runs everything. The emulator is saved after its first start and reused (cache).
+Not yet tested on the OnePlus 10T: replacing originals that belong to the camera app.
 
 ## Not done (and why)
 - CQ (constant quality) encoder mode: Media3 offers only VBR/CBR, and VBR keeps the size predictable for the learning
