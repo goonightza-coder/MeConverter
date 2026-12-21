@@ -14,8 +14,8 @@ Mockups: https://claude.ai/artifact/WEvvKVHkB1fZ6RXVPJyWpa
   to the `smoke` branch; build logs to the `ci-log` branch.
 - FFmpeg is built by `.github/scripts/build_ffmpeg.sh` (FFmpeg n7.1.1 LGPL + Opus 1.5.2 + dav1d 1.5.1 + libvmaf 3.0.0)
   and cached; it is rebuilt only when the script changes.
-- Signing: set secrets KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD. Without them the APK is signed with
-  a temporary key and each version must be installed after uninstalling the previous one.
+- Signing: secrets KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD are set (21/12/2026, from 2.3). Up to
+  2.2 the APK was signed with a temporary key; 2.3 needs one last uninstall, after that every version installs over.
 
 ## 2.0: fast mode only
 The phone should not work for a long time on one file, so 2.0 keeps only the fast way: the phone's own encoder chip.
