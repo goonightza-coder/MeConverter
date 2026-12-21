@@ -30,9 +30,9 @@ object Quality {
 
     /** VMAF of out against src for one finished file, or null when it cannot be measured. */
     /**
-     * The original made smaller the same way the GPU does it (halves by 2×2 averaging, then one plain bilinear step),
-     * so VMAF sees only what the encoder lost. 2.0–2.3 used a sharper (bicubic) reference: at 480p the difference in
-     * scaling alone read as lost quality (VMAF 74–85 on the OnePlus 10T) and the learning kept adding bits.
+     * The original made smaller for comparing, as close as possible to how the GPU does it, so VMAF sees only what the
+     * encoder lost. 2.0–2.3 used a sharper (bicubic) reference: the difference in scaling alone read as lost quality,
+     * and the learning kept adding bits.
      */
     fun refScale(srcW: Int, srcH: Int, crop: Crop?, w: Int, h: Int, mode: String = refMode): List<String> {
         if (mode == "bicubic" || mode == "bilinear" || mode == "lanczos" || mode == "area") return listOf("scale=$w:$h:flags=$mode")
@@ -42,8 +42,11 @@ object Quality {
         l.add("scale=$w:$h:flags=" + when (mode) { "halves_bicubic" -> "bicubic"; "halves_bilinear" -> "bilinear"; else -> "fast_bilinear" })
         return l
     }
-    /** How the original is scaled for comparing (chosen by the emulator test as the closest to the GPU's own scaling). */
-    @Volatile var refMode = "bicubic"
+    /**
+     * How the original is scaled for comparing: plain bilinear, the closest to the GPU's own scaling (emulator test,
+     * a near-perfect 1080p→288p file: bilinear 99.9, bicubic 96.8 (2.0–2.3), lanczos 96.5, area 96.1).
+     */
+    @Volatile var refMode = "bilinear"
 
     /**
      * VMAF of out against src for one finished file, or null when it cannot be measured.

@@ -103,6 +103,15 @@ Not yet tested on the OnePlus 10T: all of the above.
   always runs everything. The emulator is saved after its first start and reused (cache).
 Not yet tested on the OnePlus 10T: replacing originals that belong to the camera app.
 
+## 2.4 (from the OnePlus 10T report of 21/12/2026: 12.4–12.7× real time at 480p; VMAF 74 and 85)
+- Measuring: the original is scaled with plain bilinear for comparing, the closest to the GPU (emulator, near-perfect
+  file: bilinear 99.9, bicubic 96.8 as in 2.0–2.3); VMAF with Netflix's phone model (these videos are watched on
+  phones). Learning starts fresh (2.3's values were pushed up by the measuring) and moves at most +20 % / −25 % a file.
+- Own encoder settings: QP no finer than 18 (fewer bits on easy, still scenes).
+- Long videos: two pieces at once on two encoder sessions when this phone does that 15 % faster (measured once:
+  2 pieces alone, then 2 together). Emulator: 1.4× vs 1.5× → stays at one; every frame kept with two at once.
+- Report: each file's sizes, real bitrate and the bitrate asked; the last 5 quality results with their pieces.
+
 ## Not done (and why)
 - CQ (constant quality) encoder mode: Media3 offers only VBR/CBR, and VBR keeps the size predictable for the learning
   and the size limit.
