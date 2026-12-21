@@ -18,8 +18,8 @@ android {
         applicationId = "com.goonightza.meconverter"
         minSdk = 29
         targetSdk = 36
-        versionCode = 3
-        versionName = "2.0"
+        versionCode = 4
+        versionName = "2.1"
         // FFmpeg (Opus, dav1d, libvmaf) is built for 64-bit ARM only: every phone from the last years.
         ndk { abiFilters += listOf("arm64-v8a") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -68,6 +68,8 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.1")
     val m3 = "1.5.1"
     implementation("androidx.media3:media3-transformer:$m3"); implementation("androidx.media3:media3-effect:$m3"); implementation("androidx.media3:media3-common:$m3")
+    // before/after player (two videos in step, split line, zoom)
+    implementation("androidx.media3:media3-exoplayer:$m3"); implementation("androidx.media3:media3-ui:$m3")
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     androidTestImplementation(bom)
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")

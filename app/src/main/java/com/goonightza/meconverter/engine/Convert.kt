@@ -41,7 +41,9 @@ data class Outcome(val status: String, val reason: String = "", val outUri: Stri
               val kbps: Int = 0, val vmaf: Double = 0.0, val codec: String = "", val w: Int = 0, val h: Int = 0,
               val srcW: Int = 0, val srcH: Int = 0, val srcCodec: String = "", val fp: String = "",
               /** for learning speed: output pixels made, source pixels read, GPU noise filter used */
-              val outPx: Double = 0.0, val srcPx: Double = 0.0, val denoise: Boolean = false)
+              val outPx: Double = 0.0, val srcPx: Double = 0.0, val denoise: Boolean = false,
+              /** the sound was left out on purpose: the original is kept (its sound exists nowhere else) */
+              val muted: Boolean = false)
 
 /**
  * One video, start to end: read it, look at it quickly, decide, encode the picture with the phone's chip (in pieces
@@ -147,7 +149,7 @@ object Convert {
         val target = if (over.target > 0) over.target else if (over.share) Prefs.shareMax else 0L
         var job = Db.job(item.id)?.takeIf { j -> j.mode == "v2" && j.fp == item.fp && File(j.dir).isDirectory && Planner.dec(j.plan.substringBefore('|')) != null }
         if (job == null) Work.drop(ctx, item.id)
-        var feat: Feat? = null
+        var feat: Feat? = null; var waitAnalyze = 0L; var waitAudio = 0L; var encMs = 0L
         var plan: Plan; var way: Fast.Way
         if (job != null) {
             plan = Planner.dec(job.plan.substringBefore('|'))!!; way = Fast.Way.dec(job.plan.substringAfter('|')); Diag.count("resume.job")
@@ -156,8 +158,10 @@ object Convert {
             // the file's own numbers first: clearly not worth it = skipped without opening a single frame
             val early = Planner.make(info, null, over.o, target, early = true)
             if (early.skip != null) { Diag.count("skip.early"); return Outcome("skipped", early.skip) }
+            val ta = System.currentTimeMillis()
             feat = ahead.remove(item.id)?.let { d -> try { d.await().also { if (it != null) Diag.count("analyze.ahead_used") } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } }
                 ?: try { Analyze.quick(ctx, info) { p -> onStage(Stage.ANALYZE, p, "") } } catch (e: CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "analyze"); null }
+            waitAnalyze = System.currentTimeMillis() - ta
             plan = Planner.make(info, feat, over.o, target)
             if (plan.skip != null) return Outcome("skipped", plan.skip)
             way = Fast.ways(plan.codec).firstOrNull() ?: return Outcome("failed", t("เครื่องนี้ไม่มีชิปบีบวิดีโอ", "No video encoder on this phone"))
@@ -240,8 +244,12 @@ object Convert {
                 }
                 return true
             }
+            val te = System.currentTimeMillis()
             if (!encodeAll()) { aud.cancel(); return@coroutineScope false }
+            encMs = System.currentTimeMillis() - te
+            val tw = System.currentTimeMillis()
             val a = aud.await()
+            waitAudio = System.currentTimeMillis() - tw; Diag.time("audio.wait", waitAudio)
             if (plan.audio != "none" && a == null) Diag.count("audio.missing")
             onStage(Stage.VERIFY, 0f, t("รวมไฟล์", "Joining"))
             if (!join(ctx, dir, n, b, a, way, uri, out)) return@coroutineScope false
@@ -268,14 +276,15 @@ object Convert {
         }
         if (!r) return Outcome("failed", t("ชิปเครื่องบีบไฟล์นี้ไม่ได้", "The phone's encoder could not make this file"))
         onStage(Stage.VERIFY, 0.5f, "")
-        when (verify(out, info)) {
+        val wantAudio = plan.audio != "none"
+        when (verify(out, info, wantAudio)) {
             "ok" -> {}
             "no_audio" -> { Prefs.set("opusOk", false); Diag.count("verify.no_opus")
                 // the phone cannot read Opus in MP4: the source sound goes back in as AAC, picture untouched
                 val fixed = File(tmp, "fix.mp4")
                 val rr = Ff.run(listOf("-hide_banner", "-nostdin", "-y", "-i", out.path, "-i", src, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
                     "-c:a", "aac", "-b:a", "${plan.aKbps * 3 / 2 + 16}k", "-map_metadata", "0", "-movflags", "+faststart", fixed.path), "remux_aac")
-                if (!rr.ok || verify(fixed, info) != "ok") return Outcome("failed", t("ตรวจเสียงไม่ผ่าน", "Sound check failed"))
+                if (!rr.ok || verify(fixed, info, true) != "ok") return Outcome("failed", t("ตรวจเสียงไม่ผ่าน", "Sound check failed"))
                 out = fixed }
             else -> return Outcome("failed", t("ตรวจไฟล์ใหม่ไม่ผ่าน", "New file failed the check"))
         }
@@ -294,11 +303,18 @@ object Convert {
             if (outPath != null || keep != null) { Db.putQa(Db.Qa(item.id, Planner.enc(plan), src, outPath ?: keep!!.path, keep != null)); vm = -1.0 }
         }
         val frames = info.durMs / 1000.0 * (plan.fps ?: info.fps)
-        Diag.count("convert.ok.${Caps.name(way.mime)}"); Diag.time("convert.file", System.currentTimeMillis() - t0)
-        return Outcome("done", if (target > 0 && out.length() > target) t("ใหญ่กว่าขนาดที่ตั้งไว้เล็กน้อย", "Slightly over the size limit") else "",
+        val wall = System.currentTimeMillis() - t0
+        Diag.count("convert.ok.${Caps.name(way.mime)}"); Diag.time("convert.file", wall)
+        // real speed on this phone, last 5 files (numbers only)
+        val line = String.format(Locale.US, "%dp→%dp %.0fs video in %.1fs = %.1fx (encode %.1fs, waited sound %.1fs, analysis %.1fs, %d part%s)",
+            info.short, minOf(plan.w, plan.h), info.durMs / 1000.0, wall / 1000.0, info.durMs / wall.coerceAtLeast(1).toDouble(), encMs / 1000.0, waitAudio / 1000.0,
+            waitAnalyze / 1000.0, n, if (n > 1) "s" else "")
+        Diag.note("speed.files", (listOf(line) + Diag.noteOf("speed.files").split(" | ").filter { it.isNotBlank() }).take(5).joinToString(" | "))
+        val muted = info.aMime != null && plan.audio == "none"
+        return Outcome("done", when { muted -> t("ตัดเสียงออก", "Sound removed"); target > 0 && out.length() > target -> t("ใหญ่กว่าขนาดที่ตั้งไว้เล็กน้อย", "Slightly over the size limit"); else -> "" },
             dest.toString(), out.length(), outFp, (out.length() * 8 / info.durMs.coerceAtLeast(1)).toInt(), vm, Caps.name(way.mime),
             saved.dw, saved.dh, info.dw, info.dh, info.codecName, outPx = plan.w.toDouble() * plan.h * frames, srcPx = info.w.toDouble() * info.h * info.fps * info.durMs / 1000.0,
-            denoise = plan.denoise > 0f)
+            denoise = plan.denoise > 0f, muted = muted)
     }
 
     /** The sound, once, by FFmpeg on the CPU: Opus (or AAC), or the original sound when it is already small. */
@@ -308,10 +324,13 @@ object Convert {
         val part = File(dir, "audio.part")
         for (how in listOf(p.audio, "aac", "copy").distinct()) {
             val a = listOf("-hide_banner", "-nostdin", "-y", "-i", src, "-vn", "-sn", "-dn", "-map", "0:a:0") +
-                (when (how) { "opus" -> listOf("-c:a", "libopus", "-b:a", "${p.aKbps}k", "-vbr", "on")
+                (when (how) { "opus" -> listOf("-c:a", "libopus", "-b:a", "${p.aKbps}k", "-vbr", "on", "-compression_level", "6")
                     "aac" -> listOf("-c:a", "aac", "-b:a", "${if (p.audio == "aac") p.aKbps else p.aKbps * 3 / 2 + 16}k"); else -> listOf("-c:a", "copy") }) +
                 listOf("-f", "matroska", part.path)
-            if (Ff.run(a, "audio_$how").ok && part.length() > 0 && part.renameTo(f)) return f
+            val t0 = System.currentTimeMillis()
+            if (Ff.run(a, "audio_$how").ok && part.length() > 0 && part.renameTo(f)) {
+                Diag.note("audio.speed", String.format(Locale.US, "%s %.0fx real time", how, (Probe.durMsOf(src) / (System.currentTimeMillis() - t0).coerceAtLeast(1).toDouble())))
+                return f }
             part.delete(); Diag.count("audio.fail_$how")
         }
         return null
@@ -377,7 +396,7 @@ object Convert {
     }
 
     /** The new file must open, be as long as the original, keep its sound, and be decodable by this phone. */
-    fun verify(f: File, src: Info): String {
+    fun verify(f: File, src: Info, wantAudio: Boolean): String {
         if (!f.exists() || f.length() < 1000) return "bad"
         val ex = MediaExtractor(); var v: MediaFormat? = null; var a: MediaFormat? = null; var dur = 0L
         try {
@@ -389,7 +408,7 @@ object Convert {
         val vf = v ?: return "bad"
         val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
         if (list.findDecoderForFormat(MediaFormat.createVideoFormat(vf.getString(MediaFormat.KEY_MIME)!!, vf.getInteger(MediaFormat.KEY_WIDTH), vf.getInteger(MediaFormat.KEY_HEIGHT))) == null) return "bad"
-        if (src.aMime != null) {
+        if (src.aMime != null && wantAudio) {
             val af = a ?: return "no_audio"
             val probe = MediaFormat.createAudioFormat(af.getString(MediaFormat.KEY_MIME)!!, af.getInteger(MediaFormat.KEY_SAMPLE_RATE), af.getInteger(MediaFormat.KEY_CHANNEL_COUNT))
             if (list.findDecoderForFormat(probe) == null) return "no_audio"

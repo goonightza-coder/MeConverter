@@ -24,7 +24,7 @@ object Ff {
     suspend fun has(name: String): Boolean {
         val c = caps ?: run {
             val s = HashSet<String>()
-            for (what in listOf("-filters", "-encoders")) {
+            for (what in listOf("-filters", "-encoders", "-decoders")) {
                 val r = run(listOf("-hide_banner", what), "ff_list", keepLines = 2000)
                 r.tail.lines().forEach { l -> val p = l.trim().split(Regex("\\s+")); if (p.size >= 2) s.add(p[1]) }
             }

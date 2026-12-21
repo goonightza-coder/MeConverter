@@ -71,6 +71,7 @@ object Ic {
     val copy = "M9 9h11v11H9zM5 15H4V4h11v1"; val trash = "M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"
     val dup = "M8 8h12v12H8zM4 16V4h12"; val plus = "M12 5v14M5 12h14"; val film = "M4 5h16v14H4zM4 9h16M4 15h16M8 5v4M16 5v4M8 15v4M16 15v4"
     val warn = "M12 3l10 18H2zM12 10v5M12 18h.01"
+    val close = "M6 6l12 12M18 6L6 18"; val expand = "M4 9V4h5M20 15v5h-5M15 4h5v5M9 20H4v-5"
     val share = c(18f, 5f, 3f) + c(6f, 12f, 3f) + c(18f, 19f, 3f) + "M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"
 }
 

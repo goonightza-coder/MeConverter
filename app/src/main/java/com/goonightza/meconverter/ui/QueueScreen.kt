@@ -40,7 +40,9 @@ fun QueueScreen(act: Act) {
     var work by remember { mutableStateOf<List<com.goonightza.meconverter.core.Job>>(emptyList()) }
     var askClear by remember { mutableStateOf(false) }
     LaunchedEffect(tick, Jobs.running, Jobs.paused) { withContext(Dispatchers.IO) { queued = Db.queued(); recent = Db.recent(30); doneAll = Db.count("done"); saved = Db.savedBytes(); work = Db.jobs() } }
-    val old = if (!Jobs.running || Jobs.paused) work.filter { System.currentTimeMillis() - it.ts > 7 * 86_400_000L } else emptyList()
+    // unfinished work while nothing runs (paused, stopped, or closed by the phone): one tap carries on
+    val old = if (!Jobs.running || Jobs.paused) work else emptyList()
+    val stale = old.any { System.currentTimeMillis() - it.ts > 7 * 86_400_000L }
     val names = queued.associate { it.id to it.name }
     val left = queued.filter { it.status == "queued" }
     val total = Jobs.doneThisRun + queued.size
@@ -82,9 +84,13 @@ fun QueueScreen(act: Act) {
         }
         if (old.isNotEmpty()) item {
             Card(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 14.dp), bg = WARNBG, line = Color(0xFF4A3820)) {
-                Txt(t("งานค้าง ${old.size} รายการ พักไว้เกิน 7 วัน (${mb(old.sumOf { Work.size(java.io.File(it.dir)) })})", "${old.size} unfinished, paused over 7 days (${mb(old.sumOf { Work.size(java.io.File(it.dir)) })})"), 14, WARNINK)
+                val first = old.first()
+                Txt(t("งานค้าง: ${names[first.itemId] ?: ""} ทำไปแล้ว ${(first.pct * 100).toInt()}%", "Unfinished: ${names[first.itemId] ?: ""} ${(first.pct * 100).toInt()}% done") +
+                    (if (old.size > 1) t(" และอีก ${old.size - 1} ไฟล์", " and ${old.size - 1} more") else ""), 14, WARNINK)
+                Txt(t("ช่วงที่เสร็จแล้วเก็บไว้ครบ (${mb(old.sumOf { Work.size(java.io.File(it.dir)) })})", "Finished parts are kept (${mb(old.sumOf { Work.size(java.io.File(it.dir)) })})") +
+                    (if (stale) t(" · บางงานพักไว้เกิน 7 วัน", " · some paused over 7 days") else ""), 12, WARNINK)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Ghost(t("ทำต่อ", "Resume"), Ic.play, AC, Modifier.weight(1f)) { act.startQueue() }
+                    Primary(t("ทำต่อ", "Resume"), Ic.play, modifier = Modifier.weight(1f)) { act.startQueue() }
                     Ghost(t("ลบงานค้าง", "Delete it"), Ic.trash, WARNINK, Modifier.weight(1f)) { old.forEach { j -> Work.drop(ctx, j.itemId); Db.delete(j.itemId) }; Jobs.tick++ }
                 }
             }
@@ -157,7 +163,7 @@ fun ItemRow(it: Item, onClick: (() -> Unit)?) {
         Column(Modifier.weight(1f)) {
             Txt(it.name, 14, maxLines = 1)
             Txt(when (it.status) {
-                "done" -> "${mb(it.size)} → ${mb(it.outSize)} · ${it.outCodec}" + when { it.vmaf > 0 -> " · VMAF %.1f".format(java.util.Locale.US, it.vmaf); it.vmaf == -1.0 -> t(" · กำลังวัดคุณภาพ", " · measuring quality"); else -> "" }
+                "done" -> "${mb(it.size)} → ${mb(it.outSize)} · ${it.outCodec}" + (if (it.reason.isNotEmpty()) " · ${it.reason}" else "") + when { it.vmaf > 0 -> " · VMAF %.1f".format(java.util.Locale.US, it.vmaf); it.vmaf == -1.0 -> t(" · กำลังวัดคุณภาพ", " · measuring quality"); else -> "" }
                 "queued" -> mb(it.size) + (if (com.goonightza.meconverter.engine.Over.dec(it.over).share) t(" · บีบแล้วส่งต่อ", " · convert and share") else "")
                 "running" -> t("กำลังทำ", "Working")
                 else -> it.reason.ifEmpty { it.status }

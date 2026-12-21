@@ -76,6 +76,14 @@ object Fast {
             p.fps?.let { fx.add(FrameDropEffect.createDefaultFrameDropEffect(it)) }
             p.crop?.let { c -> val W = info.dw.toFloat(); val H = info.dh.toFloat()
                 fx.add(Crop(c.x / W * 2 - 1, (c.x + c.w) / W * 2 - 1, 1 - (c.y + c.h) / H * 2, 1 - c.y / H * 2)) }
+            // big reductions in halves first: one GPU step samples only 2×2 source pixels per new pixel, so going straight
+            // from 4K to 480p skipped most pixels (jagged edges, shimmer; 2.0 measured VMAF 85 at 480p). Each half
+            // step averages 2×2 pixels exactly, which is cheap on the GPU.
+            var cw = p.crop?.w ?: info.dw; var ch = p.crop?.h ?: info.dh
+            while (cw > p.w * 2 + 2 && ch > p.h * 2 + 2) {
+                cw = cw / 2 / 2 * 2; ch = ch / 2 / 2 * 2
+                fx.add(Presentation.createForWidthAndHeight(cw, ch, Presentation.LAYOUT_SCALE_TO_FIT))
+            }
             fx.add(Presentation.createForWidthAndHeight(p.w, p.h, Presentation.LAYOUT_SCALE_TO_FIT))
             if (p.denoise > 0f && p.hdr == "") fx.add(Denoise(p.denoise))
             val mi = MediaItem.fromUri(input)
@@ -93,6 +101,7 @@ object Fast {
                 .setHdrMode(when (p.hdr) { "sdr" -> Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL; "sdr_mc" -> Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_MEDIACODEC
                     "sdr_raw" -> Composition.HDR_MODE_EXPERIMENTAL_FORCE_INTERPRET_HDR_AS_SDR; else -> Composition.HDR_MODE_KEEP_HDR }).build()
             out.delete()
+            val t0 = System.currentTimeMillis()
             tr.start(comp, out.path)
             try {
                 val ph = ProgressHolder()
@@ -102,6 +111,7 @@ object Fast {
                     delay(250)
                 }
                 done.await()
+                Diag.time("encode.piece", System.currentTimeMillis() - t0)
                 Diag.note("encoder", "${enc.used} ${Caps.name(way.mime)}${if (enc.tunedUsed) " tuned" else ""}")
             } catch (e: CancellationException) { tr.cancel(); throw e }
         }

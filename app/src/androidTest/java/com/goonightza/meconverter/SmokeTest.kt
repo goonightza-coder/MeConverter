@@ -12,6 +12,7 @@ import android.util.Log
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onRoot
@@ -155,11 +156,11 @@ class SmokeTest {
             if (d0 != null) check("date kept", d1 != null && d1.take(8) == d0.take(8), "$d0 -> $d1")
             if (l0 != null) check("place kept", l1 != null && l1.take(7) == l0.take(7), "$l0 -> $l1")
             check("quality queued for measuring", a.vmaf == -1.0 && Db.qaCount() > 0, "vmaf ${a.vmaf} qa ${Db.qaCount()}")
-            val k0 = Learn.k("general")
+            val k0 = Learn.summary()
             measureAll()
             val v = Db.get(aid)?.vmaf ?: 0.0
             check("quality measured (VMAF)", v > 40, f1(v) + " · " + Diag.noteOf("learn.general") + " · realigned ${Diag.get("vmaf.realigned")}")
-            log("learned factor general ${"%.2f".format(Locale.US, k0)} -> ${"%.2f".format(Locale.US, Learn.k("general"))}")
+            log("learned before: $k0 · after: ${Learn.summary()}")
             check("learning updated", Diag.get("learn.updates") > 0)
         }
         rule.waitForIdle()
@@ -193,6 +194,11 @@ class SmokeTest {
         // target size: no bigger than asked
         val (to, _) = convert("q1.mp4", "done", Over(target = 150_000).enc())
         if (to.status == "done") check("size limit kept", to.outSize <= 165_000, "${to.outSize / 1000} KB for 150 KB")
+        // picture only: no sound in the new file, and its original is never deleted
+        val (mo, mid) = convert("m.mp4", "done", Over(com.goonightza.meconverter.engine.Opts(mute = true)).enc())
+        if (mo.status == "done") { val oi = Probe.read(ctx, Uri.parse(mo.outUri))
+            check("sound left out", oi.aMime == null && mo.muted, "audio ${oi.aMime} · ${mo.reason}")
+            Prefs.set("autoTrash", true); check("original of a picture-only file is kept", !Originals.wanted(Db.get(mid)!!.copy(vmaf = 95.0))); Prefs.set("autoTrash", false) }
         // long video in pieces (pieces of 6 s here), each with its own bitrate, joined
         Convert.pieceMaxMs = 8_000; Convert.pieceLenMs = 6_000
         val ts0 = Diag.get("join.via_ts")
@@ -247,7 +253,9 @@ class SmokeTest {
         log("quality: " + vm.joinToString(" · ") { "${it.name.removePrefix("test_").removeSuffix(".mp4")} ${if (it.vmaf > 0) f1(it.vmaf) else it.vmaf.toString()}" })
         check("quality measured for normal (SDR) files", vm.filter { it.name != "test_h.mp4" }.all { it.vmaf > 0 }, vm.filter { it.vmaf <= 0 }.joinToString { it.name })
         check("quality near the target for every file", vm.filter { it.vmaf > 0 }.all { it.vmaf >= 60 }, vm.joinToString { "${it.name} ${f1(it.vmaf)}" })
-        log("learned: " + listOf("talk", "screen", "general", "action").joinToString(" ") { "$it=${"%.2f".format(Locale.US, Learn.k(it))}" })
+        log("learned: " + Learn.summary())
+        log("timings:" + Diag.report(ctx, "").lines().filter { it.contains("analyze") || it.contains("audio") || it.contains("encode.piece") }.joinToString(" ·"))
+        log("speed: ${Diag.noteOf("speed.files")} · sound ${Diag.noteOf("audio.speed")}")
 
         // the queue service: 4 files, delete-original on, "convert and share" for one, the 2-at-once trial
         Prefs.set("autoTrash", true); Learn.minFiles = 1
@@ -291,8 +299,21 @@ class SmokeTest {
             check("original restored from the trash", !Originals.isTrashed(ctx, svc[0]), "after ${rw}s")
         } catch (e: Throwable) { check("restore button", false, e.toString()) }
         Prefs.set("autoTrash", false)
-        try { rule.onAllNodesWithText("svc_c.mp4", substring = true).onLast().performClick(); rule.waitForIdle(); Thread.sleep(2500); shot("08_compare"); tap("Keep both") } catch (e: Throwable) { check("compare screen", false, e.toString()) }
+        try { rule.onAllNodesWithText("svc_c.mp4", substring = true).onLast().performClick(); rule.waitForIdle(); Thread.sleep(2500); shot("08_compare")
+            // full screen: both play in step, one frame forward, close
+            val pl0 = Diag.get("compare.playing"); val st0 = Diag.get("compare.step")
+            tap("Play and compare full screen"); Thread.sleep(2500); shot("08b_full_compare")
+            rule.onAllNodesWithContentDescription("Play").onLast().performClick(); var pw = 0
+            while (pw < 20 && Diag.get("compare.playing") == pl0) { rule.waitForIdle(); Thread.sleep(300); pw++ }
+            check("full-screen compare plays", Diag.get("compare.playing") > pl0)
+            rule.onAllNodesWithContentDescription("Next frame").onLast().performClick(); rule.waitForIdle(); Thread.sleep(800); shot("08c_full_step")
+            check("frame step", Diag.get("compare.step") > st0)
+            rule.onAllNodesWithContentDescription("Close").onLast().performClick(); rule.waitForIdle(); Thread.sleep(800)
+            tap("Keep both") } catch (e: Throwable) { check("compare screen", false, e.toString()) }
         tap("Settings"); shot("09_settings")
+        // the resolution chips wrap instead of squeezing the last one ("Keep" must lie flat)
+        try { val k = rule.onAllNodesWithText("Keep").onLast(); k.performScrollTo(); rule.waitForIdle(); shot("09b_settings_chips")
+            val r = k.fetchSemanticsNode().boundsInRoot; check("resolution chips not squeezed", r.width > r.height, "${r.width} x ${r.height}") } catch (e: Throwable) { check("resolution chips", false, e.toString()) }
         tap("Diagnostics"); Thread.sleep(1500); shot("10_diag")
         // last (the app goes to the background): a video owned by another app, converted while the app is not on screen
         val owned = ctx.contentResolver.query(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL), arrayOf(MediaStore.MediaColumns._ID),

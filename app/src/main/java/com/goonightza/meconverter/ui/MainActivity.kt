@@ -39,7 +39,7 @@ import com.goonightza.meconverter.engine.Library
 
 sealed class Scr {
     object Home : Scr(); object Queue : Scr(); object History : Scr(); object Settings : Scr()
-    class Analysis(val uri: Uri) : Scr(); class Compare(val id: Long) : Scr(); object Dups : Scr(); object Diag : Scr()
+    class Analysis(val uri: Uri) : Scr(); class Compare(val id: Long) : Scr(); class Full(val id: Long) : Scr(); object Dups : Scr(); object Diag : Scr()
 }
 
 /** Things screens ask of the activity: permissions, Android's trash dialog, pickers. */
@@ -81,6 +81,15 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/** True when Android's battery saving leaves this app alone (long runs are not cut short). */
+fun batteryFree(ctx: android.content.Context) = try { (ctx.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager).isIgnoringBatteryOptimizations(ctx.packageName) } catch (_: Throwable) { true }
+/** Android's own "let this app run in the background" question. */
+@android.annotation.SuppressLint("BatteryLife")
+fun askBattery(ctx: android.content.Context) { try { ctx.startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + ctx.packageName))) }
+    catch (_: Throwable) { try { ctx.startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } catch (_: Throwable) {} } }
+/** The app's info page (OnePlus: Battery usage → Allow background activity). */
+fun appInfo(ctx: android.content.Context) { try { ctx.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.packageName))) } catch (_: Throwable) {} }
+
 fun videoPermission() = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_VIDEO else Manifest.permission.READ_EXTERNAL_STORAGE
 
 @Composable
@@ -106,6 +115,8 @@ private fun App(incoming: Uri?, goTab: String, consumed: () -> Unit) {
             startQueue = {
                 if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
                     notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) else ConvertService.start(ctx)
+                // once: ask to be left out of battery saving (some phones kill long work otherwise)
+                if (!batteryFree(ctx) && !Prefs.bool("askedBattery", false)) { Prefs.putBool("askedBattery", true); askBattery(ctx) }
             },
             trash = { uris, cb ->
                 val pi = Library.trashRequest(ctx, uris)
@@ -175,8 +186,17 @@ private fun App(incoming: Uri?, goTab: String, consumed: () -> Unit) {
                 com.goonightza.meconverter.core.Db.save(r.copy(over = com.goonightza.meconverter.engine.Over.dec(r.over).copy(share = false).enc())) } }
             (ctx.getSystemService(android.app.NotificationManager::class.java)).cancel(4); act.share(Uri.parse(ready.outUri)) }
     }
-    // quality still to be measured from an earlier run: measured now, in the background
-    LaunchedEffect(Unit) { if (!Jobs.running && kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.goonightza.meconverter.core.Db.qaCount() } > 0) ConvertService.start(ctx) }
+    // a run the phone killed (not stopped by the user, not paused): carries on by itself; else quality still to be
+    // measured from an earlier run is measured now, in the background
+    LaunchedEffect(Unit) {
+        val (left, qa) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.goonightza.meconverter.core.Db.queued().size to com.goonightza.meconverter.core.Db.qaCount() }
+        if (Jobs.running) return@LaunchedEffect
+        if (Prefs.bool("queueActive", false) && !Jobs.paused && left > 0) {
+            com.goonightza.meconverter.core.Diag.count("queue.auto_resume"); act.startQueue()
+            toast = t("ทำต่อจากที่ค้างไว้ (ระบบของเครื่องปิดแอประหว่างบีบ)", "Carrying on where it stopped (the phone closed the app mid-run)")
+        } else if (qa > 0) ConvertService.start(ctx)
+    }
     LaunchedEffect(incoming, goTab) {
         incoming?.let { u ->
             // shared from the gallery or another app: converted at once, then the share sheet opens
@@ -197,7 +217,7 @@ private fun App(incoming: Uri?, goTab: String, consumed: () -> Unit) {
         if (incoming != null || goTab.isNotEmpty()) consumed()
     }
     LaunchedEffect(toast) { if (toast != null) { kotlinx.coroutines.delay(3500); toast = null } }
-    BackHandler(scr != tab || tab != Scr.Home) { scr = if (scr != tab) (if (scr is Scr.Diag) Scr.Settings else tab) else Scr.Home.also { tab = Scr.Home } }
+    BackHandler(scr != tab || tab != Scr.Home) { scr = if (scr != tab) (when (val c = scr) { is Scr.Diag -> Scr.Settings; is Scr.Full -> Scr.Compare(c.id); else -> tab }) else Scr.Home.also { tab = Scr.Home } }
 
     Box(Modifier.fillMaxSize().background(BG)) {
         Column(Modifier.fillMaxSize().systemBarsPadding()) {
@@ -209,6 +229,7 @@ private fun App(incoming: Uri?, goTab: String, consumed: () -> Unit) {
                     Scr.Settings -> SettingsScreen(act)
                     is Scr.Analysis -> AnalysisScreen(s.uri, act) { scr = tab }
                     is Scr.Compare -> CompareScreen(s.id, act) { scr = tab }
+                    is Scr.Full -> FullCompareScreen(s.id) { scr = Scr.Compare(s.id) }
                     Scr.Dups -> DupsScreen(act) { scr = Scr.Home }
                     Scr.Diag -> DiagScreen { scr = Scr.Settings }
                 }

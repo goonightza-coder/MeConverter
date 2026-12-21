@@ -93,7 +93,7 @@ class ConvertService : Service() {
                 if (job?.isActive != true) job = appScope.launch { loop() }
                 notifyText(pausedText(), -1, paused = true); return START_NOT_STICKY }
             // stop: the queue and every finished piece stay; the piece in progress is redone next time
-            "stop" -> { setPaused(false); Ff.thaw(); job?.cancel(); job = null; Db.requeueRunning(); Diag.count("queue.stop"); stopNow(); return START_NOT_STICKY }
+            "stop" -> { Prefs.putBool("queueActive", false); setPaused(false); Ff.thaw(); job?.cancel(); job = null; Db.requeueRunning(); Diag.count("queue.stop"); stopNow(); return START_NOT_STICKY }
             "now" -> { Jobs.override = true; Diag.count("queue.convert_now") }
             else -> { if (Jobs.paused) Diag.count("queue.resume"); setPaused(false); Ff.thaw(); holdWake() }
         }
@@ -144,7 +144,9 @@ class ConvertService : Service() {
         val o = Convert.run(this, item) { s, p, d -> sl.stage = s; sl.pct = p; if (d.isNotEmpty()) sl.detail = d; tog = tog && together(); notifyStage(item.name, s, p) }
         val wall = System.currentTimeMillis() - t0
         val now = Db.get(item.id) ?: item
-        val saved = now.copy(status = o.status, reason = o.reason, fp = o.fp.ifEmpty { item.fp }, outUri = o.outUri, outSize = o.outSize, outFp = o.outFp, crf = o.kbps, vmaf = o.vmaf,
+        // sound left out by the "all files" setting: noted on the file, so its original is kept
+        val ov = if (o.muted) Over.dec(now.over).let { it.copy(o = it.o.copy(mute = true)) }.enc() else now.over
+        val saved = now.copy(over = ov, status = o.status, reason = o.reason, fp = o.fp.ifEmpty { item.fp }, outUri = o.outUri, outSize = o.outSize, outFp = o.outFp, crf = o.kbps, vmaf = o.vmaf,
             outCodec = o.codec, outW = o.w, outH = o.h, mode = "fast", ts = System.currentTimeMillis(),
             srcW = if (o.srcW > 0) o.srcW else item.srcW, srcH = if (o.srcH > 0) o.srcH else item.srcH, srcCodec = o.srcCodec.ifEmpty { item.srcCodec })
         Db.save(saved)
@@ -175,6 +177,8 @@ class ConvertService : Service() {
 
     private suspend fun loop() {
         Jobs.running = true; Jobs.doneThisRun = 0; Jobs.savedThisRun = 0; Jobs.totalThisRun = Db.queued().size
+        // still true after the app was killed mid-run (phone maker's battery saver): the app then carries on by itself when opened
+        Prefs.putBool("queueActive", true)
         if (!Jobs.paused) holdWake()
         Db.requeueRunning()
         Caps.note()
@@ -204,6 +208,7 @@ class ConvertService : Service() {
                 // last files' quality, then done
                 startQa(); qa?.join()
             }
+            Prefs.putBool("queueActive", false)
             notifyDone()
         } catch (e: CancellationException) { Db.requeueRunning(); throw e }
         catch (e: Throwable) { CrashLog.record(e, "queue"); Db.requeueRunning() }

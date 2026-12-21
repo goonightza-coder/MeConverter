@@ -74,7 +74,7 @@ object Originals {
      * still being measured (it needs the original), and never when the measured quality is clearly below the target.
      */
     fun wanted(it: Item) = Prefs.autoTrash && it.mediaId > 0 && it.origTrashed == 0 && it.status == "done" && it.vmaf != -1.0 &&
-        !(it.vmaf > 0 && it.vmaf < Prefs.quality - 8)
+        !(it.vmaf > 0 && it.vmaf < Prefs.quality - 8) && !Over.dec(it.over).o.mute
 
     fun mark(it: Item) { if (wanted(it)) Db.save(it.copy(origTrashed = 2)) }
 

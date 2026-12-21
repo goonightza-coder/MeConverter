@@ -42,9 +42,10 @@ fun SettingsScreen(act: Act) {
     var taps by remember { mutableIntStateOf(0) }
     val ctx = LocalContext.current
     var media by remember { mutableStateOf(com.goonightza.meconverter.engine.Originals.canSilent(ctx)) }
+    var free by remember { mutableStateOf(batteryFree(ctx)) }
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(owner) {
-        val obs = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) media = com.goonightza.meconverter.engine.Originals.canSilent(ctx) }
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) { media = com.goonightza.meconverter.engine.Originals.canSilent(ctx); free = batteryFree(ctx) } }
         owner.lifecycle.addObserver(obs); onDispose { owner.lifecycle.removeObserver(obs) }
     }
     var reload by remember { mutableIntStateOf(0) }
@@ -60,11 +61,21 @@ fun SettingsScreen(act: Act) {
                 }
                 SwitchRow(t("ทำเฉพาะตอนชาร์จ", "Only while charging"), t("ปิดไว้ = บีบได้ทันทีแม้ไม่ได้เสียบชาร์จ", "Off = converts right away, charger or not"), Prefs.chargingOnly) { Prefs.set("chargingOnly", it) }
                 Txt(t("พักเมื่อแบตต่ำกว่า (ไม่ได้ชาร์จ)", "Rest when the battery is below (not charging)"), 13, SUB)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChipRow {
                     listOf(20, 10, 0).forEach { v -> val on = Prefs.batLow == v
                         Chip(if (v == 0) t("ไม่พัก", "Never") else "$v%", if (on) ACBG else CARD, if (on) AC else SUB, if (on) AC else LINE) { Prefs.set("batLow", v) } }
                 }
                 Txt(t("ระหว่างรอ กด \"บีบเลยตอนนี้\" ในหน้าคิวงานได้ · เครื่องร้อนมากจะพักเสมอเพื่อความปลอดภัย", "While waiting, tap \"Convert now\" on the Queue tab · a very hot phone always rests, for safety"), 12, MUT)
+                // phone makers' own battery savers can close the app in the middle of a run
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Txt(if (free) t("ทำงานเบื้องหลังได้เต็มที่", "Allowed to run in the background") else t("ระบบประหยัดแบตอาจปิดแอประหว่างบีบ", "Battery saving may close the app mid-run"), 12, if (free) ACINK else WARNINK, modifier = Modifier.weight(1f))
+                    if (!free) Ghost(t("อนุญาต", "Allow"), color = AC) { askBattery(ctx) }
+                }
+                if (Build.MANUFACTURER.lowercase() in listOf("oneplus", "oppo", "realme")) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Txt(t("OnePlus/OPPO: ข้อมูลแอป → การใช้แบตเตอรี่ → เปิด \"อนุญาตกิจกรรมเบื้องหลัง\" · ถ้าแอปยังถูกปิด เปิดแอปอีกครั้งแล้วจะทำต่อเอง",
+                        "OnePlus/OPPO: App info → Battery usage → turn on \"Allow background activity\" · if the app is still closed, open it again and it carries on"), 12, MUT, modifier = Modifier.weight(1f))
+                    Ghost(t("เปิด", "Open"), color = AC) { appInfo(ctx) }
+                }
             }
             Card(pad = 16.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -114,17 +125,19 @@ fun SettingsScreen(act: Act) {
                 RadioRow(t("สมดุล (VMAF 93)", "Balanced (VMAF 93)"), t("แนะนำ", "Recommended"), Prefs.quality == 93) { Prefs.set("quality", 93) }
                 RadioRow(t("ประหยัด (VMAF 90)", "Saver (VMAF 90)"), t("เล็กกว่า เห็นต่างได้ในบางฉาก", "Smaller; some scenes may look softer"), Prefs.quality == 90) { Prefs.set("quality", 90) }
                 Txt(t("ความละเอียดสูงสุด", "Largest resolution"), 15, w = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ChipRow {
                     listOf(480, 720, 1080, 1440, 4320).forEach { r -> val on = Prefs.maxShort == r
                         Chip(if (r == 4320) t("คงเดิม", "Keep") else "${r}p", if (on) ACBG else CARD, if (on) AC else SUB, if (on) AC else LINE) { Prefs.set("maxShort", r); appScope.launchSafe("rescan") { Library.scan(appCtxSafe()) } } }
                 }
                 Txt(t("720p ดูบนมือถือแทบไม่ต่างจาก 1080p แต่ไฟล์เล็กกว่าเกือบครึ่ง", "On a phone 720p looks almost the same as 1080p, at nearly half the size"), 12, MUT)
                 SwitchRow(t("แปลง HDR เป็นภาพปกติ", "Turn HDR into normal video"), t("ไฟล์เล็กลงและเปิดได้ทุกเครื่อง · ปิดไว้ = เก็บ HDR", "Smaller and plays everywhere · off = HDR kept"), Prefs.hdrSdr) { Prefs.set("hdrSdr", it) }
+                SwitchRow(t("ตัดเสียงออกทุกไฟล์", "Leave the sound out of every file"), t("เหลือแค่ภาพ ไฟล์เล็กลงและเร็วขึ้น · ต้นฉบับของไฟล์เหล่านี้จะไม่ถูกลบ เพราะเสียงยังอยู่ในนั้นเท่านั้น",
+                    "Picture only: smaller and faster · their originals are never deleted, the sound is only there"), Prefs.muteAll) { Prefs.set("muteAll", it); appScope.launchSafe("rescan") { Library.scan(appCtxSafe()) } }
             }
             Card(pad = 16.dp) {
                 Txt(t("บีบแล้วส่งต่อ", "Convert and share"), 15, w = FontWeight.SemiBold)
                 Txt(t("แชร์วิดีโอจากแกลเลอรีมาที่ MeConverter แอปจะบีบด่วนแล้วเปิดหน้าส่งต่อให้ · ขนาดไฟล์สูงสุด:", "Share a video from the gallery to MeConverter: it is converted at once and the share sheet opens · largest file:"), 12, MUT)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ChipRow {
                     listOf(0L, 10_000_000L, 25_000_000L, 50_000_000L).forEach { v -> val on = Prefs.shareMax == v
                         Chip(if (v == 0L) t("ไม่จำกัด", "No limit") else "${v / 1_000_000} MB", if (on) ACBG else CARD, if (on) AC else SUB, if (on) AC else LINE) { Prefs.set("shareMax", v) } }
                 }
@@ -140,7 +153,7 @@ fun SettingsScreen(act: Act) {
             }
             Card(pad = 16.dp) {
                 Txt(t("ภาษา", "Language"), 15, w = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChipRow {
                     Chip("ไทย", if (Prefs.lang == "th") ACBG else CARD, if (Prefs.lang == "th") AC else SUB, if (Prefs.lang == "th") AC else LINE) { Prefs.set("lang", "th") }
                     Chip("English", if (Prefs.lang == "en") ACBG else CARD, if (Prefs.lang == "en") AC else SUB, if (Prefs.lang == "en") AC else LINE) { Prefs.set("lang", "en") }
                 }
@@ -156,6 +169,10 @@ fun SettingsScreen(act: Act) {
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable fun ChipRow(content: @Composable () -> Unit) =
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
 
 private fun appCtxSafe(): Context = com.goonightza.meconverter.core.appCtx
 
@@ -201,8 +218,8 @@ fun DiagScreen(onBack: () -> Unit) {
     var rep by remember { mutableStateOf("…") }
     LaunchedEffect(Unit) { rep = withContext(Dispatchers.IO) {
         val caps = StringBuilder(); for (n in listOf("libopus", "libvmaf", "libdav1d")) caps.append("$n=${Ff.available() && try { Ff.has(n) } catch (_: Throwable) { false }} ")
-        Diag.report(ctx, "ffmpeg: ${Ff.version()} · present=${Ff.available()} · $caps\nencoders: ${com.goonightza.meconverter.engine.Caps.summary()}\nlearned: " +
-            listOf("talk", "screen", "general", "action").joinToString(" ") { k -> "$k=%.2f".format(Locale.US, com.goonightza.meconverter.engine.Learn.k(k)) } + "\nqueue: queued=${Db.count("queued")} done=${Db.count("done")} skipped=${Db.count("skipped")} failed=${Db.count("failed")} · library: videos=${Library.all.size} candidates=${Library.cand.size} dupSets=${Library.dups.size}")
+        Diag.report(ctx, "ffmpeg: ${Ff.version()} · present=${Ff.available()} · $caps\nencoders: ${com.goonightza.meconverter.engine.Caps.summary()}\nlearned (480/720/1080/big): " +
+            com.goonightza.meconverter.engine.Learn.summary() + "\nbackground allowed: ${batteryFree(ctx)} · ${Build.MANUFACTURER}" + "\nqueue: queued=${Db.count("queued")} done=${Db.count("done")} skipped=${Db.count("skipped")} failed=${Db.count("failed")} · library: videos=${Library.all.size} candidates=${Library.cand.size} dupSets=${Library.dups.size}")
     } }
     Column(Modifier.fillMaxSize()) {
         Header(t("วินิจฉัยปัญหา", "Diagnostics"), null, onBack)

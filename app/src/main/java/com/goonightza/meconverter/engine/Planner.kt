@@ -6,10 +6,13 @@ import com.goonightza.meconverter.core.t
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-/** Switches the user can turn off on the analysis screen (all on by default). Position 3 (stabilise) is no longer used. */
-data class Opts(val res: Boolean = true, val fps: Boolean = true, val denoise: Boolean = true, val audio: Boolean = true, val crop: Boolean = true) {
-    fun enc() = listOf(res, fps, true, denoise, audio, crop).joinToString("") { if (it) "1" else "0" }
-    companion object { fun dec(s: String) = if (s.length != 6) Opts() else Opts(s[0] == '1', s[1] == '1', s[3] == '1', s[4] == '1', s[5] == '1') }
+/**
+ * Switches on the analysis screen (on by default, mute off). Position 3 (stabilise) is no longer used.
+ * mute = picture only, the sound is left out.
+ */
+data class Opts(val res: Boolean = true, val fps: Boolean = true, val denoise: Boolean = true, val audio: Boolean = true, val crop: Boolean = true, val mute: Boolean = false) {
+    fun enc() = listOf(res, fps, true, denoise, audio, crop, mute).joinToString("") { if (it) "1" else "0" }
+    companion object { fun dec(s: String) = if (s.length < 6) Opts() else Opts(s[0] == '1', s[1] == '1', s[3] == '1', s[4] == '1', s[5] == '1', s.getOrNull(6) == '1') }
 }
 
 /** Per-video wishes stored with the queue entry: switches, "share when done", and a largest file size. */
@@ -65,7 +68,7 @@ object Planner {
         val qf = when { target0 >= 95 -> 1.35; target0 <= 90 -> 0.75; else -> 1.0 }
         // sound
         val audio: String; val ak: Int
-        if (info.aMime == null) { audio = "none"; ak = 0 } else {
+        if (info.aMime == null || o.mute || Prefs.muteAll) { audio = "none"; ak = 0 } else {
             val opus = Prefs.opusOk
             val base = if (info.aChannels >= 2) (if (target0 >= 95) 64 else if (target0 <= 90) 40 else 48) else (if (target0 >= 95) 32 else if (target0 <= 90) 20 else 24)
             val kb = if (opus) base else base * 3 / 2 + 16
@@ -75,11 +78,12 @@ object Planner {
         }
         val noisy = feat != null && feat.noise >= 1.8
         val dn = if (o.denoise && noisy && hdr == "" && Learn.denoiseOk()) ((feat!!.noise - 1.5) / 6).coerceIn(0.15, 0.6).toFloat() else 0f
-        val k = Learn.k(kind)
+        val k = Learn.k(kind, tShort)
         fun bpsFor(s: Int, fr: Float): Long {
             val f = s.toDouble() / short
             val px = even(bw * f).toDouble() * even(bh * f)
-            val resF = (2_073_600.0 / px).pow(0.25).coerceIn(0.6, 1.8)
+            // small pictures need clearly more bits per pixel (2.0: 480p started too low, VMAF 85 on the OnePlus 10T)
+            val resF = (2_073_600.0 / px).pow(0.35).coerceIn(0.55, 2.3)
             val noiseF = if (noisy && dn == 0f) 1.2 else if (noisy) 1.05 else 1.0
             return (px * fr * baseBpp(kind) * resF * qf * noiseF * k * codecFactor(codec)).toLong()
         }

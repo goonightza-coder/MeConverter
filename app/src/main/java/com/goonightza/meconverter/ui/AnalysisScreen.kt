@@ -89,7 +89,12 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
                     if (f.crop != null) SwitchRow(t("ตัดขอบดำ", "Cut black bars"), "", opts.crop, "−${pct(opts.copy(crop = false))}%") { opts = opts.copy(crop = it) }
                     if (i.fps > 32 && i.fps < 100 && f.kind != "action") SwitchRow(t("ลดเป็น 30fps", "Lower to 30 fps"), t("ภาพไม่ได้เคลื่อนไหวเร็ว", "Motion isn't fast"), opts.fps, "−${pct(opts.copy(fps = false))}%") { opts = opts.copy(fps = it) }
                     if (f.noise >= 2.5 && i.hdr == 0) SwitchRow(t("ลด noise ด้วย GPU", "GPU noise filter"), t("ทำในรอบเดียวกับการย่อภาพ แทบไม่เพิ่มเวลา", "Done in the same pass as resizing: almost no extra time"), opts.denoise, "−${pct(opts.copy(denoise = false))}%") { opts = opts.copy(denoise = it) }
-                    if (i.aMime != null) SwitchRow(t("บีบเสียงใหม่", "Re-encode sound"), if (plan.audio == "copy") t("เก็บเสียงเดิม", "Keeps the original sound") else "${plan.audio.uppercase()} ${plan.aKbps} kbps", opts.audio, "−${pct(opts.copy(audio = false))}%") { opts = opts.copy(audio = it) }
+                    if (i.aMime != null) {
+                        val withSound = Planner.make(i, f, opts.copy(mute = false), target).estBytes; val noSound = Planner.make(i, f, opts.copy(mute = true), target).estBytes
+                        SwitchRow(t("ตัดเสียงออก", "Leave the sound out"), t("เหลือแค่ภาพ · ต้นฉบับจะไม่ถูกลบ", "Picture only · the original is never deleted"), opts.mute || Prefs.muteAll,
+                            "−${((1 - noSound.toDouble() / withSound.coerceAtLeast(1)) * 100).toInt().coerceAtLeast(0)}%") { opts = opts.copy(mute = it) }
+                    }
+                    if (i.aMime != null && !opts.mute && !Prefs.muteAll) SwitchRow(t("บีบเสียงใหม่", "Re-encode sound"), if (plan.audio == "copy") t("เก็บเสียงเดิม", "Keeps the original sound") else "${plan.audio.uppercase()} ${plan.aKbps} kbps", opts.audio, "−${pct(opts.copy(audio = false))}%") { opts = opts.copy(audio = it) }
                     Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Ico(Ic.info, 18.dp, BLUE)
                         Txt(buildString {

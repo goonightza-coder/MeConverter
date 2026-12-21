@@ -74,7 +74,7 @@ object Quality {
             if (item != null) {
                 val now = Db.get(item.id) ?: item
                 Db.save(now.copy(vmaf = v ?: -2.0))
-                if (v != null && p != null) Learn.update(p.kind, p.k, v, Prefs.quality.toDouble())
+                if (v != null && p != null) Learn.update(p.kind, minOf(p.w, p.h), p.k, v, Prefs.quality.toDouble())
                 Diag.count(if (v != null) "vmaf.measured" else "vmaf.not_measured")
                 onDone(item.id)
             }

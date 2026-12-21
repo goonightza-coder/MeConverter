@@ -108,6 +108,7 @@ fun CompareScreen(id: Long, act: Act, onBack: () -> Unit) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Box(Modifier.fillMaxWidth().aspectRatio(16f / 10).clip(RoundedCornerShape(18.dp)).background(Color(0xFF24324A))
                 .pointerInput(Unit) { detectHorizontalDragGestures { ch, _ -> pos = (ch.position.x / size.width).coerceIn(0.02f, 0.98f) } }
+                .pointerInput(Unit) { androidx.compose.foundation.gestures.detectTapGestures(onDoubleTap = { _ -> if (it.origTrashed == 0) act.go(Scr.Full(it.id)) }) }
                 .semantics { contentDescription = t("ภาพเทียบต้นฉบับกับไฟล์ใหม่", "Original and new file compared") }
                 .drawWithContent { drawContent(); if (a != null && b != null) drawLine(INK, Offset(size.width * pos, 0f), Offset(size.width * pos, size.height), 2.dp.toPx()) }) {
                 b?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
@@ -132,6 +133,7 @@ fun CompareScreen(id: Long, act: Act, onBack: () -> Unit) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { Ico(Ic.check, 18.dp, AC)
                     Txt(t("ตรวจไฟล์ใหม่แล้ว: เปิดได้บนเครื่องนี้ ความยาวตรงกัน มีเสียงครบ วันที่ถ่ายและตำแหน่งยังอยู่", "New file checked: plays on this phone, same length, sound kept, date and place kept"), 12, ACINK) }
             }
+            if (it.origTrashed == 0) Primary(t("เล่นเทียบแบบเต็มจอ", "Play and compare full screen"), Ic.expand) { act.go(Scr.Full(it.id)) }
             Ghost(t("ส่งต่อไฟล์ใหม่", "Share the new file"), Ic.share, modifier = Modifier.fillMaxWidth()) { act.share(Uri.parse(it.outUri)) }
             Ghost(t("เปิดดูไฟล์ใหม่", "Open the new file"), Ic.play, modifier = Modifier.fillMaxWidth()) {
                 try { ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(it.outUri), "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }

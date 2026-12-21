@@ -102,5 +102,7 @@ object Probe {
         val hex = md.digest().joinToString("") { "%02x".format(it) }.take(16)
         return "$size:$hex"
     }
+    /** Length of a file in ms (0 if unknown), for speed numbers only. */
+    fun durMsOf(path: String): Long { val mr = MediaMetadataRetriever(); return try { mr.setDataSource(path); mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0 } catch (_: Throwable) { 0 } finally { try { mr.release() } catch (_: Throwable) {} } }
     fun fingerprintFile(f: File, durMs: Long): String = fingerprint(appCtx, Uri.fromFile(f), f.length(), durMs)
 }

@@ -14,21 +14,26 @@ import kotlin.math.pow
  *  - two files at once: tried after a few files and kept only when it is really faster on this phone.
  */
 object Learn {
-    // ---- bits per kind of video
-    fun k(kind: String): Double = Prefs.long("k_$kind", 1000) / 1000.0
+    // ---- bits per kind of video and size class of the new picture (480p needs other bits than 1080p)
+    fun cls(short: Int) = when { short <= 560 -> "480"; short <= 800 -> "720"; short <= 1200 -> "1080"; else -> "big" }
+    fun k(kind: String, short: Int): Double = Prefs.long("k2_${kind}_${cls(short)}", 1000) / 1000.0
 
-    /** vmaf measured for a file made with factor kUsed. Returns the new factor. */
-    fun update(kind: String, kUsed: Double, vmaf: Double, target: Double): Double {
+    /** vmaf measured for a file made with factor kUsed (picture short side `short`). Returns the new factor. */
+    fun update(kind: String, short: Int, kUsed: Double, vmaf: Double, target: Double): Double {
+        val key = "${kind}_${cls(short)}"
+        val n = Prefs.int("k2n_$key", 0)
         // VMAF near the top changes ~4 points per doubling of bits, lower down ~5
         val gap = target + 0.5 - vmaf
         val ideal = kUsed * 2.0.pow(if (gap < 0) gap / 4 else gap / 5)
-        val step = (ideal / kUsed).coerceIn(0.7, 1.4)
-        val now = k(kind)
-        val next = (now * 0.5 + kUsed * step * 0.5).coerceIn(0.3, 2.2)
-        Prefs.putLong("k_$kind", (next * 1000).toLong())
-        Diag.count("learn.updates"); Diag.note("learn.$kind", String.format(Locale.US, "vmaf %.1f with k %.2f -> k %.2f", vmaf, kUsed, next))
+        val now = k(kind, short)
+        // the first 3 files of a kind go straight to the new value (bigger steps), later ones move halfway (steadier)
+        val next = (if (n < 3) kUsed * (ideal / kUsed).coerceIn(0.6, 1.8) else now * 0.5 + kUsed * (ideal / kUsed).coerceIn(0.7, 1.4) * 0.5).coerceIn(0.3, 3.0)
+        Prefs.putLong("k2_$key", (next * 1000).toLong()); Prefs.putInt("k2n_$key", n + 1)
+        Diag.count("learn.updates"); Diag.note("learn.$key", String.format(Locale.US, "vmaf %.1f with k %.2f -> k %.2f (n %d)", vmaf, kUsed, next, n + 1))
         return next
     }
+    fun summary() = listOf("talk", "screen", "general", "action").joinToString(" ") { kd ->
+        "$kd=" + listOf("480", "720", "1080", "big").joinToString("/") { c -> String.format(Locale.US, "%.2f", Prefs.long("k2_${kd}_$c", 1000) / 1000.0) } }
 
     // ---- how far the encoder lands from the bits asked for (actual / asked), for size limits
     fun ovs(): Double = (Prefs.long("ovs", 1000) / 1000.0).coerceIn(0.7, 2.5)

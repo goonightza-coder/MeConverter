@@ -6,6 +6,9 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import com.goonightza.meconverter.core.Diag
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlin.math.abs
@@ -92,15 +95,18 @@ object Analyze {
         return f.toDouble() / n.coerceAtLeast(1)
     }
 
+    /** One sample: luma of a keyframe and its motion to the frame 2 later, plus black-bar rows/columns. */
+    private class Sample(val t: Long, val luma: Double, val w: Int, val h: Int, val bars: IntArray, val motion: Double?)
+
     /**
-     * Quick look (fast mode): frames are taken at keyframes, so the phone decodes only a few frames per sample instead of
-     * up to a second of video. Runs on the CPU while the encoder chip works on the previous file.
+     * Quick look (fast mode): frames are taken at keyframes, so the phone decodes only a few frames per sample. At most
+     * 6 samples, read by two readers at the same time, and one detail frame no bigger than 1080p (2.0 took 5.9 s a
+     * file on the OnePlus 10T, slower than the encoder at 480p). Runs while the chip encodes the previous file.
      */
-    suspend fun quick(ctx: Context, info: Info, onP: (Float) -> Unit = {}): Feat {
+    suspend fun quick(ctx: Context, info: Info, onP: (Float) -> Unit = {}): Feat = coroutineScope {
         val t0 = System.currentTimeMillis()
         val durUs = info.durMs * 1000; val gapUs = (2_000_000 / info.fps.coerceAtLeast(1f)).toLong()
-        val want = if (info.durMs < 6000) 3 else (info.durMs / 20_000).toInt().coerceIn(4, 12)
-        // keyframe times near evenly spread points
+        val want = if (info.durMs < 6000) 3 else (info.durMs / 30_000).toInt().coerceIn(4, 6)
         val syncs = ArrayList<Long>()
         val ex = MediaExtractor()
         try {
@@ -110,53 +116,68 @@ object Analyze {
                 for (k in 0 until want) { val t = (durUs * (k + 0.5) / want).toLong(); ex.seekTo(t, MediaExtractor.SEEK_TO_PREVIOUS_SYNC); val st = ex.sampleTime; if (st >= 0) syncs.add(st) } }
         } catch (_: Throwable) {} finally { ex.release() }
         val times = syncs.distinct().filter { it < durUs - 2 * gapUs }.ifEmpty { listOf(0L) }
-        val mr = MediaMetadataRetriever()
-        try {
-            mr.setDataSource(ctx, info.uri)
-            val sw = 320; val sh = (320.0 * info.dh / info.dw.coerceAtLeast(1)).toInt().coerceAtLeast(16)
-            fun small(t: Long, opt: Int): Pair<IntArray, Int>? = try { mr.getScaledFrameAtTime(t, opt, sw, sh)?.let { b -> val r = luma(b); b.recycle(); r } } catch (_: Throwable) { null }
-            val n = times.size
-            val motions = ArrayList<Pair<Long, Double>>(); var lumaSum = 0.0; var lumaN = 0
-            val tops = IntArray(n) { Int.MAX_VALUE }; val bots = IntArray(n) { Int.MAX_VALUE }; val lefts = IntArray(n) { Int.MAX_VALUE }; val rights = IntArray(n) { Int.MAX_VALUE }
-            var fw = 0; var fh = 0
-            for ((k, t) in times.withIndex()) {
-                currentCoroutineContext().ensureActive(); onP(k / (n + 2f))
-                val (a, w) = small(t, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: continue
-                val h = a.size / w; fw = w; fh = h
-                lumaSum += a.average(); lumaN++
-                fun rowDark(y: Int) = (0 until w).all { a[y * w + it] < 28 }
-                fun colDark(x: Int) = (0 until h).all { a[it * w + x] < 28 }
-                tops[k] = (0 until h / 3).takeWhile { rowDark(it) }.count(); bots[k] = (0 until h / 3).takeWhile { rowDark(h - 1 - it) }.count()
-                lefts[k] = (0 until w / 3).takeWhile { colDark(it) }.count(); rights[k] = (0 until w / 3).takeWhile { colDark(w - 1 - it) }.count()
-                val b = small(t + gapUs, MediaMetadataRetriever.OPTION_CLOSEST) ?: continue
-                if (b.first.size != a.size) continue
-                motions.add(t / 1000 to shift(a, b.first, w, h).third)
-            }
-            var nz = 0.0; var fl = 0.0; var dt = 0.0; var m = 0
-            for (t in listOf(times.first(), times[times.size / 2]).distinct()) {
-                currentCoroutineContext().ensureActive(); onP((n + 1f) / (n + 2f))
-                val bmp = try { mr.getFrameAtTime(t, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) } catch (_: Throwable) { null } ?: continue
+        val sw = 320; val sh = (320.0 * info.dh / info.dw.coerceAtLeast(1)).toInt().coerceAtLeast(16)
+        var done = 0
+        suspend fun samples(ts: List<Long>): List<Sample> {
+            if (ts.isEmpty()) return emptyList()
+            val mr = MediaMetadataRetriever()
+            return try {
+                mr.setDataSource(ctx, info.uri)
+                fun small(t: Long, opt: Int): Pair<IntArray, Int>? = try { mr.getScaledFrameAtTime(t, opt, sw, sh)?.let { b -> val r = luma(b); b.recycle(); r } } catch (_: Throwable) { null }
+                ts.mapNotNull { t ->
+                    currentCoroutineContext().ensureActive()
+                    val (a, w) = small(t, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: return@mapNotNull null
+                    val h = a.size / w
+                    fun rowDark(y: Int) = (0 until w).all { a[y * w + it] < 28 }
+                    fun colDark(x: Int) = (0 until h).all { a[it * w + x] < 28 }
+                    val bars = intArrayOf((0 until h / 3).takeWhile { rowDark(it) }.count(), (0 until h / 3).takeWhile { rowDark(h - 1 - it) }.count(),
+                        (0 until w / 3).takeWhile { colDark(it) }.count(), (0 until w / 3).takeWhile { colDark(w - 1 - it) }.count())
+                    val b = small(t + gapUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                    val mo = if (b != null && b.first.size == a.size) shift(a, b.first, w, h).third else null
+                    synchronized(this@Analyze) { done++; onP(done / (times.size + 1f)) }
+                    Sample(t, a.average(), w, h, bars, mo)
+                }
+            } finally { try { mr.release() } catch (_: Throwable) {} }
+        }
+        // two readers at once (each decodes on its own), plus the detail frame on a third
+        val half = (times.size + 1) / 2
+        val s1 = async(Dispatchers.Default) { samples(times.take(half)) }
+        val s2 = async(Dispatchers.Default) { samples(times.drop(half)) }
+        val full = async(Dispatchers.Default) {
+            val mr = MediaMetadataRetriever()
+            try {
+                mr.setDataSource(ctx, info.uri)
+                // big pictures are read at half size; noise looks about half as strong there, so it is scaled back up
+                val big = minOf(info.w, info.h) > 1200
+                val t = times[times.size / 2]
+                val bmp = try { if (big) mr.getScaledFrameAtTime(t, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, info.dw / 2, info.dh / 2)
+                    else mr.getFrameAtTime(t, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) } catch (_: Throwable) { null } ?: return@async null
                 val cw = minOf(768, bmp.width); val ch = minOf(768, bmp.height)
                 val part = Bitmap.createBitmap(bmp, (bmp.width - cw) / 2, (bmp.height - ch) / 2, cw, ch); bmp.recycle()
                 val (p, w) = luma(part); part.recycle(); val h = p.size / w
-                nz += noise(p, w, h); fl += flatShare(p, w, h); dt += detail(p, w, h); m++
+                doubleArrayOf(noise(p, w, h) * (if (big) 1.8 else 1.0), flatShare(p, w, h), detail(p, w, h))
+            } finally { try { mr.release() } catch (_: Throwable) {} }
+        }
+        val all = s1.await() + s2.await()
+        Diag.time("analyze.samples", System.currentTimeMillis() - t0)
+        val fd = full.await()
+        val nz = fd?.get(0) ?: 0.0; val fl = fd?.get(1) ?: 0.0; val dt = fd?.get(2) ?: 1.0
+        val fw = all.firstOrNull()?.w ?: 0; val fh = all.firstOrNull()?.h ?: 0
+        var crop: Crop? = null
+        if (fw > 0 && all.size >= 2) {
+            val top = all.minOf { it.bars[0] }; val bot = all.minOf { it.bars[1] }; val lf = all.minOf { it.bars[2] }; val rt = all.minOf { it.bars[3] }
+            if ((top + bot > fh * 0.04 || lf + rt > fw * 0.04) && top + bot < fh / 2 && lf + rt < fw / 2) {
+                val sx = info.dw.toDouble() / fw; val sy = info.dh.toDouble() / fh
+                val x = ((lf + 1) * sx).toInt() and 1.inv(); val y = ((top + 1) * sy).toInt() and 1.inv()
+                val w = ((info.dw - x - (rt + 1) * sx).toInt()) and 1.inv(); val h = ((info.dh - y - (bot + 1) * sy).toInt()) and 1.inv()
+                if (w > 64 && h > 64) crop = Crop(x, y, w, h)
             }
-            if (m > 0) { nz /= m; fl /= m; dt /= m } else dt = 1.0
-            var crop: Crop? = null
-            if (fw > 0 && lumaN > 0 && n >= 2) {
-                val top = tops.min(); val bot = bots.min(); val lf = lefts.min(); val rt = rights.min()
-                if (top != Int.MAX_VALUE && (top + bot > fh * 0.04 || lf + rt > fw * 0.04) && top + bot < fh / 2 && lf + rt < fw / 2) {
-                    val sx = info.dw.toDouble() / fw; val sy = info.dh.toDouble() / fh
-                    val x = ((lf + 1) * sx).toInt() and 1.inv(); val y = ((top + 1) * sy).toInt() and 1.inv()
-                    val w = ((info.dw - x - (rt + 1) * sx).toInt()) and 1.inv(); val h = ((info.dh - y - (bot + 1) * sy).toInt()) and 1.inv()
-                    if (w > 64 && h > 64) crop = Crop(x, y, w, h)
-                }
-            }
-            val mo = if (motions.isEmpty()) 5.0 else motions.map { it.second }.average()
-            onP(1f)
-            Diag.time("analyze.quick", System.currentTimeMillis() - t0)
-            return Feat(mo, 0.0, nz, if (lumaN > 0) lumaSum / lumaN else 128.0, fl, dt, crop,
-                motions.sortedByDescending { it.second }.map { it.first }.ifEmpty { listOf(info.durMs / 2) }, motions.sortedBy { it.first })
-        } finally { try { mr.release() } catch (_: Throwable) {} }
+        }
+        val motions = all.mapNotNull { s -> s.motion?.let { s.t / 1000 to it } }
+        val mo = if (motions.isEmpty()) 5.0 else motions.map { it.second }.average()
+        onP(1f)
+        Diag.time("analyze.quick", System.currentTimeMillis() - t0)
+        Feat(mo, 0.0, nz, if (all.isNotEmpty()) all.map { it.luma }.average() else 128.0, fl, dt, crop,
+            motions.sortedByDescending { it.second }.map { it.first }.ifEmpty { listOf(info.durMs / 2) }, motions.sortedBy { it.first })
     }
 }

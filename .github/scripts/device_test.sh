@@ -9,6 +9,7 @@ adb logcat -c || true
 adb logcat -v time > smoke-out/logcat.txt 2>&1 & LP=$!
 # the ARM FFmpeg program, run directly from the app's library folder
 # "Media management" for the delete-original test (what the user allows once in Settings)
+adb shell dumpsys deviceidle whitelist +$PKG >> smoke-out/install.txt 2>&1   # as if "run in background" was allowed
 adb shell appops set $PKG MANAGE_MEDIA allow >> smoke-out/install.txt 2>&1; adb shell appops get $PKG MANAGE_MEDIA >> smoke-out/install.txt 2>&1
 adb shell mkdir -p /sdcard/Movies/MCOwned && adb push /tmp/owned_o.mp4 /sdcard/Movies/MCOwned/owned_o.mp4 >> smoke-out/install.txt 2>&1
 D=$(adb shell pm path $PKG | head -1 | tr -d '\r' | sed 's/^package://; s/base\.apk$//')

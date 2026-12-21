@@ -115,6 +115,8 @@ object Prefs {
     var paused by mutableStateOf(false); private set
     /** Move the original to the trash once its new file has passed every check. Off by default. */
     var autoTrash by mutableStateOf(false); private set
+    /** Leave the sound out of every new file (picture only). Off by default. */
+    var muteAll by mutableStateOf(false); private set
     fun init(ctx: Context) {
         sp = ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE)
         lang = sp.getString("lang", if (Locale.getDefault().language == "th") "th" else "en")!!
@@ -122,6 +124,7 @@ object Prefs {
         place = sp.getString("place", "folder")!!; tree = sp.getString("tree", "")!!; treeName = sp.getString("treeName", "")!!
         quality = sp.getInt("quality", 93); maxShort = sp.getInt("maxShort", 1080); hdrSdr = sp.getBoolean("hdrSdr", false); shareMax = sp.getLong("shareMax", 0L)
         opusOk = sp.getBoolean("opusOk", true); paused = sp.getBoolean("paused", false); autoTrash = sp.getBoolean("autoTrash", false)
+        muteAll = sp.getBoolean("muteAll", false)
     }
     fun set(key: String, v: Any) {
         when (key) {
@@ -129,6 +132,7 @@ object Prefs {
             "place" -> place = v as String; "tree" -> tree = v as String; "treeName" -> treeName = v as String
             "quality" -> quality = v as Int; "maxShort" -> maxShort = v as Int; "hdrSdr" -> hdrSdr = v as Boolean; "shareMax" -> shareMax = v as Long
             "opusOk" -> opusOk = v as Boolean; "paused" -> paused = v as Boolean; "autoTrash" -> autoTrash = v as Boolean
+            "muteAll" -> muteAll = v as Boolean
         }
         sp.edit().apply { when (v) { is String -> putString(key, v); is Int -> putInt(key, v); is Boolean -> putBoolean(key, v); is Long -> putLong(key, v) } }.apply()
     }
@@ -190,7 +194,7 @@ object Diag {
         sb.appendLine("${Build.MANUFACTURER} ${Build.MODEL} · ${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else Build.HARDWARE} · cores ${Runtime.getRuntime().availableProcessors()}")
         sb.appendLine("RAM free ${mi.availMem / 1048576} / ${mi.totalMem / 1048576} MB · storage free ${st.availableBytes / 1073741824} GB")
         sb.appendLine("app files ${dirMb(ctx.filesDir)} MB · cache ${dirMb(ctx.cacheDir)} MB")
-        sb.appendLine("settings: lang=${Prefs.lang} quality=${Prefs.quality} maxShort=${Prefs.maxShort} hdrSdr=${Prefs.hdrSdr} shareMax=${Prefs.shareMax} chargingOnly=${Prefs.chargingOnly} batLow=${Prefs.batLow} place=${Prefs.place} opusOk=${Prefs.opusOk} paused=${Prefs.paused} autoTrash=${Prefs.autoTrash}")
+        sb.appendLine("settings: lang=${Prefs.lang} quality=${Prefs.quality} maxShort=${Prefs.maxShort} hdrSdr=${Prefs.hdrSdr} shareMax=${Prefs.shareMax} chargingOnly=${Prefs.chargingOnly} batLow=${Prefs.batLow} place=${Prefs.place} opusOk=${Prefs.opusOk} paused=${Prefs.paused} autoTrash=${Prefs.autoTrash} muteAll=${Prefs.muteAll}")
         sb.appendLine(extra)
         sb.appendLine(); sb.appendLine("counters")
         sp.all.filterKeys { it.startsWith("c.") }.toSortedMap().forEach { (k, v) -> sb.appendLine("  ${k.drop(2)} $v") }
@@ -218,6 +222,8 @@ class App : Application() {
         Prefs.init(this); Diag.init(this)
         com.goonightza.meconverter.engine.Jobs.paused = Prefs.paused
         appScope.launchSafe("start") {
+            // a new process means no converter is running: a file left "running" by a killed run waits in the queue again
+            Db.requeueRunning()
             // temporary files from a run that was killed: hidden names in the cache, never the user's videos
             cacheDir.listFiles()?.filter { it.name.startsWith(".") || it.name.startsWith("work") }?.forEach { it.deleteRecursively() }
             // unfinished-work folders that no queued video needs any more

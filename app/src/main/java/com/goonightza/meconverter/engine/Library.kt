@@ -27,10 +27,10 @@ data class Vid(val id: Long, val uri: Uri, val name: String, val size: Long, val
     fun estNew(): Long {
         val f = (minOf(short, Prefs.maxShort).toDouble() / short).coerceAtMost(1.0)
         val opx = px * f * f
-        val resF = Math.pow(2_073_600.0 / opx, 0.25).coerceIn(0.6, 1.8)
+        val resF = Math.pow(2_073_600.0 / opx, 0.35).coerceIn(0.55, 2.3)
         val qf = when { Prefs.quality >= 95 -> 1.35; Prefs.quality <= 90 -> 0.75; else -> 1.0 }
-        val bpp = 0.06 * resF * qf * Learn.k("general") * Planner.codecFactor(Caps.best())
-        return ((opx * 30 * bpp + 56_000) * durMs / 8000).toLong().coerceAtMost(size)
+        val bpp = 0.06 * resF * qf * Learn.k("general", minOf(short, Prefs.maxShort)) * Planner.codecFactor(Caps.best())
+        return ((opx * 30 * bpp + (if (Prefs.muteAll) 0 else 56_000)) * durMs / 8000).toLong().coerceAtMost(size)
     }
     fun estSave() = size - estNew()
 }
