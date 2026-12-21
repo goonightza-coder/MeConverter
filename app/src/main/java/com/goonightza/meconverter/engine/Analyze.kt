@@ -115,8 +115,11 @@ object Analyze {
     private suspend fun ffSamples(info: Info, want: Int, sw: Int, sh0: Int): List<Sample> {
         val sh = sh0 and 1.inv()
         val step = (info.durMs / 1000.0 / want.coerceAtLeast(1)).coerceAtLeast(1.0)
+        // cropdetect is GPL (left out of this build): black bars come from bbox, the box of pixels brighter than the bars
+        if (!Ff.has("signalstats")) return emptyList()
+        val box = if (Ff.has("bbox")) ",bbox=min_val=28" else ""
         val r = Ff.run(listOf("-hide_banner", "-nostdin", "-skip_frame", "nokey", "-i", info.path, "-an", "-sn", "-dn", "-map", "0:v:0",
-            "-vf", String.format(Locale.US, "select='isnan(prev_selected_t)+gte(t-prev_selected_t,%.2f)',scale=%d:%d,format=yuv420p,cropdetect=limit=28:round=2:reset=1:skip=0,signalstats,metadata=print", step * 0.9, sw, sh),
+            "-vf", String.format(Locale.US, "select='isnan(prev_selected_t)+gte(t-prev_selected_t,%.2f)',scale=%d:%d,format=yuv420p%s,signalstats,metadata=print", step * 0.9, sw, sh, box),
             "-fps_mode", "passthrough", "-frames:v", "$want", "-f", "null", "-"), "analyze", keepLines = 600)
         if (!r.ok) return emptyList()
         val out = ArrayList<Sample>(); var t = -1L; var y = Double.NaN; val c = IntArray(4) { -1 }
@@ -127,8 +130,8 @@ object Analyze {
             Regex("pts_time:([0-9.]+)").find(l)?.let { flush(); t = ((it.groupValues[1].toDoubleOrNull() ?: 0.0) * 1e6).toLong() }
             fun v(k: String) = Regex("$k=([0-9.]+)").find(l)?.groupValues?.get(1)?.toDoubleOrNull()
             v("lavfi.signalstats.YAVG")?.let { y = it }
-            v("lavfi.cropdetect.x1")?.let { c[0] = it.toInt() }; v("lavfi.cropdetect.y1")?.let { c[1] = it.toInt() }
-            v("lavfi.cropdetect.x2")?.let { c[2] = it.toInt() }; v("lavfi.cropdetect.y2")?.let { c[3] = it.toInt() }
+            v("lavfi.bbox.x1")?.let { c[0] = it.toInt() }; v("lavfi.bbox.y1")?.let { c[1] = it.toInt() }
+            v("lavfi.bbox.x2")?.let { c[2] = it.toInt() }; v("lavfi.bbox.y2")?.let { c[3] = it.toInt() }
         }
         flush()
         return out
@@ -204,7 +207,7 @@ object Analyze {
         // Android's frame reader gets half the time; if it has (almost) nothing by then, FFmpeg reads keyframes only
         withTimeoutOrNull(budget / 2) { s1.join(); s2.join() }
         var viaFf = false
-        if (got.size < 2 && info.path.isNotEmpty() && File(info.path).canRead()) {
+        if (got.size < minOf(2, times.size) && info.path.isNotEmpty() && File(info.path).canRead()) {
             val more = withTimeoutOrNull(budget - (System.currentTimeMillis() - t0) - 300) { ffSamples(info, times.size, sw, sh) }
             if (!more.isNullOrEmpty()) { viaFf = true; stopF.set(true); Diag.count("analyze.via_ffmpeg"); synchronized(got) { got.clear(); got.addAll(more) } }
         }

@@ -137,15 +137,32 @@ object Convert {
         return got > 0 && got - wantUs <= tol && wantUs - got <= tol + (if (last) 1_500_000 else 0)
     }
 
+    /**
+     * Frames of the original shown between two times, in file order (for a part cut again by time). A time limit on the
+     * copy took 2 frames too many in the emulator test (frames are stored out of order), so the frames are counted.
+     */
+    private fun framesIn(src: String, fromUs: Long, toUs: Long): Int {
+        val ex = MediaExtractor()
+        return try {
+            ex.setDataSource(src)
+            val vt = (0 until ex.trackCount).first { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
+            ex.selectTrack(vt); ex.seekTo(fromUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+            var c = 0
+            while (ex.sampleTime >= 0) { val st = ex.sampleTime
+                if (st >= fromUs - 1000 && st < toUs - 1000) c++ else if (st > toUs + 2_000_000) break
+                if (!ex.advance()) break }
+            c.coerceAtLeast(1)
+        } catch (_: Throwable) { 1 } finally { ex.release() }
+    }
+
     /** Cuts piece i out of the original without decoding (it starts on a keyframe): exactly its own frames. */
-    private suspend fun cut(src: String, startUs: Long, frames: Int, fps: Float, seg: File, limitUs: Long = 0): File? {
+    private suspend fun cut(src: String, startUs: Long, frames: Int, fps: Float, seg: File): File? {
         if (seg.exists()) return seg
         val part = File(seg.parentFile, seg.name + ".part")
         // a quarter frame past the keyframe: the seek lands on it even if time stamps round a little differently
         val at = startUs + (250_000 / fps.coerceAtLeast(1f)).toLong()
         val r = Ff.run(listOf("-hide_banner", "-nostdin", "-y", "-ss", sec(at), "-i", src, "-map", "0:v:0", "-c", "copy", "-an", "-sn", "-dn",
-            // by time: up to half a frame before the end, so the next part's first frame is not taken too
-            *(if (limitUs > 0) arrayOf("-t", sec(limitUs - (500_000 / fps.coerceAtLeast(1f)).toLong())) else arrayOf("-frames:v", "$frames")),
+            "-frames:v", "$frames",
             "-avoid_negative_ts", "make_zero", "-f", "mp4", part.path), "cut")
         if (!r.ok || part.length() < 100 || !part.renameTo(seg)) { part.delete(); Diag.count("cut.fail"); return null }
         return seg
@@ -232,7 +249,7 @@ object Convert {
             val cuts = ConcurrentHashMap<Int, Deferred<File?>>()
             val timeCut: MutableSet<Int> = ConcurrentHashMap.newKeySet()
             fun cutAsync(i: Int): Deferred<File?> = cuts.computeIfAbsent(i) { async(Dispatchers.IO) {
-                if (i in timeCut) cut(src, b[i], 0, info.fps, File(dir, "seg_%03d_t.mp4".format(Locale.US, i)), len(i))
+                if (i in timeCut) cut(src, b[i], framesIn(src, b[i], b[i] + len(i)), info.fps, File(dir, "seg_%03d_t.mp4".format(Locale.US, i)))
                 else cut(src, b[i], counts[i], info.fps, File(dir, "seg_%03d.mp4".format(Locale.US, i))) } }
             // the next piece is cut (file copy, CPU) while the chip encodes this one
             fun prefetch(i: Int) { if (n > 1) (0 until n).firstOrNull { it > i && it !in j.done && !cuts.containsKey(it) }?.let { cutAsync(it) } }
