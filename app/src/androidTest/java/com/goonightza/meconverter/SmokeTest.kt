@@ -277,6 +277,9 @@ class SmokeTest {
         val bad0 = Diag.get("piece.length_bad"); val tunedBefore = com.goonightza.meconverter.core.Prefs.bool("tunedOk", true)
         Convert.testBadPiece = 1
         val (id4, u4) = row("l2.mp4", "test_l2_badpiece.mp4")
+        // the same clip was made above: hide that so this run is not skipped as "converted before"
+        run { val i4 = Probe.read(ctx, u4); val fp = Probe.fingerprint(ctx, u4, i4.size, i4.durMs)
+            var g = 0; while (g++ < 5) { val d = Db.doneFor(fp) ?: break; Db.save(d.copy(fp = "old_" + d.fp)) } }
         val o4 = runBlocking { Convert.run(ctx, Db.get(id4)!!) }; store(id4, o4); Convert.testBadPiece = null
         check("wrong-length piece is made again", o4.status == "done" && Diag.get("piece.length_bad") > bad0,
             "${o4.status} ${o4.reason} · caught ${Diag.get("piece.length_bad") - bad0} · ${Diag.noteOf("piece.length")}")
