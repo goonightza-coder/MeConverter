@@ -158,14 +158,16 @@ object Fast {
             val mf = MediaFormatUtil.createMediaFormatFromFormat(f)
             mf.setInteger(MediaFormat.KEY_BIT_RATE, bps)
             val ec = e.info.getCapabilitiesForType(mime).encoderCapabilities
-            if (ec.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)) mf.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+            // a size limit (sharing): constant bitrate, which keeps to the bits asked; otherwise variable (better quality)
+            if (!capQ && ec.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)) mf.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+            else if (ec.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)) mf.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
             mf.setInteger(MediaFormat.KEY_FRAME_RATE, fps.roundToInt().coerceAtLeast(1))
             mf.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             mf.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL, gop)
             mf.setInteger(MediaFormat.KEY_MAX_B_FRAMES, bf)
             // no finer than QP 18 (HEVC/H.264 scale): below that the chip spends bits on detail nobody sees on a phone,
             // mostly in easy, still scenes. Chips that do not take it ignore it.
-            if (Build.VERSION.SDK_INT >= 31 && mime != androidx.media3.common.MimeTypes.VIDEO_AV1) {
+            if (Build.VERSION.SDK_INT >= 31 && mime != androidx.media3.common.MimeTypes.VIDEO_AV1 && capQ) {
                 mf.setInteger(MediaFormat.KEY_VIDEO_QP_MIN, QP_MIN)
                 // ceilings too: a new encoder session starts coarse until its rate control settles (2.4 on the
                 // OnePlus 10T: the first seconds scored 83.9, the rest 99+). Keyframes may be no coarser than 34.
@@ -174,9 +176,7 @@ object Fast {
                 val bpp = bps.toDouble() / (format.width.toDouble() * format.height * fps.coerceAtLeast(1f))
                 // hardware chips only: Android's software encoder (emulator test) made a size-limited file bigger with it
                 val qMax = when { !e.info.isHardwareAccelerated || format.width <= 0 || format.height <= 0 -> QP_MAX; bpp < 0.035 -> QP_MAX + 4; bpp < 0.05 -> QP_MAX + 2; else -> QP_MAX }
-                // a size limit (sharing) must be met: no ceiling then, or a busy clip cannot get small enough (emulator test:
-                // 209 KB for a 150 KB limit)
-                if (capQ) { mf.setInteger(MediaFormat.KEY_VIDEO_QP_MAX, qMax); mf.setInteger(MediaFormat.KEY_VIDEO_QP_I_MAX, QP_I_MAX + (qMax - QP_MAX)) }
+                mf.setInteger(MediaFormat.KEY_VIDEO_QP_MAX, qMax); mf.setInteger(MediaFormat.KEY_VIDEO_QP_I_MAX, QP_I_MAX + (qMax - QP_MAX))
             }
             // full speed, not playback speed (same values Media3 uses)
             mf.setInteger(MediaFormat.KEY_PRIORITY, 1)

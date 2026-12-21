@@ -198,4 +198,4 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - The 3 biggest candidates are analysed when the library is scanned (convert starts at once).
 - Home: "get space back now" card (originals of checked, measured, not-muted files to the trash).
 - Settings: quality choices say how much bigger/smaller.
-- A size limit (sharing) turns the QP ceiling off, so the limit can always be met.
+- A size limit (sharing): constant bitrate and no QP bounds, so the limit can be met (emulator: 208 KB for 150 KB).
