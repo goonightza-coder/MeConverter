@@ -73,6 +73,23 @@ about a real phone; what is tested is that every step works.
 Not yet tested on a real phone (OnePlus 10T): real speed, B-frames on the Qualcomm encoder, HDR, two at once, the
 learned bitrate, place (location) kept.
 
+## 2.1 (from the OnePlus 10T report of 21/12/2026 and the owner's requests)
+1. The phone's battery saver killed a run ("o-kill"): the app asks once to be left out of battery saving, Settings shows
+   the state and the OnePlus/OPPO "Allow background activity" page; a killed run carries on by itself when the app opens.
+2. A file left "running" by a killed run goes back into the queue at app start; Queue shows a Resume card for any
+   unfinished work (not only after 7 days).
+3. Analysis: at most 6 samples, two readers at once, one detail frame no bigger than 1080p (emulator 374 ms average).
+4. Opus at compression level 6; the report shows the sound's speed and how long a file waited for it.
+5. Small pictures: big reductions are made in halves on the GPU (2.0 skipped source pixels: shimmer, VMAF 85 at 480p),
+   more starting bits for small pictures, learning per size class (480/720/1080/bigger), first 3 files move fully.
+6. Report: real speed of the last 5 files (× real time, encode, waits), sound speed, background permission.
+7. Settings chips wrap to a new line (the "Keep" chip was squeezed on the 10T).
+8. Full-screen before/after player: both videos play in step, split line, pinch zoom (double tap resets), seek bar,
+   one-frame steps, turns with the phone.
+9. Picture only: per video (analysis screen) or for every file (Settings); originals of such files are never deleted.
+Emulator test 21/12/2026: quick + full ALL PASS (adds: picture-only, full-screen player plays and steps, chips).
+Not yet tested on the OnePlus 10T: all of the above.
+
 ## Not done (and why)
 - CQ (constant quality) encoder mode: Media3 offers only VBR/CBR, and VBR keeps the size predictable for the learning
   and the size limit.
