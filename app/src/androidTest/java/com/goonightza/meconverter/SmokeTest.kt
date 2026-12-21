@@ -115,7 +115,7 @@ class SmokeTest {
             check("$asset output readable", oi.durMs > 0 && oi.size == o.outSize, "${oi.codecName} ${oi.dw}x${oi.dh} ${oi.fps}fps audio=${oi.aMime} dur ${oi.durMs} vs ${info.durMs}")
             check("$asset smaller", o.outSize < info.size, "${o.outSize * 100 / info.size.coerceAtLeast(1)}%")
             check("$asset same length", kotlin.math.abs(oi.durMs - info.durMs) <= 700L, "${oi.durMs} vs ${info.durMs}")
-            if (info.aMime != null) check("$asset sound kept", oi.aMime != null, "${oi.aMime}")
+            if (info.aMime != null && !Over.dec(over).o.mute) check("$asset sound kept", oi.aMime != null, "${oi.aMime}")
         }
         o to id
     }
