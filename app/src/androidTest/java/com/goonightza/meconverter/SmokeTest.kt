@@ -315,6 +315,19 @@ class SmokeTest {
             check("analysis falls back to FFmpeg keyframes", Diag.get("analyze.via_ffmpeg") > v0 && kotlin.math.abs(fb.luma - fa.luma) < 20 && ms < 9000,
                 "luma ${f1(fb.luma)} vs ${f1(fa.luma)} · ${ms} ms · crop ${fb.crop} vs ${fa.crop}")
         }
+        // a downloaded .mp4 in fragments: found as such, analysed by FFmpeg within the limit, cut into pieces in one pass
+        run {
+            val u = add("fr.mp4", "frag_fr.mp4"); val info = Probe.read(ctx, u)
+            val t0 = System.currentTimeMillis(); val f = runBlocking { Analyze.quick(ctx, info) }; val ms = System.currentTimeMillis() - t0
+            check("file in fragments found and analysed quickly", Probe.fragmented(info.path) && ms < 9000 && f.luma != 128.0, "fragmented ${Probe.fragmented(info.path)} · $ms ms · luma ${f1(f.luma)}")
+            Learn.lanesOverride = 1
+            val (id8, u8) = row("fr.mp4", "test_fr.mp4")
+            val o8 = runBlocking { Convert.run(ctx, Db.get(id8)!!) }; store(id8, o8)
+            if (o8.status == "done") { val oi = Probe.read(ctx, Uri.parse(o8.outUri)); val si = Probe.read(ctx, u8)
+                check("file in fragments converted in pieces, every frame", frames(oi.path).substringBefore(' ') == frames(si.path).substringBefore(' ') && kotlin.math.abs(oi.durMs - si.durMs) <= 700,
+                    "${frames(oi.path)} vs ${frames(si.path)} · ${oi.durMs} vs ${si.durMs}") }
+            else check("file in fragments converted", false, "${o8.status} ${o8.reason}")
+        }
         // three pieces at once (forced here): every frame kept, full length
         run {
             Learn.lanesOverride = 3
