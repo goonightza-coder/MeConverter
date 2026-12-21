@@ -262,9 +262,11 @@ class SmokeTest {
         check("resume after pause finishes", o2.status == "done", "${o2.reason} ${o2.outSize / 1000} KB")
         // killed in the middle: finished pieces are kept and reused
         val (id3, u3) = row("l3.mp4", "test_l3_kill.mp4")
+        Convert.testPieceDelayMs = 4000   // the emulator is fast at this size: the kill must land before the last piece
         val d3 = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).async { Convert.run(ctx, Db.get(id3)!!) }
-        w = 0; while (w < 600 && (Db.job(id3)?.done?.isEmpty() != false) && !d3.isCompleted) { Thread.sleep(500); w++ }
+        w = 0; while (w < 3000 && (Db.job(id3)?.done?.isEmpty() != false) && !d3.isCompleted) { Thread.sleep(100); w++ }
         runBlocking { d3.cancelAndJoin() }
+        Convert.testPieceDelayMs = 0
         val j3 = Db.job(id3)
         check("unfinished work kept after a kill", j3 != null && j3.done.isNotEmpty() && j3.done.all { File(j3.dir, "piece_%03d.mp4".format(Locale.US, it)).exists() }, "done ${j3?.done} at ${((j3?.pct ?: 0f) * 100).toInt()}%")
         val before = Diag.get("resume.piece_skipped")

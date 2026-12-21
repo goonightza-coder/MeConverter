@@ -176,6 +176,8 @@ object Convert {
      * the stored frames alone (no decoding): a frame that repeats the one before is stored in a few hundred bytes.
      * null = the piece keeps the plan's frame rate.
      */
+    /** Emulator test only: a pause after each finished piece, so a kill lands in the middle of the file. */
+    @Volatile var testPieceDelayMs = 0L
     /** Emulator test only: these pieces are treated as a still screen (10 fps). */
     @Volatile var testStaticPieces: Set<Int>? = null
     internal fun staticFps(src: String, b: List<Long>, durUs: Long, baseFps: Float): List<Float?> {
@@ -392,6 +394,7 @@ object Convert {
                             if (ff.mime == MimeTypes.VIDEO_AV1 && way.mime != MimeTypes.VIDEO_AV1) { Prefs.putBool("av1hw", false); Diag.count("learn.av1_off") }
                             failedFrom = null }
                         j = j.copy(done = j.done + i, pct = pct(i, 1f), ts = System.currentTimeMillis()); Db.saveJob(j); i++
+                        if (testPieceDelayMs > 0) delay(testPieceDelayMs)
                     } catch (e: PausedEx) { part.delete(); Diag.count("pause.piece_redo"); gate(0) }
                     catch (e: CancellationException) { part.delete(); throw e }
                     catch (e: Throwable) {
@@ -430,6 +433,7 @@ object Convert {
                         if (!part.renameTo(fin)) throw IllegalStateException("piece not written")
                         afterPiece(i, fin)
                         lock.withLock { j = j.copy(done = j.done + i, ts = System.currentTimeMillis()); j = j.copy(pct = pctAll()); Db.saveJob(j) }
+                        if (testPieceDelayMs > 0) delay(testPieceDelayMs)
                         live.remove(i); return
                     } catch (e: PausedEx) { part.delete(); live.remove(i); Diag.count("pause.piece_redo"); gate(0) }
                     catch (e: Throwable) { part.delete(); live.remove(i); throw e }
