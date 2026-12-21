@@ -324,8 +324,8 @@ class SmokeTest {
             val (id8, u8) = row("fr.mp4", "test_fr.mp4")
             val o8 = runBlocking { Convert.run(ctx, Db.get(id8)!!) }; store(id8, o8)
             if (o8.status == "done") { val oi = Probe.read(ctx, Uri.parse(o8.outUri)); val si = Probe.read(ctx, u8)
-                check("file in fragments converted in pieces, every frame", frames(oi.path).substringBefore(' ') == frames(si.path).substringBefore(' ') && kotlin.math.abs(oi.durMs - si.durMs) <= 700,
-                    "${frames(oi.path)} vs ${frames(si.path)} · ${oi.durMs} vs ${si.durMs}") }
+                check("file in fragments converted in pieces, every frame", frames(oi.path).substringBefore(' ') == frames(si.path).substringBefore(' ') && kotlin.math.abs(oi.durMs - 20_021) <= 700,
+                    "${frames(oi.path)} vs ${frames(si.path)} · ${oi.durMs} ms (20021 real; Android reads the original as ${si.durMs})") }
             else check("file in fragments converted", false, "${o8.status} ${o8.reason}")
         }
         // three pieces at once (forced here): every frame kept, full length
