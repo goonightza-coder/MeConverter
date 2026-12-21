@@ -71,6 +71,8 @@ object Db : SQLiteOpenHelper(appCtxOrNull(), "mc.db", null, 3) {
     /** Converted files whose original waits to go to the trash (orig_trashed = 2). */
     fun trashPending(): List<Item> = q("status='done' AND orig_trashed=2", order = "ts ASC")
     fun trashed(): List<Item> = q("status='done' AND orig_trashed=1", order = "ts DESC")
+    /** Converted files whose original waits to be deleted for good and replaced by the new file (orig_trashed = 3; done = 4). */
+    fun replacePending(): List<Item> = q("status='done' AND orig_trashed=3", order = "ts ASC")
 
     private fun row(c: Cursor) = Item(
         c.getLong(0), c.getLong(1), c.getString(2) ?: "", c.getString(3) ?: "", c.getString(4) ?: "", c.getString(5) ?: "",

@@ -76,16 +76,42 @@ object Originals {
     fun wanted(it: Item) = Prefs.autoTrash && it.mediaId > 0 && it.origTrashed == 0 && it.status == "done" && it.vmaf != -1.0 &&
         !(it.vmaf > 0 && it.vmaf < Prefs.quality - 8) && !Over.dec(it.over).o.mute
 
-    fun mark(it: Item) { if (wanted(it)) Db.save(it.copy(origTrashed = 2)) }
+    /** 2 = to the trash, 3 = delete for good and let the new file take its place (setting). */
+    fun mark(it: Item) { if (wanted(it)) Db.save(it.copy(origTrashed = if (Prefs.replaceOrig) 3 else 2)) }
 
-    /** Re-reads what Android did: trashed → 1; restored or never trashed → 0 (unless still pending). */
+    /** True when the video no longer exists at all (deleted, not in the trash). */
+    fun isGone(ctx: Context, uri: Uri): Boolean = try {
+        val args = Bundle().apply { if (Build.VERSION.SDK_INT >= 30) putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE) }
+        ctx.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), args, null)?.use { !it.moveToFirst() } ?: true
+    } catch (_: SecurityException) { false } catch (_: Throwable) { false }
+
+    /** The original is gone: the new file takes its name (same folder; .mp4). State 4. */
+    private fun finishReplace(ctx: Context, it: Item) {
+        val base = it.name.substringBeforeLast('.')
+        var named = false
+        for (n in listOf("$base.mp4", "${base}_1.mp4")) {
+            named = try { ctx.contentResolver.update(Uri.parse(it.outUri), ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, n) }, null, null) > 0 } catch (_: Throwable) { false }
+            if (named) break
+        }
+        Db.save(it.copy(origTrashed = 4)); Diag.count("replace.done")
+        if (!named) { Diag.count("replace.rename_failed"); Diag.note("replace", "renamed: no") } else Diag.note("replace", "renamed: yes")
+    }
+
+    /** Re-reads what Android did: trashed → 1; restored or never trashed → 0 (unless still pending); deleted for good → 4. */
     fun refresh(ctx: Context) {
         for (it in Db.trashPending()) if (isTrashed(ctx, Uri.parse(it.uri))) Db.save(it.copy(origTrashed = 1))
+        for (it in Db.replacePending()) if (isGone(ctx, Uri.parse(it.uri))) finishReplace(ctx, it)
     }
 
     /** From the service: only possible without a dialog (Media management). Tries a direct update, then Android's request. */
     fun trySilent(ctx: Context) {
         if (!canSilent(ctx) || Build.VERSION.SDK_INT < 30) return
+        // delete for good (replace setting): Android's request runs without a dialog with Media management
+        val del = Db.replacePending()
+        if (del.isNotEmpty()) {
+            try { MediaStore.createDeleteRequest(ctx.contentResolver, del.map { Uri.parse(it.uri) }).send() } catch (e: Throwable) { CrashLog.record(e, "delete.silent"); Diag.count("delete.silent_fail") }
+            Thread.sleep(800); refresh(ctx)
+        }
         val list = Db.trashPending(); if (list.isEmpty()) return
         val uris = list.map { Uri.parse(it.uri) }
         try {

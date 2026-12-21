@@ -93,7 +93,8 @@ fun FullCompareScreen(id: Long, onBack: () -> Unit) {
         if (it == null) return@Box
         if (it.origTrashed != 0 || it.outUri.isEmpty()) {
             Column(Modifier.align(Alignment.Center).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Txt(t("ต้นฉบับอยู่ในถังขยะ กู้คืนก่อนแล้วจึงเทียบได้", "The original is in the trash: restore it to compare"), 15, SUB)
+                Txt(if (it.origTrashed >= 3) t("ต้นฉบับถูกแทนที่แล้ว จึงเทียบไม่ได้", "The original was replaced, so there is nothing to compare")
+                    else t("ต้นฉบับอยู่ในถังขยะ กู้คืนก่อนแล้วจึงเทียบได้", "The original is in the trash: restore it to compare"), 15, SUB)
                 Ghost(t("กลับ", "Back"), Ic.back, modifier = Modifier.fillMaxWidth(), onClick = onBack)
             }
             return@Box

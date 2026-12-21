@@ -163,7 +163,7 @@ fun ItemRow(it: Item, onClick: (() -> Unit)?) {
         Column(Modifier.weight(1f)) {
             Txt(it.name, 14, maxLines = 1)
             Txt(when (it.status) {
-                "done" -> "${mb(it.size)} → ${mb(it.outSize)} · ${it.outCodec}" + (if (it.reason.isNotEmpty()) " · ${it.reason}" else "") + when { it.vmaf > 0 -> " · VMAF %.1f".format(java.util.Locale.US, it.vmaf); it.vmaf == -1.0 -> t(" · กำลังวัดคุณภาพ", " · measuring quality"); else -> "" }
+                "done" -> "${mb(it.size)} → ${mb(it.outSize)} · ${it.outCodec}" + (if (it.reason.isNotEmpty()) " · ${it.reason}" else "") + (if (it.origTrashed == 4) t(" · แทนที่ไฟล์เดิมแล้ว", " · replaced the original") else "") + when { it.vmaf > 0 -> " · VMAF %.1f".format(java.util.Locale.US, it.vmaf); it.vmaf == -1.0 -> t(" · กำลังวัดคุณภาพ", " · measuring quality"); else -> "" }
                 "queued" -> mb(it.size) + (if (com.goonightza.meconverter.engine.Over.dec(it.over).share) t(" · บีบแล้วส่งต่อ", " · convert and share") else "")
                 "running" -> t("กำลังทำ", "Working")
                 else -> it.reason.ifEmpty { it.status }

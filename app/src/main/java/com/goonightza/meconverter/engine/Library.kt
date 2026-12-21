@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.goonightza.meconverter.core.CrashLog
 import com.goonightza.meconverter.core.Db
 import com.goonightza.meconverter.core.Diag
 import com.goonightza.meconverter.core.Item
@@ -132,6 +133,11 @@ object Library {
     }
 
     /** Android's own "move to trash" request (the user confirms once for the whole list). Android 11+. */
+    /** Android's "permanently delete" request (no dialog with Media management). */
+    fun deleteRequest(ctx: Context, uris: List<Uri>): android.app.PendingIntent? = try {
+        if (Build.VERSION.SDK_INT >= 30 && uris.isNotEmpty()) MediaStore.createDeleteRequest(ctx.contentResolver, uris) else null
+    } catch (e: Throwable) { CrashLog.record(e, "delete.request"); null }
+
     fun trashRequest(ctx: Context, uris: List<Uri>, trash: Boolean = true): PendingIntent? =
         if (Build.VERSION.SDK_INT >= 30 && uris.isNotEmpty()) MediaStore.createTrashRequest(ctx.contentResolver, uris, trash) else null
 }

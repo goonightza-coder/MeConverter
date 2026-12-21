@@ -171,8 +171,24 @@ class SmokeTest {
         assertEquals("failed checks (see report)", 0, fails)
     }
 
+    /** Sections of the full test: all by default; during a fix only some ([test:pieces,service] in the commit message). */
+    private val only: Set<String>? = InstrumentationRegistry.getArguments().getString("only")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()?.ifEmpty { null }
+    private fun want(s: String) = only == null || s in only!!
+
     @Test fun full() {
         basics()
+        log("sections: ${only ?: "all"}")
+        if (want("convert")) convertSection()
+        if (want("pieces")) piecesSection()
+        if (want("quality")) qualitySection()
+        if (want("replace")) replaceSection()
+        if (want("service")) serviceSection()
+        log("RESULT full ${if (fails == 0) "ALL PASS" else "$fails FAILED"}")
+        assertEquals("failed checks (see report)", 0, fails)
+    }
+
+    /** Conversions: 60 fps, small files, duplicates, portrait, HDR, size limit, picture only. */
+    private fun convertSection() {
         // noisy 60 fps clip: 30 fps, GPU noise filter
         val (b, _) = convert("b.mp4", "done")
         if (b.status == "done") { val oi = Probe.read(ctx, Uri.parse(b.outUri)); check("60 fps -> 30 fps", oi.fps in 25f..35f, "${oi.fps}") }
@@ -199,6 +215,10 @@ class SmokeTest {
         if (mo.status == "done") { val oi = Probe.read(ctx, Uri.parse(mo.outUri))
             check("sound left out", oi.aMime == null && mo.muted, "audio ${oi.aMime} · ${mo.reason}")
             Prefs.set("autoTrash", true); check("original of a picture-only file is kept", !Originals.wanted(Db.get(mid)!!.copy(vmaf = 95.0))); Prefs.set("autoTrash", false) }
+    }
+
+    /** Long videos in pieces: every frame kept, in step, own vs Media3 encoder settings, pause, kill and resume. */
+    private fun piecesSection() {
         // long video in pieces (pieces of 6 s here), each with its own bitrate, joined
         Convert.pieceMaxMs = 8_000; Convert.pieceLenMs = 6_000
         val ts0 = Diag.get("join.via_ts")
@@ -247,6 +267,10 @@ class SmokeTest {
         if (o3.status == "done") { val oi = Probe.read(ctx, Uri.parse(o3.outUri)); val si = Probe.read(ctx, u3)
             check("resumed file has the full length", kotlin.math.abs(oi.durMs - si.durMs) <= 700, "${oi.durMs} vs ${si.durMs}") }
         Convert.pieceMaxMs = 90_000; Convert.pieceLenMs = 60_000
+    }
+
+    /** Quality measured for every finished file, learning, speed numbers. */
+    private fun qualitySection() {
         measureAll()
         val vm = Db.recent(50).filter { it.status == "done" && it.name.startsWith("test_") }
         log("last spots: ${Quality.lastSpots}")
@@ -257,7 +281,11 @@ class SmokeTest {
         log("timings:" + Diag.report(ctx, "").lines().filter { it.contains("analyze") || it.contains("audio") || it.contains("encode.piece") }.joinToString(" ·"))
         log("speed: ${Diag.noteOf("speed.files")} · sound ${Diag.noteOf("audio.speed")}")
 
-        // the queue service: 4 files, delete-original on, "convert and share" for one, the 2-at-once trial
+    }
+
+    /** The queue service, share, new videos, screens, restore, full-screen compare, settings, a video of another app. */
+    private fun serviceSection() {
+        // the queue service: 4 files, delete-original (trash) on, "convert and share" for one, the 2-at-once trial
         Prefs.set("autoTrash", true); Learn.minFiles = 1
         log("media management allowed: ${Originals.canSilent(ctx)}")
         val sh0 = Diag.get("share.ready"); val sheet0 = Diag.get("share.sheet")
@@ -335,7 +363,26 @@ class SmokeTest {
             Prefs.set("autoTrash", false)
         }
         log("diag:\n" + Diag.report(ctx, "test").lines().filter { it.startsWith("  ") || it.contains("crash") }.joinToString("\n"))
-        log("RESULT full ${if (fails == 0) "ALL PASS" else "$fails FAILED"}")
-        assertEquals("failed checks (see report)", 0, fails)
     }
+
+    /** Replace the original: delete for good, new file takes its place and name. */
+    private fun replaceSection() {
+        // "replace the original": the new file lands next to the original, the original is deleted for good only after the
+        // checks and the quality, and the new file then takes the original's name
+        Prefs.set("autoTrash", true); Prefs.set("replaceOrig", true)
+        val (ro, rid) = convert("r.mp4", "done")
+        if (ro.status == "done") {
+            val src = Db.get(rid)!!
+            val before = Probe.read(ctx, Uri.parse(ro.outUri))
+            check("new file saved next to the original", before.relPath == "Movies/MCTest/" && before.name == "test_r_mc.mp4", "${before.relPath}${before.name}")
+            measureAll()
+            Originals.mark(Db.get(rid)!!); Originals.trySilent(ctx)
+            var w = 0; while (w < 20 && Db.get(rid)?.origTrashed != 4) { Thread.sleep(500); Originals.refresh(ctx); w++ }
+            val after = try { Probe.read(ctx, Uri.parse(ro.outUri)) } catch (e: Throwable) { null }
+            check("original deleted for good", Originals.isTrashed(ctx, Uri.parse(src.uri)) && Db.get(rid)?.origTrashed == 4, "state ${Db.get(rid)?.origTrashed} · ${Diag.noteOf("replace")}")
+            check("new file took the original's name", after?.name == "test_r.mp4" && after.relPath == "Movies/MCTest/", "${after?.relPath}${after?.name}")
+        }
+        Prefs.set("replaceOrig", false); Prefs.set("autoTrash", false)
+    }
+
 }

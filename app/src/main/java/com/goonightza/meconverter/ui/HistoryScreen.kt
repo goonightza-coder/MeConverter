@@ -116,6 +116,7 @@ fun CompareScreen(id: Long, act: Act, onBack: () -> Unit) {
                 a?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize().drawWithContent { clipRect(right = size.width * pos) { this@drawWithContent.drawContent() } }, contentScale = ContentScale.Fit) }
                 Box(Modifier.padding(12.dp).clip(RoundedCornerShape(999.dp)).background(BG).padding(horizontal = 10.dp, vertical = 4.dp)) { Txt(t("ต้นฉบับ · ", "Original · ") + mb(it.size), 12) }
                 Box(Modifier.align(Alignment.TopEnd).padding(12.dp).clip(RoundedCornerShape(999.dp)).background(AC).padding(horizontal = 10.dp, vertical = 4.dp)) { Txt(t("ใหม่ · ", "New · ") + mb(it.outSize), 12, BG, FontWeight.SemiBold) }
+                if (a == null && it.origTrashed >= 3) Txt(t("ต้นฉบับถูกแทนที่แล้ว (ลบถาวร)", "Original replaced (deleted for good)"), 12, MUT, modifier = Modifier.align(Alignment.Center))
                 if (a == null && it.origTrashed == 1) Txt(t("ต้นฉบับอยู่ในถังขยะแล้ว", "Original is in the trash"), 12, MUT, modifier = Modifier.align(Alignment.BottomStart).padding(12.dp))
             }
             if (a != null && b != null) Row(verticalAlignment = Alignment.CenterVertically) {

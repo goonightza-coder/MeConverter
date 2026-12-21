@@ -425,7 +425,9 @@ object Convert {
         val base = info.name.substringBeforeLast('.').removeSuffix("_mc")
         val name = "${base}_mc.mp4"
         val cr = ctx.contentResolver
-        if (Prefs.place == "custom" && Prefs.tree.isNotEmpty()) try {
+        // "replace the original": the new file goes next to it (it takes the original's name once the original is deleted)
+        val replace = Prefs.autoTrash && Prefs.replaceOrig && info.mediaId > 0 && info.relPath.isNotEmpty()
+        if (!replace && Prefs.place == "custom" && Prefs.tree.isNotEmpty()) try {
             val tree = Uri.parse(Prefs.tree)
             val dir = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
             val doc = DocumentsContract.createDocument(cr, dir, "video/mp4", name) ?: throw IllegalStateException("createDocument")
@@ -433,7 +435,7 @@ object Convert {
             return doc
         } catch (e: Throwable) { CrashLog.record(e, "save.custom"); Diag.count("save.custom.fail") }
         val mine = Environment.DIRECTORY_MOVIES + "/MeConverter/"
-        val rel = if (Prefs.place == "replace" && info.relPath.isNotEmpty()) info.relPath else mine
+        val rel = if ((replace || Prefs.place == "replace") && info.relPath.isNotEmpty()) info.relPath else mine
         return try { insert(ctx, f, info, name, rel) } catch (e: Throwable) {
             // Android lets apps add videos only under DCIM, Movies and Pictures: anything else goes to Movies/MeConverter
             if (rel == mine) throw e; Diag.count("save.replace_fallback"); insert(ctx, f, info, name, mine) }

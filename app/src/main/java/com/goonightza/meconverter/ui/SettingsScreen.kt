@@ -43,6 +43,7 @@ fun SettingsScreen(act: Act) {
     val ctx = LocalContext.current
     var media by remember { mutableStateOf(com.goonightza.meconverter.engine.Originals.canSilent(ctx)) }
     var free by remember { mutableStateOf(batteryFree(ctx)) }
+    var askReplace by remember { mutableStateOf(false) }
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(owner) {
         val obs = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) { media = com.goonightza.meconverter.engine.Originals.canSilent(ctx); free = batteryFree(ctx) } }
@@ -80,12 +81,23 @@ fun SettingsScreen(act: Act) {
             Card(pad = 16.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Ico(Ic.trash, 22.dp, AC)
-                    Column(Modifier.weight(1f)) { Txt(t("ลบต้นฉบับเมื่อบีบเสร็จ", "Delete the original when done"), 15, w = FontWeight.SemiBold)
-                        Txt(t("ย้ายไปถังขยะ กู้คืนได้ 30 วัน", "Moved to the trash, restorable for 30 days"), 12, MUT) }
-                    Switch(Prefs.autoTrash, t("ลบต้นฉบับเมื่อบีบเสร็จ", "Delete the original when done")) { on -> Prefs.set("autoTrash", on); if (on && !media && Build.VERSION.SDK_INT >= 31) act.manageMedia() }
+                    Column(Modifier.weight(1f)) { Txt(t("ต้นฉบับเมื่อบีบเสร็จ", "The original when done"), 15, w = FontWeight.SemiBold)
+                        Txt(t("ทำเฉพาะไฟล์ที่ผ่านการตรวจครบแล้ว", "Only for files that passed every check"), 12, MUT) }
                 }
+                RadioRow(t("เก็บไว้", "Keep it"), t("ไม่ลบอะไร", "Nothing is deleted"), !Prefs.autoTrash) { Prefs.set("autoTrash", false); Prefs.set("replaceOrig", false) }
+                RadioRow(t("ย้ายไปถังขยะ", "Move to the trash"), t("กู้คืนได้ 30 วัน · ไฟล์ใหม่อยู่ที่ที่เลือกไว้", "Restorable for 30 days · new file where you chose"), Prefs.autoTrash && !Prefs.replaceOrig) {
+                    Prefs.set("autoTrash", true); Prefs.set("replaceOrig", false); if (!media && Build.VERSION.SDK_INT >= 31) act.manageMedia() }
+                RadioRow(t("แทนที่ไฟล์เดิม (ลบถาวร)", "Replace the original (delete for good)"), t("ไฟล์ใหม่อยู่ที่เดิม ใช้ชื่อเดิม · กู้คืนไม่ได้", "New file in the same place, same name · cannot be undone"),
+                    Prefs.autoTrash && Prefs.replaceOrig) { if (!(Prefs.autoTrash && Prefs.replaceOrig)) askReplace = true }
+                if (askReplace) androidx.compose.material3.AlertDialog(onDismissRequest = { askReplace = false }, containerColor = CARD,
+                    title = { Txt(t("ลบต้นฉบับถาวร?", "Delete originals for good?"), 17, w = FontWeight.SemiBold) },
+                    text = { Txt(t("ต้นฉบับจะถูกลบถาวรหลังไฟล์ใหม่ผ่านการตรวจครบและวัดคุณภาพแล้ว จากนั้นไฟล์ใหม่จะใช้ชื่อและที่อยู่เดิม · ลบแล้วกู้คืนไม่ได้ ไม่ผ่านถังขยะ · ไฟล์ที่ตัดเสียงจะเก็บต้นฉบับไว้เสมอ",
+                        "Each original is deleted for good once its new file passed every check and its quality was measured; the new file then takes its name and place · this cannot be undone, nothing goes to the trash · picture-only files always keep their original"), 14, SUB) },
+                    confirmButton = { Ghost(t("ลบถาวร", "Delete for good"), color = WARNINK) { askReplace = false; Prefs.set("autoTrash", true); Prefs.set("replaceOrig", true)
+                        com.goonightza.meconverter.core.Diag.count("replace.turned_on"); if (!media && Build.VERSION.SDK_INT >= 31) act.manageMedia() } },
+                    dismissButton = { Ghost(t("ยกเลิก", "Cancel")) { askReplace = false } })
                 if (Prefs.autoTrash) {
-                    Txt(t("ลบเฉพาะเมื่อไฟล์ใหม่ผ่านการตรวจครบ: เปิดได้ ยาวเท่าเดิม มีเสียง บันทึกแล้วอ่านกลับได้ และวัดคุณภาพแล้วไม่ต่ำกว่าเกณฑ์ · ไฟล์ที่ข้ามหรือทำไม่สำเร็จไม่ถูกลบ",
+                    Txt((if (Prefs.replaceOrig) t("ลบถาวรและแทนที่", "Deleted for good and replaced") + " · " else "") + t("ลบเฉพาะเมื่อไฟล์ใหม่ผ่านการตรวจครบ: เปิดได้ ยาวเท่าเดิม มีเสียง บันทึกแล้วอ่านกลับได้ และวัดคุณภาพแล้วไม่ต่ำกว่าเกณฑ์ · ไฟล์ที่ข้ามหรือทำไม่สำเร็จไม่ถูกลบ",
                         "Only when the new file passed every check: it opens, same length, sound kept, saved and read back, and its measured quality is not below the target · skipped or failed files are never touched"), 12, ACINK,
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(ACBG).padding(horizontal = 12.dp, vertical = 8.dp))
                     if (Build.VERSION.SDK_INT >= 31) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {

@@ -46,6 +46,8 @@ sealed class Scr {
 class Act(
     val startQueue: () -> Unit,
     val trash: (List<Uri>, (Boolean) -> Unit) -> Unit,
+    /** Runs one of Android's media requests (delete permanently); true when the user agreed. */
+    val ask: (android.app.PendingIntent, (Boolean) -> Unit) -> Unit,
     /** Android's "restore from trash" request. */
     val restore: (List<Uri>, (Boolean) -> Unit) -> Unit,
     /** Opens Android's "Media management" permission page for this app. */
@@ -118,6 +120,7 @@ private fun App(incoming: Uri?, goTab: String, consumed: () -> Unit) {
                 // once: ask to be left out of battery saving (some phones kill long work otherwise)
                 if (!batteryFree(ctx) && !Prefs.bool("askedBattery", false)) { Prefs.putBool("askedBattery", true); askBattery(ctx) }
             },
+            ask = { pi, cb -> trashCb = cb; trashLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build()) },
             trash = { uris, cb ->
                 val pi = Library.trashRequest(ctx, uris)
                 if (pi == null) { toast = t("Android เวอร์ชันนี้ย้ายไปถังขยะให้ไม่ได้ ลบเองในแกลเลอรี", "This Android version can't do this; delete them in your gallery"); cb(false) }
@@ -159,7 +162,22 @@ private fun App(incoming: Uri?, goTab: String, consumed: () -> Unit) {
     var trashBusy by remember { mutableStateOf(false) }
     LaunchedEffect(Jobs.tick, resumes, granted) {
         if (!granted || trashBusy || Build.VERSION.SDK_INT < 30) return@LaunchedEffect
-        val pend = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Originals.refresh(ctx); com.goonightza.meconverter.core.Db.trashPending() }
+        val (pend, del) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Originals.refresh(ctx)
+            com.goonightza.meconverter.core.Db.trashPending() to com.goonightza.meconverter.core.Db.replacePending() }
+        // "replace the original": Android's own "delete permanently?" question once for the whole batch (none with Media management)
+        if (pend.isEmpty() && del.isNotEmpty()) {
+            val pi = Library.deleteRequest(ctx, del.map { Uri.parse(it.uri) }) ?: return@LaunchedEffect
+            trashBusy = true
+            act.ask(pi) { ok ->
+                appScope.launchSafe("delete.after") {
+                    if (!ok) del.forEach { p -> com.goonightza.meconverter.core.Db.get(p.id)?.let { com.goonightza.meconverter.core.Db.save(it.copy(origTrashed = 0)) } }
+                    Originals.refresh(ctx); com.goonightza.meconverter.core.Diag.count(if (ok) "delete.batch_ok" else "delete.batch_declined"); Jobs.tick++
+                }
+                if (!ok) toast = t("เก็บต้นฉบับไว้ ไม่ได้ลบ", "Originals kept, nothing deleted")
+                trashBusy = false
+            }
+            return@LaunchedEffect
+        }
         if (pend.isEmpty()) return@LaunchedEffect
         trashBusy = true
         act.trash(pend.map { Uri.parse(it.uri) }) { ok ->

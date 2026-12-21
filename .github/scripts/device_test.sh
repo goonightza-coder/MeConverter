@@ -24,7 +24,10 @@ adb root > /dev/null 2>&1; sleep 2; adb pull /data/data/$PKG/files/smoke smoke-o
 kill $LP 2>/dev/null; adb logcat -v time > smoke-out/logcat_full.txt 2>&1 & LP=$!
 if grep -q "OK (1 test)" smoke-out/quick.txt; then
   echo "=== full start $(date +%T)"
-  timeout 3000 adb shell am instrument -w -r -e class $PKG.SmokeTest#full $PKG.test/androidx.test.runner.AndroidJUnitRunner > smoke-out/full.txt 2>&1
+  # only some sections while fixing: [test:pieces,service] in the commit message
+  ONLY=$(printf '%s' "$MSG" | grep -o '\[test:[a-z,]*\]' | head -1 | sed 's/\[test://; s/\]//')
+  echo "sections: ${ONLY:-all}"
+  timeout 3000 adb shell am instrument -w -r ${ONLY:+-e only $ONLY} -e class $PKG.SmokeTest#full $PKG.test/androidx.test.runner.AndroidJUnitRunner > smoke-out/full.txt 2>&1
   echo "=== full end $(date +%T)"; tail -8 smoke-out/full.txt
 else echo "quick test failed: full test not run" > smoke-out/full.txt; fi
 kill $LP 2>/dev/null
