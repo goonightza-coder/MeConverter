@@ -9,6 +9,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,6 +43,10 @@ fun HomeScreen(act: Act) {
     val fresh = Library.fresh
     val dupExtra = Library.dups.sumOf { it.size - 1 }
     @Suppress("UNUSED_VARIABLE") val tick = Jobs.tick
+    // originals of finished files that may go: every check passed, quality measured and not low, sound kept in the new file
+    var keepers by remember { mutableStateOf<List<com.goonightza.meconverter.core.Item>>(emptyList()) }
+    LaunchedEffect(tick) { keepers = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Db.history().filter { i ->
+        i.mediaId > 0 && i.origTrashed == 0 && i.vmaf != -1.0 && !(i.vmaf > 0 && i.vmaf < Prefs.quality - 8) && !com.goonightza.meconverter.engine.Over.dec(i.over).o.mute } } }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
         item {
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -76,6 +85,18 @@ fun HomeScreen(act: Act) {
                 }
                 Txt(t("ใช้ชิปบีบวิดีโอของเครื่อง · AI เลือกความละเอียด เฟรมเรต และ bitrate ให้แต่ละไฟล์ แล้ววัดคุณภาพทุกไฟล์",
                     "Uses the phone's video chip · the AI picks resolution, frame rate and bitrate per file, then measures the quality of every file"), 12, MUT)
+            }
+        }
+        // the space really comes back when the originals go: one tap, to the trash (Android keeps them 30 days)
+        if (keepers.isNotEmpty() && android.os.Build.VERSION.SDK_INT >= 30) item {
+            Card(Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp)) {
+                Txt(t("คืนพื้นที่ได้เลย ${mb(keepers.sumOf { it.size })}", "Get ${mb(keepers.sumOf { it.size })} back now"), 15, w = FontWeight.SemiBold)
+                Txt(t("ต้นฉบับ ${keepers.size} ไฟล์ที่บีบแล้วและผ่านการตรวจครบ ย้ายไปถังขยะได้ กู้คืนได้ภายใน 30 วัน · ไฟล์ที่ตัดเสียงจะเก็บต้นฉบับไว้",
+                    "${keepers.size} originals whose new files passed every check can go to the trash (restorable for 30 days) · picture-only files keep theirs"), 12, MUT)
+                Primary(t("ย้ายต้นฉบับไปถังขยะ", "Move originals to the trash"), Ic.trash) {
+                    val l = keepers
+                    act.trash(l.map { android.net.Uri.parse(it.uri) }) { ok -> if (ok) appScope.launchSafe("home.trash") { l.forEach { Db.save(it.copy(origTrashed = 1)) }; Jobs.tick++ } }
+                }
             }
         }
         // videos added since the app was last opened

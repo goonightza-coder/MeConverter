@@ -133,9 +133,9 @@ fun SettingsScreen(act: Act) {
             }
             Card(pad = 16.dp) {
                 Txt(t("คุณภาพเป้าหมาย", "Quality target"), 15, w = FontWeight.SemiBold)
-                RadioRow(t("สูง (VMAF 95)", "High (VMAF 95)"), t("แทบแยกไม่ออกจากต้นฉบับ", "Hard to tell from the original"), Prefs.quality == 95) { Prefs.set("quality", 95) }
-                RadioRow(t("สมดุล (VMAF 93)", "Balanced (VMAF 93)"), t("แนะนำ", "Recommended"), Prefs.quality == 93) { Prefs.set("quality", 93) }
-                RadioRow(t("ประหยัด (VMAF 90)", "Saver (VMAF 90)"), t("เล็กกว่า เห็นต่างได้ในบางฉาก", "Smaller; some scenes may look softer"), Prefs.quality == 90) { Prefs.set("quality", 90) }
+                RadioRow(t("สูง (VMAF 95)", "High (VMAF 95)"), t("แทบแยกไม่ออกจากต้นฉบับ · ไฟล์ใหญ่กว่าสมดุลราว 30%", "Hard to tell from the original · files about 30% bigger than Balanced"), Prefs.quality == 95) { Prefs.set("quality", 95) }
+                RadioRow(t("สมดุล (VMAF 93)", "Balanced (VMAF 93)"), t("แนะนำ · บนจอโทรศัพท์ดูไม่ออก", "Recommended · looks the same on a phone screen"), Prefs.quality == 93) { Prefs.set("quality", 93) }
+                RadioRow(t("ประหยัด (VMAF 90)", "Saver (VMAF 90)"), t("ไฟล์เล็กกว่าสมดุลราว 20–25% · บางฉากนุ่มลงเล็กน้อย", "Files about 20–25% smaller than Balanced · some scenes a little softer"), Prefs.quality == 90) { Prefs.set("quality", 90) }
                 Txt(t("ความละเอียดสูงสุด", "Largest resolution"), 15, w = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
                 ChipRow {
                     listOf(480, 720, 1080, 1440, 4320).forEach { r -> val on = Prefs.maxShort == r

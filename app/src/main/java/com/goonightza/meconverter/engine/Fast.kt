@@ -74,9 +74,13 @@ object Fast {
      * One whole input (the video, or one piece of it cut at keyframes), picture only, to out. bps = bits per second.
      * Pieces are cut beforehand instead of clipped here: clipping between keyframes lost frames at the piece edges.
      */
+    /** Softening before a reduction that is not a clean half (off only in the emulator test's comparison). */
+    @Volatile var antiAlias = true
     /** Seconds between keyframes (10, or what this phone's own test chose; see Experiment). */
     fun gopS(): Float = com.goonightza.meconverter.core.Prefs.int("gopS", 10).toFloat()
-    suspend fun piece(ctx: Context, input: android.net.Uri, info: Info, p: Plan, way: Way, bps: Long, out: File, gop: Float = gopS(), onP: (Float) -> Unit) = withContext(Dispatchers.Main) {
+    /** B-frames between reference frames (2, or what this phone's own test chose; see Experiment). */
+    fun bFrames(): Int = com.goonightza.meconverter.core.Prefs.int("bFrames", 2)
+    suspend fun piece(ctx: Context, input: android.net.Uri, info: Info, p: Plan, way: Way, bps: Long, out: File, gop: Float = gopS(), bf: Int = bFrames(), onP: (Float) -> Unit) = withContext(Dispatchers.Main) {
         NativeStep.run("encode_hw") {
             val fx = ArrayList<Effect>()
             // drop frames first: fewer frames for everything after it
@@ -91,11 +95,13 @@ object Fast {
                 cw = cw / 2 / 2 * 2; ch = ch / 2 / 2 * 2
                 fx.add(Presentation.createForWidthAndHeight(cw, ch, Presentation.LAYOUT_SCALE_TO_FIT))
             }
+            if (antiAlias && p.hdr != "keep") { val ax = AntiAlias.step(cw, p.w); val ay = AntiAlias.step(ch, p.h)
+                if (ax > 0f || ay > 0f) fx.add(AntiAlias(ax, ay)) }
             fx.add(Presentation.createForWidthAndHeight(p.w, p.h, Presentation.LAYOUT_SCALE_TO_FIT))
             if (p.denoise > 0f && p.hdr == "") fx.add(Denoise(p.denoise))
             val mi = MediaItem.fromUri(input)
             val em = EditedMediaItem.Builder(mi).setRemoveAudio(true).setEffects(Effects(emptyList(), fx)).build()
-            val enc = Enc(ctx, bps.toInt().coerceAtLeast(100_000), p.fps ?: info.fps, way.tuned, gop)
+            val enc = Enc(ctx, bps.toInt().coerceAtLeast(100_000), p.fps ?: info.fps, way.tuned, gop, bf)
             val dec = DefaultDecoderFactory.Builder(ctx.applicationContext).setShouldConfigureOperatingRate(true).setEnableDecoderFallback(true).build()
             val done = CompletableDeferred<Unit>()
             val tr = Transformer.Builder(ctx.applicationContext).setVideoMimeType(way.mime).setEncoderFactory(enc)
@@ -129,7 +135,7 @@ object Fast {
      * a keyframe every 10 s, and the real output frame rate (after dropping frames) so the chip spreads the bits
      * right. Falls back to Media3's own settings if the chip does not accept these.
      */
-    private class Enc(private val ctx: Context, private val bps: Int, private val fps: Float, private val tuned: Boolean, private val gop: Float) : Codec.EncoderFactory {
+    private class Enc(private val ctx: Context, private val bps: Int, private val fps: Float, private val tuned: Boolean, private val gop: Float, private val bf: Int) : Codec.EncoderFactory {
         private val def = DefaultEncoderFactory.Builder(ctx.applicationContext)
             .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bps).setiFrameIntervalSeconds(gop).build())
             .setEnableFallback(true).build()
@@ -156,7 +162,7 @@ object Fast {
             mf.setInteger(MediaFormat.KEY_FRAME_RATE, fps.roundToInt().coerceAtLeast(1))
             mf.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             mf.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL, gop)
-            mf.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 2)
+            mf.setInteger(MediaFormat.KEY_MAX_B_FRAMES, bf)
             // no finer than QP 18 (HEVC/H.264 scale): below that the chip spends bits on detail nobody sees on a phone,
             // mostly in easy, still scenes. Chips that do not take it ignore it.
             if (Build.VERSION.SDK_INT >= 31 && mime != androidx.media3.common.MimeTypes.VIDEO_AV1) {

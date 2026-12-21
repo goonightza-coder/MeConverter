@@ -139,9 +139,14 @@ object Quality {
             val vt = (0 until ex.trackCount).first { ex.getTrackFormat(it).getString(android.media.MediaFormat.KEY_MIME)?.startsWith("video/") == true }
             ex.selectTrack(vt); ex.seekTo(st * 1000, android.media.MediaExtractor.SEEK_TO_PREVIOUS_SYNC); var c = 0
             while (ex.sampleTime >= 0 && ex.sampleTime < (st + len) * 1000) { if (ex.sampleTime >= st * 1000) c++; if (!ex.advance()) break }; c } catch (_: Throwable) { -1 } finally { ex.release() } }
+        // the original made smaller the way a plain GPU step does (no softening): if this scores much higher, the loss is in
+        // the resizing, not the encoder
+        val gpuRef = buildList { p.crop?.let { add("crop=${it.w}:${it.h}:${it.x}:${it.y}") }; add("scale=${oi.dw}:${oi.dh}:flags=fast_bilinear")
+            p.fps?.let { add("fps=" + String.format(Locale.US, "%.3f", it)) }; add("format=yuv420p"); add("settb=1/1000,setpts=N") }.joinToString(",")
+        val gpuLike = vmAt(st, len, "[0:v]format=yuv420p,settb=1/1000,setpts=N[d];[1:v]$gpuRef[r];[d][r]libvmaf=${model}n_subsample=2:n_threads=2")
         val later = vmAt(st + 1000, len, "[0:v]format=yuv420p,settb=1/1000,setpts=N[d];[1:v]$ref[r];[d][r]libvmaf=${model}n_subsample=2:n_threads=2")
-        return String.format(Locale.US, "at %ds: per frame lowest %.1f average %.1f, %d of %d under 80 · frames new %d original %d · 1 s later %.1f · noise filter %s · fps %s · %dx%d from %dx%d",
-            st / 1000, fr.minOrNull() ?: -1.0, if (fr.isEmpty()) -1.0 else fr.average(), fr.count { it < 80 }, fr.size, count(out), count(src), later ?: -1.0,
+        return String.format(Locale.US, "at %ds: per frame lowest %.1f average %.1f, %d of %d under 80 · frames new %d original %d · 1 s later %.1f · against a GPU-like resize %.1f · noise filter %s · fps %s · %dx%d from %dx%d",
+            st / 1000, fr.minOrNull() ?: -1.0, if (fr.isEmpty()) -1.0 else fr.average(), fr.count { it < 80 }, fr.size, count(out), count(src), later ?: -1.0, gpuLike ?: -1.0,
             if (p.denoise > 0f) String.format(Locale.US, "%.2f", p.denoise) else "off", p.fps?.let { String.format(Locale.US, "%.0f", it) } ?: "as filmed", oi.dw, oi.dh, si.dw, si.dh)
     }
 

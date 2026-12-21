@@ -16,6 +16,7 @@ import com.goonightza.meconverter.core.Diag
 import com.goonightza.meconverter.core.Item
 import com.goonightza.meconverter.core.Prefs
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 
 /** A video found on the phone (from Android's media list: no file is opened for this). */
@@ -92,6 +93,11 @@ object Library {
             }
             val dupExtra = dg.flatMap { it.drop(1) }.map { it.id }.toSet()
             all = list; cand = cd.filter { it.id !in dupExtra }.sortedByDescending { it.estSave() }; skipped = sk; done = dn; dups = dg
+            // the biggest candidates are looked at now (CPU, while nothing converts), so pressing "convert" starts the
+            // encoder at once instead of after the analysis
+            if (!Jobs.running) cand.take(3).forEach { v -> if (!Convert.aheadByMedia.containsKey(v.id))
+                Convert.aheadByMedia[v.id] = v.size to com.goonightza.meconverter.core.appScope.async(Dispatchers.Default) {
+                    try { Analyze.quick(ctx, Probe.read(ctx, v.uri)) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null } } }
             // first scan ever: nothing counts as new yet
             if (Prefs.long("lastAdded", -1) < 0) Prefs.putLong("lastAdded", list.maxOfOrNull { it.added } ?: 0L)
             val last = Prefs.long("lastAdded", 0); val queued = Db.queued().map { it.mediaId }.toSet()

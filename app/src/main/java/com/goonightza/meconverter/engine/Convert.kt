@@ -63,6 +63,8 @@ object Convert {
     val active = java.util.concurrent.atomic.AtomicInteger(0)
     /** Quick analysis done ahead, while the previous file was encoding (item id → result). */
     val ahead = ConcurrentHashMap<Long, Deferred<Feat?>>()
+    /** The same, done when the library was scanned, for the biggest candidates (video id → result; size must still match). */
+    val aheadByMedia = ConcurrentHashMap<Long, Pair<Long, Deferred<Feat?>>>()
 
     private fun sizeOf(ctx: Context, u: Uri): Long = try { ctx.contentResolver.openFileDescriptor(u, "r")?.use { it.statSize } ?: 0L } catch (_: Throwable) { 0L }
     fun freeBytes(dir: File) = try { StatFs(dir.path).availableBytes } catch (_: Throwable) { Long.MAX_VALUE }
@@ -247,7 +249,7 @@ object Convert {
             val early = Planner.make(info, null, over.o, target, early = true)
             if (early.skip != null) { Diag.count("skip.early"); return Outcome("skipped", early.skip) }
             val ta = System.currentTimeMillis()
-            feat = ahead.remove(item.id)?.let { d -> try { d.await().also { if (it != null) Diag.count("analyze.ahead_used") } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } }
+            feat = (ahead.remove(item.id) ?: aheadByMedia.remove(item.mediaId)?.takeIf { it.first == info.size }?.second)?.let { d -> try { d.await().also { if (it != null) Diag.count("analyze.ahead_used") } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } }
                 ?: try { Analyze.quick(ctx, info) { p -> onStage(Stage.ANALYZE, p, "") } } catch (e: CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "analyze"); null }
             waitAnalyze = System.currentTimeMillis() - ta
             plan = Planner.make(info, feat, over.o, target)
@@ -304,7 +306,7 @@ object Convert {
             val usedKb = ConcurrentHashMap<Int, Int>()
             val inMult = java.util.concurrent.atomic.AtomicReference<Double?>(null)
             var inFileJob: kotlinx.coroutines.Job? = null
-            val inFileOn = n >= 4 && plan.target == 0L && plan.hdr == "" && srcReadable && !Learn.settled(plan.kind, minOf(plan.w, plan.h))
+            val inFileOn = n >= 4 && plan.target == 0L && plan.hdr == "" && srcReadable
             fun measure(i: Int, ref: File, piece: File) {
                 inFileJob = launch(Dispatchers.Default) {
                     try {

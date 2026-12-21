@@ -391,6 +391,14 @@ class SmokeTest {
                 log("VMAF of a near-perfect 512x288 by reference scaling: " + r.entries.joinToString(" · ") { "${it.key} ${it.value?.let { v -> f1(v) }}" })
                 val ph = Quality.measure(info.path, f.path, p, info.durMs, phone = true)
                 log("phone model (default reference ${Quality.refMode}): ${ph?.let { f1(it) }} · used ${Quality.phoneOk}")
+                // softening before a reduction that is not a clean half (here 960 → 512 after one half step): with and without
+                val f2 = File(ctx.cacheDir, "diag_hd_noaa.mp4")
+                com.goonightza.meconverter.engine.Fast.antiAlias = false
+                try { com.goonightza.meconverter.engine.Fast.piece(ctx, u, info, p, com.goonightza.meconverter.engine.Fast.Way(p.codec, false), 20_000_000, f2) { } }
+                finally { com.goonightza.meconverter.engine.Fast.antiAlias = true }
+                val withAa = Quality.measure(info.path, f.path, p, info.durMs, phone = false); val noAa = Quality.measure(info.path, f2.path, p, info.durMs, phone = false)
+                check("softening before an uneven resize is not worse", (withAa ?: 0.0) >= (noAa ?: 0.0) - 0.5, "with ${withAa?.let { f1(it) }} · without ${noAa?.let { f1(it) }}")
+                f2.delete()
                 val best = r.maxByOrNull { it.value ?: 0.0 }
                 check("default reference is the closest to the GPU", (r[Quality.refMode] ?: 0.0) >= (best?.value ?: 0.0) - 0.5, "default ${Quality.refMode} ${r[Quality.refMode]} · best ${best?.key} ${best?.value}")
                 check("phone model works", Quality.phoneOk && ph != null)

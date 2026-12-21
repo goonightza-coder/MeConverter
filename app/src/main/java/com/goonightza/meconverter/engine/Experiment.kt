@@ -16,7 +16,7 @@ import java.util.Locale
  */
 object Experiment {
     private val dir get() = File(appCtx.filesDir, "exp")
-    fun pending(): Boolean = !Prefs.bool("expGopDone", false)
+    fun pending(): Boolean = !Prefs.bool("expGopDone", false) || !Prefs.bool("expBfDone", false)
 
     /** A measured piece of a long video, kept once for the test (a copy; the original is never touched). */
     fun offer(ref: File, p: Plan, kb: Int) {
@@ -32,30 +32,40 @@ object Experiment {
     suspend fun runIfReady() {
         if (!pending()) return
         val ref = File(dir, "ref.mp4"); if (!ref.exists()) return
-        val p = Planner.dec(Prefs.string("expPlan", "")) ?: run { finish(10, "no plan"); return }
-        val kb = Prefs.int("expKb", 0).takeIf { it > 0 } ?: run { finish(10, "no bits"); return }
+        val p = Planner.dec(Prefs.string("expPlan", "")) ?: run { end(); return }
+        val kb = Prefs.int("expKb", 0).takeIf { it > 0 } ?: run { end(); return }
         try {
             val info = Probe.read(appCtx, Uri.fromFile(ref))
-            val way = Fast.ways(p.codec).firstOrNull() ?: run { finish(10, "no encoder"); return }
-            val res = listOf(10f, 20f).map { g ->
+            val way = Fast.ways(p.codec).firstOrNull { it.tuned } ?: run { end(); return }
+            /** The same part at the same bits with one setting changed: size and VMAF. */
+            suspend fun make(name: String, gop: Float, bf: Int): Pair<Long, Double?> {
                 Convert.gate(0)
-                val out = File(dir, "g${g.toInt()}.mp4")
-                Fast.piece(appCtx, Uri.fromFile(ref), info, p, way, kb * 1000L, out, gop = g) { }
+                val out = File(dir, "$name.mp4")
+                Fast.piece(appCtx, Uri.fromFile(ref), info, p, way, kb * 1000L, out, gop = gop, bf = bf) { }
                 val v = Quality.score(ref.path, out.path, p, info.durMs, emptyList())?.mean
-                Triple(g, out.length(), v).also { out.delete() }
+                return (out.length() to v).also { out.delete() }
             }
-            val (a, b) = res
-            val va = a.third; val vb = b.third
-            val keep = if (va != null && vb != null && vb > va + 0.3 && b.second <= a.second * 1.03) 20 else 10
-            finish(keep, String.format(Locale.US, "keyframes every 10 s: %d KB VMAF %.1f · every 20 s: %d KB VMAF %.1f -> %d s",
-                a.second / 1000, va ?: -1.0, b.second / 1000, vb ?: -1.0, keep))
+            // a change is kept only when it gives clearly better quality for (about) the same size
+            fun better(a: Pair<Long, Double?>, b: Pair<Long, Double?>) = a.second != null && b.second != null && b.second!! > a.second!! + 0.3 && b.first <= a.first * 1.03
+            if (!Prefs.bool("expGopDone", false)) {
+                val a = make("g10", 10f, Fast.bFrames()); val b = make("g20", 20f, Fast.bFrames())
+                val keep = if (better(a, b)) 20 else 10
+                Prefs.putInt("gopS", keep); Prefs.putBool("expGopDone", true); Diag.count("exp.gop_$keep")
+                Diag.note("exp.gop", String.format(Locale.US, "keyframes every 10 s: %d KB VMAF %.1f · every 20 s: %d KB VMAF %.1f -> %d s", a.first / 1000, a.second ?: -1.0, b.first / 1000, b.second ?: -1.0, keep))
+            }
+            if (!Prefs.bool("expBfDone", false)) {
+                val g = Fast.gopS()
+                val a = make("b2", g, 2); val r0 = Diag.get("enc.tuned_refused"); val b = make("b3", g, 3)
+                // a chip that refuses the setting (falls back to Media3's) or ignores it (the same file twice): nothing to keep
+                val keep = if (better(a, b) && b.first != a.first && Diag.get("enc.tuned_refused") == r0) 3 else 2
+                Prefs.putInt("bFrames", keep); Prefs.putBool("expBfDone", true); Diag.count("exp.bframes_$keep")
+                Diag.note("exp.bframes", String.format(Locale.US, "2 B-frames: %d KB VMAF %.1f · 3 B-frames: %d KB VMAF %.1f -> %d", a.first / 1000, a.second ?: -1.0, b.first / 1000, b.second ?: -1.0, keep))
+            }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-        catch (e: Throwable) { CrashLog.record(e, "exp.gop"); finish(10, "failed: ${e.javaClass.simpleName}") }
+        catch (e: Throwable) { CrashLog.record(e, "exp"); Diag.note("exp.failed", e.javaClass.simpleName)
+            Prefs.putBool("expGopDone", true); Prefs.putBool("expBfDone", true) }
+        end()
     }
 
-    private fun finish(gop: Int, why: String) {
-        Prefs.putInt("gopS", gop); Prefs.putBool("expGopDone", true)
-        Diag.note("exp.gop", why); Diag.count("exp.gop_$gop")
-        dir.deleteRecursively()
-    }
+    private fun end() { dir.deleteRecursively() }
 }

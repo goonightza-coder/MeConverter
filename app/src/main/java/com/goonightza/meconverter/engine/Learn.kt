@@ -42,19 +42,20 @@ object Learn {
     }
     /**
      * Skip measuring this file: only when originals are kept (deleting or replacing one needs its score), and the
-     * learning for this kind is settled (5+ files, the last within 2.5 of the target). Then 1 file in 4 is still measured.
+     * learning for this kind is settled (3+ files, the last within 2.5 of the target). Then 1 file in 5 is still measured.
      */
     fun settled(kind: String, short: Int): Boolean {
         val key = "${kind}_${cls(short)}"
         val n = Prefs.int("k3n_$key", 0); val last = Prefs.long("k3v_$key", 0) / 10.0
-        return n >= 5 && kotlin.math.abs(last - Prefs.quality) <= 2.5
+        // 3.2: settled after 3 files (was 5); long videos are still watched piece by piece inside the file
+        return n >= 3 && kotlin.math.abs(last - Prefs.quality) <= 2.5
     }
     fun skipVmaf(kind: String, short: Int): Boolean {
         if (Prefs.autoTrash || Prefs.replaceOrig) return false
         if (!settled(kind, short)) return false
         val key = "${kind}_${cls(short)}"
         val c = Prefs.int("vskip_$key", 0) + 1; Prefs.putInt("vskip_$key", c)
-        return c % 4 != 0
+        return c % 5 != 0   // 1 file in 5 still measured
     }
     fun summary() = listOf("talk", "screen", "general", "action").joinToString(" ") { kd ->
         "$kd=" + listOf("480", "720", "1080", "big").joinToString("/") { c -> String.format(Locale.US, "%.2f", Prefs.long("k3_${kd}_$c", 1000) / 1000.0) } }

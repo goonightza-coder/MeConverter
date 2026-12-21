@@ -189,3 +189,12 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
   control (3.0: 74.6 at one spot, 98–100 elsewhere, hard to tell apart by eye; 720p bits had gone up 19 %).
   vmaf.odd_detail: per-frame scores, frame counts, the same part 1 s later, noise filter, fps, sizes.
 - One-time: 720p general k back to 0.37 (fix31).
+
+## 3.2
+- Softening (tent filter) before a resize that is not a clean half (e.g. 1080 → 720); vmaf.odd_detail adds a score against
+  a GPU-like resize of the original.
+- Experiment also tests 3 B-frames vs 2 (once, queue empty; kept only if clearly better and the chip took it).
+- Learning counts as settled after 3 files; then 1 file in 5 measured. In-file control always on for long videos.
+- The 3 biggest candidates are analysed when the library is scanned (convert starts at once).
+- Home: "get space back now" card (originals of checked, measured, not-muted files to the trash).
+- Settings: quality choices say how much bigger/smaller.
