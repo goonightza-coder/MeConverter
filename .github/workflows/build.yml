@@ -135,7 +135,7 @@ jobs:
           clip "testsrc2=size=320x180:rate=30:duration=20" 420 20 1M l.mp4 -g 30
           clip "testsrc=size=320x180:rate=30:duration=20" 460 20 1M l2.mp4 -g 30
           # a downloaded-style .mp4 in fragments (no index of the whole file at the start)
-          ffmpeg -hide_banner -loglevel error -y -i $T/l.mp4 -c copy -movflags frag_keyframe+empty_moov+default_base_moof $T/fr.mp4
+          ffmpeg -hide_banner -loglevel error -y -i $T/l.mp4 -c copy -movflags frag_keyframe+default_base_moof+global_sidx $T/fr.mp4
           clip "testsrc2=size=320x180:rate=30:duration=20,hue=h=120" 520 20 1M l3.mp4 -g 30
           # a still screen (stored frames that repeat the one before are tiny): pieces get fewer frames
           clip "color=c=0x303840:size=640x360:rate=30:duration=20" 300 20 200k st.mp4 -g 30
