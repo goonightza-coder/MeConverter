@@ -26,6 +26,7 @@ import com.goonightza.meconverter.core.Diag
 import com.goonightza.meconverter.core.Item
 import com.goonightza.meconverter.core.Prefs
 import com.goonightza.meconverter.engine.Analyze
+import com.goonightza.meconverter.engine.Feat
 import com.goonightza.meconverter.engine.Caps
 import com.goonightza.meconverter.engine.Convert
 import com.goonightza.meconverter.engine.ConvertService
@@ -221,6 +222,7 @@ class SmokeTest {
     private fun piecesSection() {
         // long video in pieces (pieces of 6 s here), each with its own bitrate, joined
         Convert.pieceMaxMs = 8_000; Convert.pieceLenMs = 6_000
+        Planner.calmFps = false   // frame counts are compared below
         Learn.lanesMin = 4   // l.mp4 (4 pieces): 2 alone, then 2 together, then decide
         val ts0 = Diag.get("join.via_ts")
         val (lo, _) = convert("l.mp4", "done")
@@ -310,6 +312,33 @@ class SmokeTest {
             val ms = System.currentTimeMillis() - t0
             check("analysis falls back to FFmpeg keyframes", Diag.get("analyze.via_ffmpeg") > v0 && kotlin.math.abs(fb.luma - fa.luma) < 20 && ms < 9000,
                 "luma ${f1(fb.luma)} vs ${f1(fa.luma)} · ${ms} ms · crop ${fb.crop} vs ${fa.crop}")
+        }
+        log("first piece measured while the rest is made: ${Diag.noteOf("infile").ifEmpty { "not finished in time (dropped, never waited for)" }} · adjusted ${Diag.get("infile.adjusted")}")
+        log("sound: ${Diag.noteOf("audio.channels")} · one channel ${Diag.get("audio.mono")} · speech ${Diag.get("audio.speech")}")
+        // calm videos get fewer frames (decided from the analysis numbers)
+        run {
+            val info = Probe.read(ctx, add("l.mp4", "calm_l.mp4"))
+            val still = Feat(0.5, 0.0, 0.5, 100.0, 0.8, 0.5, null, listOf(0L), listOf(0L to 0.4, 5000L to 0.9))
+            val talk = Feat(1.0, 0.0, 2.0, 100.0, 0.1, 0.5, null, listOf(0L), listOf(0L to 1.2, 5000L to 1.6))
+            val busy = Feat(6.0, 0.0, 2.0, 100.0, 0.1, 0.5, null, listOf(0L), listOf(0L to 5.0, 5000L to 7.0))
+            Planner.calmFps = true
+            val a = Planner.make(info, still).fps; val b = Planner.make(info, talk).fps; val c = Planner.make(info, busy).fps
+            check("calm videos get fewer frames", a == 15f && b == 24f && c == null, "still screen $a · calm talk $b · busy $c")
+        }
+        // History: an entry taken out is gone from the list only; the app still knows the video and the space freed
+        run {
+            val h = Db.history(); val d = h.firstOrNull { it.fp.isNotEmpty() }
+            if (d != null) { val saved0 = Db.savedBytes()
+                Db.hide(listOf(d.id))
+                check("removed from History, still remembered", Db.history().none { it.id == d.id } && Db.doneFor(d.fp) != null && Db.savedBytes() == saved0 && Db.recent(100).none { it.id == d.id },
+                    "history ${h.size} -> ${Db.history().size} · remembered ${Db.doneFor(d.fp) != null} · saved ${saved0} vs ${Db.savedBytes()}") }
+        }
+        // new videos by themselves: armed only while the setting is on
+        run {
+            val js = ctx.getSystemService(android.app.job.JobScheduler::class.java)
+            com.goonightza.meconverter.core.Prefs.set("autoNew", true); com.goonightza.meconverter.engine.NewVideos.schedule(ctx); val on = js.getPendingJob(7301) != null
+            com.goonightza.meconverter.core.Prefs.set("autoNew", false); com.goonightza.meconverter.engine.NewVideos.schedule(ctx); val off = js.getPendingJob(7301) == null
+            check("new-video watcher on and off", on && off, "on $on off $off")
         }
         Learn.lanesOverride = null; Learn.lanesMin = 5
         Convert.pieceMaxMs = 90_000; Convert.pieceLenMs = 60_000

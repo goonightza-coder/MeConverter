@@ -195,6 +195,9 @@ object Convert {
         var job = Db.job(item.id)?.takeIf { j -> j.mode == "v2" && j.fp == item.fp && File(j.dir).isDirectory && Planner.dec(j.plan.substringBefore('|')) != null }
         if (job == null) Work.drop(ctx, item.id)
         var feat: Feat? = null; var waitAnalyze = 0L; var waitAudio = 0L; var encMs = 0L
+        val rates = java.util.concurrent.ConcurrentLinkedQueue<Double>(); var lanesUsed = false
+        // bits actually used / bits planned (the first piece's quality can change the rest of a long video)
+        var kRatio = 1.0
         var plan: Plan; var way: Fast.Way
         if (job != null) {
             plan = Planner.dec(job.plan.substringBefore('|'))!!; way = Fast.Way.dec(job.plan.substringAfter('|')); Diag.count("resume.job")
@@ -238,7 +241,7 @@ object Convert {
         var out = File(tmp, "out.mp4")
         val r: Boolean = coroutineScope {
             // the sound is made by the CPU at the same time as the picture by the encoder chip
-            val aud = async(Dispatchers.IO) { audio(src, plan, dir) }
+            val aud = async(Dispatchers.IO) { audio(src, plan, dir, info.aChannels, info.durMs) }
             var j = job!!
             // pieces finished in an earlier run (only these count as "resumed")
             val doneBefore = j.done
@@ -248,6 +251,38 @@ object Convert {
             // the next piece is cut (file copy, CPU) while the chip encodes the current one
             val cuts = ConcurrentHashMap<Int, Deferred<File?>>()
             val timeCut: MutableSet<Int> = ConcurrentHashMap.newKeySet()
+            // ---- the first piece's quality is measured (CPU) while the chip makes the next pieces; the pieces not started yet
+            // get the bits for the target, so a long video is right within the same file, not only from the next file on
+            val kb0 = j.crfs.toList()
+            val started: MutableSet<Int> = ConcurrentHashMap.newKeySet()
+            val inFactor = java.util.concurrent.atomic.AtomicReference<Double?>(null)
+            var inFileJob: kotlinx.coroutines.Job? = null
+            val inFileOn = n >= 4 && plan.target == 0L && plan.hdr == "" && j.done.isEmpty() && srcReadable && !Learn.settled(plan.kind, minOf(plan.w, plan.h))
+            fun measureFirst(ref: File, piece: File) {
+                inFileJob = launch(Dispatchers.Default) {
+                    try {
+                        val sc = Quality.score(ref.path, piece.path, plan, len(0) / 1000, emptyList())
+                        if (sc != null) {
+                            val gap = Prefs.quality + 0.5 - sc.learn
+                            val f = Math.pow(2.0, if (gap < 0) gap / 4 else gap / 5).coerceIn(0.7, 1.15)
+                            Diag.count("infile.measured")
+                            Diag.note("infile", String.format(Locale.US, "part 1: VMAF %.1f (lowest %.1f) -> rest x%.2f%s", sc.learn, sc.min, f, if (kotlin.math.abs(gap) > 1.5) "" else " (close enough, unchanged)"))
+                            if (kotlin.math.abs(gap) > 1.5) inFactor.set(f)
+                        }
+                    } catch (e: CancellationException) { throw e } catch (_: Throwable) {} finally { ref.delete() }
+                }
+            }
+            fun applyInFile() { val f = inFactor.getAndSet(null) ?: return
+                j = j.copy(crfs = j.crfs.mapIndexed { idx, c -> if (idx in j.done || idx in started) c else (c * f).toInt().coerceAtLeast(60) }); Db.saveJob(j); Diag.count("infile.adjusted") }
+            /** After a piece is made: its cut part is deleted, except the first piece's, kept to measure against. */
+            fun afterPiece(i: Int, fin: File) {
+                cuts.remove(i)
+                val segs = listOf(File(dir, "seg_%03d.mp4".format(Locale.US, i)), File(dir, "seg_%03d_t.mp4".format(Locale.US, i)))
+                val ref = File(dir, "ref_000.mp4")
+                if (i == 0 && inFileOn && inFileJob == null) segs.firstOrNull { it.exists() }?.let { if (it.renameTo(ref)) { measureFirst(ref, fin) } }
+                segs.forEach { it.delete() }
+            }
+            // speed of each piece (seconds of video per second): fastest vs slowest shows a phone that got hot
             fun cutAsync(i: Int): Deferred<File?> = cuts.computeIfAbsent(i) { async(Dispatchers.IO) {
                 if (i in timeCut) cut(src, b[i], framesIn(src, b[i], b[i] + len(i)), info.fps, File(dir, "seg_%03d_t.mp4".format(Locale.US, i)))
                 else cut(src, b[i], counts[i], info.fps, File(dir, "seg_%03d.mp4".format(Locale.US, i))) } }
@@ -263,7 +298,9 @@ object Convert {
                     val viaCut = n > 1 || i in timeCut
                     val input = if (!viaCut) uri else Uri.fromFile(cutAsync(i).await() ?: throw IllegalStateException("cut failed"))
                     prefetch(i)
+                    val tp = System.currentTimeMillis()
                     Fast.piece(ctx, input, info, plan, way, kb * 1000L, part, onF)
+                    rates.add(len(i) / 1000.0 / (System.currentTimeMillis() - tp).coerceAtLeast(1))
                     if (!part.exists() || part.length() < 200) throw IllegalStateException("piece not written")
                     val want = len(i); val last = i == n - 1
                     var got = videoUs(part); var inUs = if (viaCut) videoUs(File(input.path!!)) else -1L
@@ -287,6 +324,7 @@ object Convert {
                 while (i < n) {
                     val fin = File(dir, pieceName(i))
                     if (i in j.done && fin.exists()) { if (i in doneBefore) Diag.count("resume.piece_skipped"); i++; continue }
+                    applyInFile(); started.add(i)
                     val kb = (j.crfs.getOrElse(i) { j.crf0 } * Planner.codecFactor(way.mime) / Planner.codecFactor(plan.codec)).toInt()
                     gate((plan.estBytes * len(i) / durUs.coerceAtLeast(1)).coerceAtLeast(5_000_000) * 2 + 100_000_000)
                     val part = File(dir, "piece_%03d.part.mp4".format(Locale.US, i))
@@ -295,7 +333,7 @@ object Convert {
                     try {
                         encodeChecked(i, part, kb) { f -> onStage(Stage.ENCODE, pct(i, f), label) }
                         if (!part.renameTo(fin)) throw IllegalStateException("piece not written")
-                        cuts.remove(i); File(dir, "seg_%03d.mp4".format(Locale.US, i)).delete(); File(dir, "seg_%03d_t.mp4".format(Locale.US, i)).delete()
+                        afterPiece(i, fin)
                         failedFrom?.let { ff ->
                             // remember what this phone cannot do, so the next file does not lose time on it
                             if (ff.tuned && !way.tuned && ff.mime == way.mime) { Prefs.putBool("tunedOk", false); Diag.count("learn.tuned_off") }
@@ -331,13 +369,14 @@ object Convert {
             suspend fun one(i: Int) {
                 while (true) {
                     val fin = File(dir, pieceName(i)); if (i in j.done && fin.exists()) return
+                    lock.withLock { applyInFile(); started.add(i) }
                     val kb = (j.crfs.getOrElse(i) { j.crf0 } * Planner.codecFactor(way.mime) / Planner.codecFactor(plan.codec)).toInt()
                     val part = File(dir, "piece_%03d.part.mp4".format(Locale.US, i))
                     val label = t("ช่วง ${i + 1}/$n · 2 ช่วงพร้อมกัน · ", "Part ${i + 1}/$n · 2 at once · ") + Caps.name(way.mime) + " · $kb kbps"
                     try {
                         encodeChecked(i, part, kb) { f -> live[i] = f; onStage(Stage.ENCODE, pctAll(), label) }
                         if (!part.renameTo(fin)) throw IllegalStateException("piece not written")
-                        cuts.remove(i); File(dir, "seg_%03d.mp4".format(Locale.US, i)).delete(); File(dir, "seg_%03d_t.mp4".format(Locale.US, i)).delete()
+                        afterPiece(i, fin)
                         lock.withLock { j = j.copy(done = j.done + i, ts = System.currentTimeMillis()); j = j.copy(pct = pctAll()); Db.saveJob(j) }
                         live.remove(i); return
                     } catch (e: PausedEx) { part.delete(); live.remove(i); Diag.count("pause.piece_redo"); gate(0) }
@@ -360,11 +399,15 @@ object Convert {
                         k = Learn.decideLanes(a2.sumOf { len(it) } / 1000.0 / w1.coerceAtLeast(1), b2.sumOf { len(it) } / 1000.0 / w2.coerceAtLeast(1))
                         rest = rest.drop(4)
                     }
-                    if (k == 2 && rest.isNotEmpty()) { Diag.count("lanes.used"); lanes(rest, 2) }
+                    if (k == 2 && rest.isNotEmpty()) { Diag.count("lanes.used"); lanesUsed = true; lanes(rest, 2) }
                 } catch (e: CancellationException) { throw e }
                 catch (e: Throwable) { CrashLog.record(e, "lanes"); Diag.count("lanes.fail") }   // the one-at-a-time pass below finishes (and handles failures)
             }
-            if (!encodeAll()) { aud.cancel(); return@coroutineScope false }
+            val okAll = encodeAll()
+            // never waited for: if the first piece is still being measured, that is simply dropped
+            inFileJob?.cancel(); File(dir, "ref_000.mp4").delete()
+            if (!okAll) { aud.cancel(); return@coroutineScope false }
+            kRatio = (0 until n).sumOf { len(it).toDouble() * j.crfs.getOrElse(it) { j.crf0 } } / (0 until n).sumOf { len(it).toDouble() * kb0.getOrElse(it) { j.crf0 } }.coerceAtLeast(1.0)
             encMs = System.currentTimeMillis() - te
             val tw = System.currentTimeMillis()
             val a = aud.await()
@@ -416,10 +459,11 @@ object Convert {
         if (saved == null || saved.size != out.length()) { Diag.note("save.readback", "${saved?.size} vs ${out.length()}"); return Outcome("failed", t("บันทึกไฟล์ใหม่ไม่สำเร็จ", "Saving the new file failed")) }
         // quality is measured later by the CPU (no waiting): the new file by path, or a private copy when it has none
         var vm = -2.0
-        if (srcReadable && plan.hdr == "") {
+        val skipQa = Learn.skipVmaf(plan.kind, minOf(plan.w, plan.h)).also { if (it) Diag.count("vmaf.skipped_settled") }
+        if (srcReadable && plan.hdr == "" && !skipQa) {
             val outPath = saved.path.takeIf { it.isNotEmpty() && File(it).canRead() }
             val keep = if (outPath == null) File(File(ctx.filesDir, "qa").apply { mkdirs() }, "${item.id}.mp4").takeIf { out.renameTo(it) || out.copyTo(it, true).exists() } else null
-            if (outPath != null || keep != null) { Db.putQa(Db.Qa(item.id, Planner.enc(plan) + "|" + b.joinToString(","), src, outPath ?: keep!!.path, keep != null)); vm = -1.0 }
+            if (outPath != null || keep != null) { Db.putQa(Db.Qa(item.id, Planner.enc(plan.copy(k = plan.k * kRatio)) + "|" + b.joinToString(","), src, outPath ?: keep!!.path, keep != null)); vm = -1.0 }
         }
         val frames = info.durMs / 1000.0 * (plan.fps ?: info.fps)
         val wall = System.currentTimeMillis() - t0
@@ -428,7 +472,11 @@ object Convert {
         val line = String.format(Locale.US, "%dp→%dp %.0fs video in %.1fs = %.1fx (encode %.1fs, waited sound %.1fs, analysis %.1fs, %d part%s) · %.1f→%.1f MB, %d kbps (asked %d)",
             info.short, minOf(plan.w, plan.h), info.durMs / 1000.0, wall / 1000.0, info.durMs / wall.coerceAtLeast(1).toDouble(), encMs / 1000.0, waitAudio / 1000.0,
             waitAnalyze / 1000.0, n, if (n > 1) "s" else "", info.size / 1e6, out.length() / 1e6, (out.length() * 8 / info.durMs.coerceAtLeast(1)).toInt(), (plan.vBps / 1000 + plan.aKbps).toInt())
-        Diag.note("speed.files", (listOf(line) + Diag.noteOf("speed.files").split(" | ").filter { it.isNotBlank() }).take(5).joinToString(" | "))
+        val rl = rates.toList()
+        val line2 = line + String.format(Locale.US, " · source %s %.0f fps %d kbps%s · %s%s",
+            info.codecName, info.fps, (info.vBitrate / 1000).toInt(), if (info.hdr != 0) " HDR" else "", if (lanesUsed) "2 at once" else "1 at a time",
+            if (rl.size > 1) String.format(Locale.US, " · pieces %.1fx–%.1fx", rl.min(), rl.max()) else "")
+        Diag.note("speed.files", (listOf(line2) + Diag.noteOf("speed.files").split(" | ").filter { it.isNotBlank() }).take(5).joinToString(" | "))
         val muted = info.aMime != null && plan.audio == "none"
         return Outcome("done", when { muted -> t("ตัดเสียงออก", "Sound removed"); target > 0 && out.length() > target -> t("ใหญ่กว่าขนาดที่ตั้งไว้เล็กน้อย", "Slightly over the size limit"); else -> "" },
             dest.toString(), out.length(), outFp, (out.length() * 8 / info.durMs.coerceAtLeast(1)).toInt(), vm, Caps.name(way.mime),
@@ -437,13 +485,19 @@ object Convert {
     }
 
     /** The sound, once, by FFmpeg on the CPU: Opus (or AAC), or the original sound when it is already small. */
-    private suspend fun audio(src: String, p: Plan, dir: File): File? {
+    private suspend fun audio(src: String, p: Plan, dir: File, chans: Int = 2, durMs: Long = 0): File? {
         if (p.audio == "none" || src.isEmpty()) return null
         val f = File(dir, "audio.mka"); if (f.exists()) return f
         val part = File(dir, "audio.part")
+        // two channels carrying the same sound (most phone clips of people talking): one channel at half the bits; a
+        // calm talk is coded as speech. Checked on 30 s of the sound while the picture is being made (adds no time)
+        val mono = p.audio == "opus" && chans >= 2 && nearMono(src, durMs)
+        val speech = p.audio == "opus" && p.kind == "talk"
+        if (mono) Diag.count("audio.mono"); if (speech) Diag.count("audio.speech")
         for (how in listOf(p.audio, "aac", "copy").distinct()) {
             val a = listOf("-hide_banner", "-nostdin", "-y", "-i", src, "-vn", "-sn", "-dn", "-map", "0:a:0") +
-                (when (how) { "opus" -> listOf("-c:a", "libopus", "-b:a", "${p.aKbps}k", "-vbr", "on", "-compression_level", "6")
+                (when (how) { "opus" -> listOf("-c:a", "libopus", "-b:a", "${if (mono) (p.aKbps / 2).coerceAtLeast(16) else p.aKbps}k", "-vbr", "on", "-compression_level", "6") +
+                        (if (mono) listOf("-ac", "1") else emptyList()) + (if (speech) listOf("-application", "voip") else emptyList())
                     "aac" -> listOf("-c:a", "aac", "-b:a", "${if (p.audio == "aac") p.aKbps else p.aKbps * 3 / 2 + 16}k"); else -> listOf("-c:a", "copy") }) +
                 listOf("-f", "matroska", part.path)
             val t0 = System.currentTimeMillis()
@@ -453,6 +507,19 @@ object Convert {
             part.delete(); Diag.count("audio.fail_$how")
         }
         return null
+    }
+
+    /** True when the two channels are (nearly) the same: the difference is 25 dB below the sum. */
+    private suspend fun nearMono(src: String, durMs: Long): Boolean {
+        val st = ((durMs - 30_000) / 2).coerceAtLeast(0) / 1000.0
+        val r = Ff.run(listOf("-hide_banner", "-nostdin", "-ss", String.format(Locale.US, "%.1f", st), "-t", "30", "-i", src, "-vn", "-sn", "-dn", "-map", "0:a:0",
+            "-af", "pan=stereo|c0=0.5*c0+0.5*c1|c1=0.5*c0-0.5*c1,astats=measure_overall=none:measure_perchannel=RMS_level", "-f", "null", "-"), "audio_mono", keepLines = 120)
+        if (!r.ok) return false
+        val lv = r.tail.lines().mapNotNull { l -> if (!l.contains("RMS level dB")) null else l.substringAfter(':').trim().let { v -> if (v.contains("inf")) -200.0 else v.toDoubleOrNull() } }
+        if (lv.size < 2) return false
+        val (mid, side) = lv[0] to lv[1]
+        Diag.note("audio.channels", String.format(Locale.US, "sum %.1f dB · difference %.1f dB", mid, side))
+        return mid > -60 && side - mid < -25
     }
 
     /** Codec set-up data of a piece (its parameter sets). Pieces with the same data can simply be put one after another. */

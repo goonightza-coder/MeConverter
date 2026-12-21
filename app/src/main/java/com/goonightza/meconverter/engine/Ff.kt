@@ -5,6 +5,7 @@ import com.goonightza.meconverter.core.Diag
 import com.goonightza.meconverter.core.NativeStep
 import com.goonightza.meconverter.core.appCtx
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
@@ -59,7 +60,10 @@ object Ff {
             val p = ProcessBuilder(listOf(bin.path) + args).start()
             live.add(p); if (frozen) pid(p)?.let { android.os.Process.sendSignal(it, 19) }
             // a frozen process must be woken before it can be stopped
-            val kill = currentCoroutineContext().job.invokeOnCompletion { if (it != null) { pid(p)?.let { id -> android.os.Process.sendSignal(id, 18) }; p.destroy() } }
+            // stopped at once when the caller gives up (time limit, pause, stop): the reading below blocks a thread and
+            // would otherwise wait for FFmpeg to finish on its own (2.7 on the OnePlus 10T: an 8 s limit took 15 s)
+            val kill = kotlinx.coroutines.CoroutineScope(currentCoroutineContext().job + Dispatchers.Default).launch {
+                try { kotlinx.coroutines.awaitCancellation() } finally { if (p.isAlive) { pid(p)?.let { id -> android.os.Process.sendSignal(id, 18) }; p.destroy() } } }
             val tail = ArrayDeque<String>(); var vmaf: Double? = null
             val err = Thread {
                 try { p.errorStream.bufferedReader().forEachLine { l ->
@@ -77,7 +81,7 @@ object Ff {
                 Diag.time("ff.$step", System.currentTimeMillis() - t0)
                 if (code != 0) { Diag.count("ff.$step.fail"); CrashLog.note("ffmpeg $step exit $code", (args.filter { !it.startsWith("/") }.joinToString(" ").take(600) + "\n" + text.takeLast(3000))) }
                 Res(code, text, vmaf)
-            } finally { kill.dispose(); live.remove(p); if (p.isAlive) { pid(p)?.let { android.os.Process.sendSignal(it, 18) }; p.destroy() } }
+            } finally { kill.cancel(); live.remove(p); if (p.isAlive) { pid(p)?.let { android.os.Process.sendSignal(it, 18) }; p.destroy() } }
         }
     }
 }

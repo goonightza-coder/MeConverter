@@ -149,3 +149,19 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - Analysis: hard 8 s limit (readers run outside, never waited for); if Android's reader has under 2 frames after 4 s,
   FFmpeg reads keyframes only (brightness and black bars). analyze.slow shows the first-frame time.
 - Two pieces at once: any gain over 5% counts; measured once per phone (lanes2), not again each version.
+
+## 2.8
+- Analysis: FFmpeg runs stop at once when given up (they used to run to the end: 2.7's 8 s limit took 15 s); the FFmpeg
+  fallback jumps to each point and decodes one keyframe there (starts after 2.5 s without frames from Android's reader).
+- VMAF: a spot still low after the ±1 frame check is measured again with frames paired by time; one spot far below all
+  the others is left out of the learning (still shown as the lowest). Notes: vmaf.odd.
+- Learning comes down faster when far above the target (−40 % per file, three quarters of the way).
+- Long videos: the first piece's VMAF is measured while the chip makes the next pieces; pieces not started yet get the
+  bits for the target (×0.7–1.15). Never waited for. Notes: infile.
+- Calm videos: still screen recordings at half the frame rate, calm talks at 24 fps (only from measured motion).
+- Sound: two identical channels → one channel at half the bits; talks coded as speech (Opus voip).
+- VMAF skipped for 3 of 4 files when the learning is settled and originals are kept.
+- speed.files shows the source (codec, fps, kbps), 1 or 2 pieces at once, fastest and slowest piece.
+- History: long-press to select and remove, clear all (rows hidden, fingerprints and totals kept). DB v4 (hidden).
+- New videos by themselves (setting): JobScheduler content trigger → queue → converter (notification if Android refuses).
+- Biggest saving first: already the queue order (prio = MB saved).

@@ -21,13 +21,13 @@ data class Item(
  * A video is recognised by its fingerprint (size + hash of its first and last 64 KB), not its name,
  * so moving or renaming a video never makes the app convert it twice.
  */
-object Db : SQLiteOpenHelper(appCtxOrNull(), "mc.db", null, 3) {
+object Db : SQLiteOpenHelper(appCtxOrNull(), "mc.db", null, 4) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE files(id INTEGER PRIMARY KEY AUTOINCREMENT, media_id INTEGER, uri TEXT, path TEXT, name TEXT, rel_path TEXT,
             size INTEGER, dur_ms INTEGER, date_taken INTEGER, fp TEXT, status TEXT, reason TEXT, mode TEXT, over TEXT,
             out_uri TEXT, out_size INTEGER, out_fp TEXT, crf INTEGER, vmaf REAL, out_codec TEXT, out_w INTEGER, out_h INTEGER,
             src_w INTEGER, src_h INTEGER, src_codec TEXT, est_save INTEGER, night_done INTEGER DEFAULT 0, orig_trashed INTEGER DEFAULT 0,
-            ts INTEGER, prio INTEGER)""")
+            ts INTEGER, prio INTEGER, hidden INTEGER DEFAULT 0)""")
         db.execSQL("CREATE INDEX i_fp ON files(fp)"); db.execSQL("CREATE INDEX i_st ON files(status)"); db.execSQL("CREATE INDEX i_mid ON files(media_id)")
         db.execSQL("CREATE INDEX i_ofp ON files(out_fp)")
         db.execSQL("CREATE TABLE learn(id INTEGER PRIMARY KEY AUTOINCREMENT, f TEXT, crf INTEGER, vmaf REAL, ts INTEGER)")
@@ -38,7 +38,16 @@ object Db : SQLiteOpenHelper(appCtxOrNull(), "mc.db", null, 3) {
         bounds TEXT, crfs TEXT, vmafs TEXT, done TEXT, pct REAL, ts INTEGER, mode TEXT, night INTEGER, fp TEXT)""")
     /** Finished files whose quality (VMAF) is still to be measured, with what is needed to measure it. */
     private fun createQa(db: SQLiteDatabase) = db.execSQL("CREATE TABLE IF NOT EXISTS qa(item_id INTEGER PRIMARY KEY, plan TEXT, src TEXT, out TEXT, tmp INTEGER, ts INTEGER)")
-    override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) { if (o < 2) createJobs(db); if (o < 3) createQa(db) }
+    override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) { if (o < 2) createJobs(db); if (o < 3) createQa(db)
+        if (o < 4) db.execSQL("ALTER TABLE files ADD COLUMN hidden INTEGER DEFAULT 0") }
+
+    /**
+     * Taken out of History (and the queue's recent list) only. The row stays, unseen: its fingerprints keep the app from
+     * converting the same video or its own new file again, and the space freed still counts in the totals.
+     */
+    @Synchronized fun hide(ids: Collection<Long>) { if (ids.isEmpty()) return
+        writableDatabase.execSQL("UPDATE files SET hidden=1 WHERE id IN (${ids.joinToString(",")})") }
+    fun history(): List<Item> = q("status='done' AND hidden=0", order = "ts DESC")
 
     // ---- quality measured after the file is done (by the CPU while the encoder chip works on the next file)
     data class Qa(val itemId: Long, val plan: String, val src: String, val out: String, val tmp: Boolean)
@@ -87,6 +96,7 @@ object Db : SQLiteOpenHelper(appCtxOrNull(), "mc.db", null, 3) {
         put("mode", i.mode); put("over", i.over); put("out_uri", i.outUri); put("out_size", i.outSize); put("out_fp", i.outFp); put("crf", i.crf); put("vmaf", i.vmaf)
         put("out_codec", i.outCodec); put("out_w", i.outW); put("out_h", i.outH); put("src_w", i.srcW); put("src_h", i.srcH); put("src_codec", i.srcCodec)
         put("est_save", i.estSave); put("night_done", i.nightDone); put("orig_trashed", i.origTrashed); put("ts", i.ts); put("prio", i.prio)
+        if (i.status == "queued") put("hidden", 0)   // a video queued again shows in History again when done
     }
     private fun q(where: String, args: Array<String> = emptyArray(), order: String = "id DESC", limit: String? = null): List<Item> =
         readableDatabase.query("files", COLS.split(',').toTypedArray(), where, args, null, null, order, limit).use { c -> buildList { while (c.moveToNext()) add(row(c)) } }
@@ -102,7 +112,7 @@ object Db : SQLiteOpenHelper(appCtxOrNull(), "mc.db", null, 3) {
     fun outputUris(): Set<String> = q("out_uri != ''").map { it.outUri }.toSet()
     fun nextQueued(): Item? = q("status='queued'", order = "prio DESC, id ASC", limit = "1").firstOrNull()
     fun queued(): List<Item> = q("status IN ('queued','running')", order = "prio DESC, id ASC")
-    fun recent(n: Int = 30): List<Item> = q("status IN ('done','skipped','failed','dup')", order = "ts DESC", limit = "$n")
+    fun recent(n: Int = 30): List<Item> = q("status IN ('done','skipped','failed','dup') AND hidden=0", order = "ts DESC", limit = "$n")
     fun done(): List<Item> = q("status='done'", order = "ts DESC")
     fun count(status: String): Int = readableDatabase.rawQuery("SELECT COUNT(*) FROM files WHERE status=?", arrayOf(status)).use { it.moveToFirst(); it.getInt(0) }
     fun savedBytes(): Long = readableDatabase.rawQuery("SELECT SUM(size-out_size) FROM files WHERE status='done'", null).use { it.moveToFirst(); it.getLong(0) }

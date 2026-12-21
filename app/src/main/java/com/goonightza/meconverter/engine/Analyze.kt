@@ -105,36 +105,34 @@ object Analyze {
             (0 until w / 3).takeWhile { colDark(it) }.count(), (0 until w / 3).takeWhile { colDark(w - 1 - it) }.count())
     }
 
-    /**
-     * Brightness and black bars from keyframes only, read by FFmpeg: for files where Android's frame reader hangs
-     * (OnePlus 10T, 2.6: 0 of 6 frames in 12 s). No motion from these (each keyframe is far from the next).
-     */
     /** Emulator test only: Android's frame reader returns nothing (as on the OnePlus 10T with one file in 2.6). */
     @Volatile var testNoReader = false
 
-    private suspend fun ffSamples(info: Info, want: Int, sw: Int, sh0: Int): List<Sample> {
+    /**
+     * Brightness and black bars read by FFmpeg, for files where Android's frame reader hangs (OnePlus 10T, 2.6/2.7: first
+     * frame after 13 s). FFmpeg jumps to each point and decodes one keyframe there: 2.7 read the whole file's keyframes,
+     * which took long on a file with a keyframe every 0.2 s. No motion from these.
+     */
+    private suspend fun ffSamples(info: Info, times: List<Long>, sw: Int, sh0: Int, out: MutableList<Sample>) {
         val sh = sh0 and 1.inv()
-        val step = (info.durMs / 1000.0 / want.coerceAtLeast(1)).coerceAtLeast(1.0)
         // cropdetect is GPL (left out of this build): black bars come from bbox, the box of pixels brighter than the bars
-        if (!Ff.has("signalstats")) return emptyList()
+        if (!Ff.has("signalstats")) return
         val box = if (Ff.has("bbox")) ",bbox=min_val=28" else ""
-        val r = Ff.run(listOf("-hide_banner", "-nostdin", "-skip_frame", "nokey", "-i", info.path, "-an", "-sn", "-dn", "-map", "0:v:0",
-            "-vf", String.format(Locale.US, "select='isnan(prev_selected_t)+gte(t-prev_selected_t,%.2f)',scale=%d:%d,format=yuv420p%s,signalstats,metadata=print", step * 0.9, sw, sh, box),
-            "-fps_mode", "passthrough", "-frames:v", "$want", "-f", "null", "-"), "analyze", keepLines = 600)
-        if (!r.ok) return emptyList()
-        val out = ArrayList<Sample>(); var t = -1L; var y = Double.NaN; val c = IntArray(4) { -1 }
-        fun flush() { if (t >= 0 && !y.isNaN()) out.add(Sample(t, y, sw, sh,
-            if (c.all { it >= 0 }) intArrayOf(c[1], (sh - 1 - c[3]).coerceAtLeast(0), c[0], (sw - 1 - c[2]).coerceAtLeast(0)) else IntArray(4), null))
-            y = Double.NaN; c.fill(-1) }
-        for (l in r.tail.lines()) {
-            Regex("pts_time:([0-9.]+)").find(l)?.let { flush(); t = ((it.groupValues[1].toDoubleOrNull() ?: 0.0) * 1e6).toLong() }
-            fun v(k: String) = Regex("$k=([0-9.]+)").find(l)?.groupValues?.get(1)?.toDoubleOrNull()
-            v("lavfi.signalstats.YAVG")?.let { y = it }
-            v("lavfi.bbox.x1")?.let { c[0] = it.toInt() }; v("lavfi.bbox.y1")?.let { c[1] = it.toInt() }
-            v("lavfi.bbox.x2")?.let { c[2] = it.toInt() }; v("lavfi.bbox.y2")?.let { c[3] = it.toInt() }
+        for (t in times) {
+            val r = Ff.run(listOf("-hide_banner", "-nostdin", "-skip_frame", "nokey", "-ss", String.format(Locale.US, "%.3f", t / 1e6), "-i", info.path,
+                "-an", "-sn", "-dn", "-map", "0:v:0", "-vf", String.format(Locale.US, "scale=%d:%d,format=yuv420p%s,signalstats,metadata=print", sw, sh, box),
+                "-frames:v", "1", "-f", "null", "-"), "analyze", keepLines = 200)
+            if (!r.ok) continue
+            var y = Double.NaN; val c = IntArray(4) { -1 }
+            for (l in r.tail.lines()) {
+                fun v(k: String) = Regex("$k=([0-9.]+)").find(l)?.groupValues?.get(1)?.toDoubleOrNull()
+                v("lavfi.signalstats.YAVG")?.let { y = it }
+                v("lavfi.bbox.x1")?.let { c[0] = it.toInt() }; v("lavfi.bbox.y1")?.let { c[1] = it.toInt() }
+                v("lavfi.bbox.x2")?.let { c[2] = it.toInt() }; v("lavfi.bbox.y2")?.let { c[3] = it.toInt() }
+            }
+            if (!y.isNaN()) out.add(Sample(t, y, sw, sh,
+                if (c.all { it >= 0 }) intArrayOf(c[1], (sh - 1 - c[3]).coerceAtLeast(0), c[0], (sw - 1 - c[2]).coerceAtLeast(0)) else IntArray(4), null))
         }
-        flush()
-        return out
     }
 
     private class Sample(val t: Long, val luma: Double, val w: Int, val h: Int, val bars: IntArray, val motion: Double?)
@@ -204,19 +202,21 @@ object Analyze {
                 doubleArrayOf(noise(p, w, h) * (if (big) 1.8 else 1.0), flatShare(p, w, h), detail(p, w, h))
             } catch (_: Throwable) { null } finally { try { mr.release() } catch (_: Throwable) {} }
         }
-        // Android's frame reader gets half the time; if it has (almost) nothing by then, FFmpeg reads keyframes only
-        withTimeoutOrNull(budget / 2) { s1.join(); s2.join() }
+        // Android's frame reader normally has its frames in 1–2 s; if it has (almost) nothing after 2.5 s, FFmpeg reads instead
+        withTimeoutOrNull(2_500L - (System.currentTimeMillis() - t0)) { s1.join(); s2.join() }
         var viaFf = false
         if (got.size < minOf(2, times.size) && info.path.isNotEmpty() && File(info.path).canRead()) {
-            val more = withTimeoutOrNull(budget - (System.currentTimeMillis() - t0) - 300) { ffSamples(info, times.size, sw, sh) }
-            if (!more.isNullOrEmpty()) { viaFf = true; stopF.set(true); Diag.count("analyze.via_ffmpeg"); synchronized(got) { got.clear(); got.addAll(more) } }
+            val more = java.util.Collections.synchronizedList(ArrayList<Sample>())
+            withTimeoutOrNull(budget - (System.currentTimeMillis() - t0) - 300) { ffSamples(info, times, sw, sh, more) }
+            if (more.size > got.size) { viaFf = true; stopF.set(true); Diag.count("analyze.via_ffmpeg"); synchronized(got) { got.clear(); got.addAll(more) } }
         }
-        withTimeoutOrNull((budget - (System.currentTimeMillis() - t0)).coerceAtLeast(0)) { s1.join(); s2.join() }
+        if (!viaFf) withTimeoutOrNull((budget - (System.currentTimeMillis() - t0)).coerceAtLeast(0)) { s1.join(); s2.join() }
         stopF.set(true)
         val all = synchronized(got) { got.toList() }.sortedBy { it.t }
         Diag.time("analyze.samples", System.currentTimeMillis() - t0)
         // the detail frame: waited for only within the limit (else planned without it)
-        val fd = withTimeoutOrNull((budget - (System.currentTimeMillis() - t0)).coerceAtLeast(200)) { full.await() }
+        // (when Android's reader was too slow for the samples, it is not waited for here either)
+        val fd = withTimeoutOrNull(if (viaFf) 300L else (budget - (System.currentTimeMillis() - t0)).coerceAtLeast(200)) { full.await() }
         if (fd == null) Diag.count("analyze.detail_timeout")
         val nz = fd?.get(0) ?: 0.0; val fl = fd?.get(1) ?: 0.0; val dt = fd?.get(2) ?: 1.0
         val fw = all.firstOrNull()?.w ?: 0; val fh = all.firstOrNull()?.h ?: 0

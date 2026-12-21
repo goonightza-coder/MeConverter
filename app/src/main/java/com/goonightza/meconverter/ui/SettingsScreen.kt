@@ -143,6 +143,9 @@ fun SettingsScreen(act: Act) {
                 }
                 Txt(t("720p ดูบนมือถือแทบไม่ต่างจาก 1080p แต่ไฟล์เล็กกว่าเกือบครึ่ง", "On a phone 720p looks almost the same as 1080p, at nearly half the size"), 12, MUT)
                 SwitchRow(t("แปลง HDR เป็นภาพปกติ", "Turn HDR into normal video"), t("ไฟล์เล็กลงและเปิดได้ทุกเครื่อง · ปิดไว้ = เก็บ HDR", "Smaller and plays everywhere · off = HDR kept"), Prefs.hdrSdr) { Prefs.set("hdrSdr", it) }
+                SwitchRow(t("บีบวิดีโอใหม่อัตโนมัติ", "Convert new videos by themselves"), t("คลิปใหม่ที่คุ้มจะบีบเข้าคิวเองราว 1 นาทีหลังถ่ายหรือบันทึก · ทำตามเงื่อนไขชาร์จ แบตเตอรี่ และความร้อนเหมือนเดิม",
+                    "New clips worth it are queued about a minute after they are saved · charger, battery and heat rules still apply"), Prefs.autoNew) {
+                    Prefs.set("autoNew", it); com.goonightza.meconverter.engine.NewVideos.schedule(appCtxSafe()) }
                 SwitchRow(t("ตัดเสียงออกทุกไฟล์", "Leave the sound out of every file"), t("เหลือแค่ภาพ ไฟล์เล็กลงและเร็วขึ้น · ต้นฉบับของไฟล์เหล่านี้จะไม่ถูกลบ เพราะเสียงยังอยู่ในนั้นเท่านั้น",
                     "Picture only: smaller and faster · their originals are never deleted, the sound is only there"), Prefs.muteAll) { Prefs.set("muteAll", it); appScope.launchSafe("rescan") { Library.scan(appCtxSafe()) } }
             }

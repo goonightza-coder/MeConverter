@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -45,22 +46,37 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun HistoryScreen(act: Act) {
     val tick = Jobs.tick
     var done by remember { mutableStateOf<List<Item>>(emptyList()) }
     var refresh by remember { mutableIntStateOf(0) }
-    LaunchedEffect(tick, refresh) { done = withContext(Dispatchers.IO) { Db.done() } }
+    // totals of everything ever converted: they stay when entries are taken out of History
+    var savedAll by remember { mutableLongStateOf(0L) }; var countAll by remember { mutableIntStateOf(0) }
+    LaunchedEffect(tick, refresh) { withContext(Dispatchers.IO) { done = Db.history(); savedAll = Db.savedBytes(); countAll = Db.count("done") } }
     val origs = done.filter { it.origTrashed == 0 && it.mediaId > 0 }
     val measuring = origs.filter { it.vmaf == -1.0 }
     val canTrash = origs - measuring.toSet()
+    // entries still at work (quality being measured, original waiting to be trashed or replaced) stay until that is done
+    fun busy(i: Item) = i.vmaf == -1.0 || i.origTrashed == 2 || i.origTrashed == 3
+    var sel by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var askClear by remember { mutableStateOf(false) }
+    fun hide(ids: Collection<Long>) { com.goonightza.meconverter.core.appScope.launchSafe("history.hide") { Db.hide(ids); sel = emptySet(); refresh++; Jobs.tick++ } }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
-        item { Header(t("ประวัติ", "History")) }
+        item {
+            if (sel.isEmpty()) Header(t("ประวัติ", "History")) {
+                if (done.isNotEmpty()) IconBtn(Ic.trash, t("ล้างประวัติ", "Clear history")) { askClear = true }
+            } else Header(t("เลือกแล้ว ${sel.size} รายการ", "${sel.size} selected")) {
+                Ghost(t("ยกเลิก", "Cancel")) { sel = emptySet() }
+                Primary(t("ลบ", "Remove"), Ic.trash, modifier = Modifier.width(104.dp)) { hide(sel) }
+            }
+        }
         item {
             Card(Modifier.padding(horizontal = 20.dp)) {
                 Txt(t("ได้พื้นที่คืนแล้ว", "Space freed"), 14, MUT)
-                Txt(mb(done.sumOf { it.size - it.outSize }), 36, AC, FontWeight.Bold)
-                Txt(t("${done.size} ไฟล์ · ต้นฉบับยังอยู่ ${origs.size} ไฟล์ (${mb(origs.sumOf { it.size })})", "${done.size} files · ${origs.size} originals still kept (${mb(origs.sumOf { it.size })})"), 13, SUB)
+                Txt(mb(savedAll), 36, AC, FontWeight.Bold)
+                Txt(t("$countAll ไฟล์ · ต้นฉบับยังอยู่ ${origs.size} ไฟล์ (${mb(origs.sumOf { it.size })})", "$countAll files · ${origs.size} originals still kept (${mb(origs.sumOf { it.size })})"), 13, SUB)
                 if (measuring.isNotEmpty()) Txt(t("${measuring.size} ไฟล์กำลังวัดคุณภาพ ต้นฉบับยังต้องใช้", "${measuring.size} files are being measured; their originals are still needed"), 12, MUT)
                 val q = done.filter { it.vmaf > 0 }
                 if (q.isNotEmpty()) Txt(t("คุณภาพเฉลี่ย VMAF %.1f (เป้าหมาย ${Prefs.quality}) จาก ${q.size} ไฟล์", "Average quality VMAF %.1f (target ${Prefs.quality}) over ${q.size} files").format(Locale.US, q.map { it.vmaf }.average()), 12, ACINK)
@@ -77,8 +93,23 @@ fun HistoryScreen(act: Act) {
             }
         }
         if (done.isEmpty()) item { Txt(t("ยังไม่มีไฟล์ที่บีบเสร็จ", "Nothing converted yet"), 14, MUT, modifier = Modifier.padding(20.dp)) }
-        items(done, key = { it.id }) { ItemRow(it) { act.go(Scr.Compare(it.id)) } }
+        else if (sel.isEmpty()) item { Txt(t("กดค้างที่รายการเพื่อลบออกจากประวัติ (วิดีโอไม่ถูกลบ)", "Long-press an entry to remove it from History (videos are not deleted)"), 12, MUT, modifier = Modifier.padding(start = 20.dp, top = 12.dp, bottom = 4.dp)) }
+        items(done, key = { it.id }) { item ->
+            val on = item.id in sel
+            Box(Modifier.fillMaxWidth().background(if (on) ACBG else Color.Transparent)
+                .combinedClickable(
+                    onClick = { if (sel.isEmpty()) act.go(Scr.Compare(item.id)) else if (!busy(item)) sel = if (on) sel - item.id else sel + item.id },
+                    onLongClick = { if (!busy(item)) sel = sel + item.id })) { ItemRow(item, null) }
+        }
     }
+    if (askClear) androidx.compose.material3.AlertDialog(onDismissRequest = { askClear = false }, containerColor = CARD,
+        title = { Txt(t("ล้างประวัติ", "Clear history"), 18, w = FontWeight.Bold) },
+        text = { Txt(t("ลบรายการออกจากประวัติทั้งหมด วิดีโอทุกไฟล์ยังอยู่ที่เดิม และแอปยังจำไว้ว่าบีบไฟล์ไหนไปแล้ว" +
+            (done.count { busy(it) }.let { if (it > 0) " · $it รายการที่ยังทำงานไม่จบจะเก็บไว้ก่อน" else "" }),
+            "Removes every entry from History. All videos stay where they are, and the app still remembers what it converted" +
+            (done.count { busy(it) }.let { if (it > 0) " · $it entries still at work are kept for now" else "" })), 14, SUB) },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = { askClear = false; hide(done.filter { !busy(it) }.map { it.id }) }) { Txt(t("ล้าง", "Clear"), 14, WARNINK) } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = { askClear = false }) { Txt(t("ยกเลิก", "Cancel"), 14, SUB) } })
 }
 
 private fun frame(ctx: android.content.Context, uri: Uri, atMs: Long): Bitmap? {

@@ -33,7 +33,7 @@ object Quality {
     }
 
     /** Lowest and average score of the parts compared. */
-    data class Score(val min: Double, val mean: Double)
+    data class Score(val min: Double, val mean: Double, val learn: Double = mean)
 
     /** VMAF of out against src for one finished file, or null when it cannot be measured. */
     /**
@@ -75,13 +75,15 @@ object Quality {
         val each = ArrayList<String>()
         val starts = pieceStartsMs.filter { it > 0 }.toSet()
         for ((st, len) in spots(durMs, pieceStartsMs)) {
-            fun chain(skipOut: Int, skipRef: Int): String {
+            fun chain(skipOut: Int, skipRef: Int, byTime: Boolean = false): String {
+                // byTime: frames paired by their time instead of their number (videos whose frame rate varies)
+                val ts = if (byTime) "settb=AVTB,setpts=PTS-STARTPTS" else "settb=1/1000,setpts=N"
                 val ref = buildList {
                     p.crop?.let { add("crop=${it.w}:${it.h}:${it.x}:${it.y}") }
                     addAll(scale); p.fps?.let { add("fps=" + String.format(Locale.US, "%.3f", it)) }
-                    add("format=yuv420p"); if (skipRef > 0) add("trim=start_frame=$skipRef"); add("settb=1/1000,setpts=N")
+                    add("format=yuv420p"); if (skipRef > 0) add("trim=start_frame=$skipRef"); add(ts)
                 }.joinToString(",")
-                val dis = (if (skipOut > 0) "trim=start_frame=$skipOut," else "") + "format=yuv420p,settb=1/1000,setpts=N"
+                val dis = (if (skipOut > 0) "trim=start_frame=$skipOut," else "") + "format=yuv420p,$ts"
                 return "[0:v]$dis[d];[1:v]$ref[r];[d][r]libvmaf=${model}n_subsample=2:n_threads=2"
             }
             suspend fun vm(c: String) = Ff.run(listOf("-hide_banner", "-nostdin", "-threads", "2", "-ss", sec(st), "-t", sec(len), "-i", out,
@@ -91,12 +93,21 @@ object Quality {
             if (v == null) return null
             // frames out of step by one (container time rounding) look like bad quality: check both neighbours once
             if (v < Prefs.quality - 12) { val a = vm(chain(1, 0)) ?: 0.0; val b = vm(chain(0, 1)) ?: 0.0
-                if (maxOf(a, b) > v) { Diag.count("vmaf.realigned"); v = maxOf(a, b) } }
+                if (maxOf(a, b) > v) { Diag.count("vmaf.realigned"); v = maxOf(a, b) }
+                // still low: pair the frames by time (2.7 on the OnePlus 10T: one spot of a 13-minute file read 28.8, the others 77–100)
+                if (v < Prefs.quality - 12) { val c = vm(chain(0, 0, byTime = true)) ?: 0.0
+                    if (c > v + 3) { Diag.count("vmaf.by_time"); v = c } } }
             worst = minOf(worst, v); all.add(v.coerceAtMost(100.0))
             each.add("${st / 1000}s" + (if (st in starts || (st == 0L && starts.isNotEmpty())) " piece start" else "") + " " + String.format(Locale.US, "%.1f", v))
         }
         lastSpots = each.joinToString(" · ")
-        return if (worst > 100.5) null else Score(worst.coerceAtMost(100.0), all.average())
+        if (worst > 100.5) return null
+        // one spot far below all the others is more likely a measuring fault than the file (still shown as the lowest,
+        // so originals stay safe), and is left out of what the learning uses
+        val rest = all.sorted().drop(1)
+        val odd = all.size >= 3 && all.min() < 60 && rest.min() >= 85
+        if (odd) { Diag.count("vmaf.odd_spot"); Diag.note("vmaf.odd", "$lastSpots") }
+        return Score(worst.coerceAtMost(100.0), all.average(), if (odd) rest.average() else all.average())
     }
 
     /** Measures every waiting file (called by the service next to the converters). Returns when none is left. */
@@ -122,7 +133,7 @@ object Quality {
                 val now = Db.get(item.id) ?: item
                 Db.save(now.copy(vmaf = v ?: -2.0))
                 if (sc != null && p != null) {
-                    Learn.update(p.kind, minOf(p.w, p.h), p.k, sc.mean, Prefs.quality.toDouble())
+                    Learn.update(p.kind, minOf(p.w, p.h), p.k, sc.learn, Prefs.quality.toDouble())
                     val line = String.format(Locale.US, "%dp %s lowest %.1f average %.1f (%s)", minOf(p.w, p.h), p.kind, sc.min, sc.mean, lastSpots)
                     Diag.note("vmaf.files", (listOf(line) + Diag.noteOf("vmaf.files").split(" | ").filter { it.isNotBlank() }).take(5).joinToString(" | "))
                 }

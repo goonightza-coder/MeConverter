@@ -29,10 +29,32 @@ object Learn {
         val now = k(kind, short)
         // the first 3 files of a kind go straight to the new value, later ones move halfway (steadier). At most +20 % or
         // −25 % per file: one odd file can't make every later file much bigger
-        val next = (if (n < 3) kUsed * (ideal / kUsed).coerceIn(0.75, 1.2) else now * 0.5 + kUsed * (ideal / kUsed).coerceIn(0.75, 1.2) * 0.5).coerceIn(0.3, 2.5)
+        // far above the target (2.7 on the OnePlus 10T: 98.9 for a target of 93): bits are wasted, so it comes down faster,
+        // up to −40 % per file and three quarters of the way; going up stays careful
+        val far = gap < -3
+        val step = (ideal / kUsed).coerceIn(if (far) 0.6 else 0.75, 1.2)
+        val wNew = if (n < 3) 1.0 else if (far) 0.75 else 0.5
+        val next = (now * (1 - wNew) + kUsed * step * wNew).coerceIn(0.3, 2.5)
+        Prefs.putLong("k3v_$key", (vmaf * 10).toLong())
         Prefs.putLong("k3_$key", (next * 1000).toLong()); Prefs.putInt("k3n_$key", n + 1)
         Diag.count("learn.updates"); Diag.note("learn.$key", String.format(Locale.US, "vmaf %.1f with k %.2f -> k %.2f (n %d)", vmaf, kUsed, next, n + 1))
         return next
+    }
+    /**
+     * Skip measuring this file: only when originals are kept (deleting or replacing one needs its score), and the
+     * learning for this kind is settled (5+ files, the last within 2.5 of the target). Then 1 file in 4 is still measured.
+     */
+    fun settled(kind: String, short: Int): Boolean {
+        val key = "${kind}_${cls(short)}"
+        val n = Prefs.int("k3n_$key", 0); val last = Prefs.long("k3v_$key", 0) / 10.0
+        return n >= 5 && kotlin.math.abs(last - Prefs.quality) <= 2.5
+    }
+    fun skipVmaf(kind: String, short: Int): Boolean {
+        if (Prefs.autoTrash || Prefs.replaceOrig) return false
+        if (!settled(kind, short)) return false
+        val key = "${kind}_${cls(short)}"
+        val c = Prefs.int("vskip_$key", 0) + 1; Prefs.putInt("vskip_$key", c)
+        return c % 4 != 0
     }
     fun summary() = listOf("talk", "screen", "general", "action").joinToString(" ") { kd ->
         "$kd=" + listOf("480", "720", "1080", "big").joinToString("/") { c -> String.format(Locale.US, "%.2f", Prefs.long("k3_${kd}_$c", 1000) / 1000.0) } }
