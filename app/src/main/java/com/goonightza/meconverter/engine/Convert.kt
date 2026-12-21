@@ -100,27 +100,27 @@ object Convert {
             ex.setDataSource(ctx, info.uri, null)
             val vt = (0 until ex.trackCount).first { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
             ex.selectTrack(vt)
-            val b = arrayListOf(0L)
-            for (i in 1 until n) {
-                ex.seekTo(d * i / n, MediaExtractor.SEEK_TO_CLOSEST_SYNC); val st = ex.sampleTime
-                if (st > b.last() + 2_000_000 && st < d - 2_000_000) b.add(st)
-            }
-            if (b.size == 1) return listOf(0L) to emptyList()
-            // frames per piece: from its keyframe up to the next piece's keyframe, in file order
-            ex.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-            // only frames inside the length the original plays: a file cut short by a gallery or editor app (without making
-            // it again) can keep the cut-off frames, marked not to be shown (OnePlus 10T, 2.5/2.6: 108 s extra at the end)
-            val counts = IntArray(b.size); var k = 0; var syncN = 0; var beyond = 0; var maxT = 0L
+            // one pass from the start, no jumping: a file in fragments (downloaded .mp4) cannot be jumped into quickly
+            // (3.2 on the OnePlus 10T: a 2-hour download took minutes). Each piece starts at the first keyframe at or after
+            // its share of the length; frames per piece are counted on the way, in file order.
+            // Only frames inside the length the original plays are counted: a file cut short by a gallery or editor app
+            // (without making it again) can keep the cut-off frames (OnePlus 10T, 2.5/2.6: 108 s extra at the end).
+            val b = arrayListOf(0L); val counts = arrayListOf(0); var syncN = 0; var beyond = 0; var maxT = 0L
             while (ex.sampleTime >= 0) {
                 val st = ex.sampleTime
                 val sync = ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
                 if (st >= d) { beyond++; maxT = maxOf(maxT, st) }
-                else { if (sync) syncN++; if (sync && k + 1 < b.size && st >= b[k + 1] - 1000) k++; counts[k]++ }
+                else {
+                    if (sync) { syncN++
+                        if (b.size < n && st >= d * b.size / n - 1000 && st > b.last() + 2_000_000 && st < d - 2_000_000) { b.add(st); counts.add(0) } }
+                    counts[counts.size - 1]++
+                }
                 if (!ex.advance()) break
             }
+            if (b.size == 1) return listOf(0L) to emptyList()
             if (beyond > 0) { Diag.count("source.beyond_end"); Diag.note("source.beyond_end", "$beyond frames up to ${maxT / 1000} ms past the end (${d / 1000} ms) left out") }
             Diag.note("source.keyframes", "$syncN keyframes in ${d / 1_000_000} s (every ~${String.format(Locale.US, "%.1f", d / 1e6 / syncN.coerceAtLeast(1))} s)")
-            return b to counts.toList()
+            return b.toList() to counts.toList()
         } catch (e: Throwable) { CrashLog.record(e, "pieces"); return listOf(0L) to emptyList() } finally { ex.release() }
     }
 
@@ -238,6 +238,7 @@ object Convert {
         if (job == null) Work.drop(ctx, item.id)
         var feat: Feat? = null; var waitAnalyze = 0L; var waitAudio = 0L; var encMs = 0L
         val rates = java.util.concurrent.ConcurrentLinkedQueue<Double>(); var lanesUsed = false; var lanesK = 1
+        Fast.usedAa = false
         // bits actually used / bits planned (the first piece's quality can change the rest of a long video)
         var kRatio = 1.0
         var plan: Plan; var way: Fast.Way
@@ -542,8 +543,9 @@ object Convert {
             info.short, minOf(plan.w, plan.h), info.durMs / 1000.0, wall / 1000.0, info.durMs / wall.coerceAtLeast(1).toDouble(), encMs / 1000.0, waitAudio / 1000.0,
             waitAnalyze / 1000.0, n, if (n > 1) "s" else "", info.size / 1e6, out.length() / 1e6, (out.length() * 8 / info.durMs.coerceAtLeast(1)).toInt(), (plan.vBps * kRatio / 1000 + plan.aKbps).toInt())
         val rl = rates.toList()
-        val line2 = line + String.format(Locale.US, " · source %s %.0f fps %d kbps%s · %s%s",
-            info.codecName, info.fps, (info.vBitrate / 1000).toInt(), if (info.hdr != 0) " HDR" else "", if (lanesUsed) "$lanesK at once" else "1 at a time",
+        val line2 = line + String.format(Locale.US, " · source %s %.0f fps %d kbps%s%s · %s%s%s",
+            info.codecName, info.fps, (info.vBitrate / 1000).toInt(), if (info.hdr != 0) " HDR" else "", if (Probe.fragmented(info.path)) " in fragments" else "",
+            if (lanesUsed) "$lanesK at once" else "1 at a time", if (Fast.usedAa) " · softened resize" else "",
             if (rl.size > 1) String.format(Locale.US, " · pieces %.1fx–%.1fx", rl.min(), rl.max()) else "")
         Diag.note("speed.files", (listOf(line2) + Diag.noteOf("speed.files").split(" | ").filter { it.isNotBlank() }).take(5).joinToString(" | "))
         val muted = info.aMime != null && plan.audio == "none"

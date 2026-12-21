@@ -95,9 +95,13 @@ object Library {
             all = list; cand = cd.filter { it.id !in dupExtra }.sortedByDescending { it.estSave() }; skipped = sk; done = dn; dups = dg
             // the biggest candidates are looked at now (CPU, while nothing converts), so pressing "convert" starts the
             // encoder at once instead of after the analysis
-            if (!Jobs.running) cand.take(3).forEach { v -> if (!Convert.aheadByMedia.containsKey(v.id))
+            // (a file that took long once is not looked at again at every start)
+            val slow = Prefs.string("slowAna", "").split(',').toSet()
+            if (!Jobs.running) cand.take(3).filter { "${it.id}" !in slow }.forEach { v -> if (!Convert.aheadByMedia.containsKey(v.id))
                 Convert.aheadByMedia[v.id] = v.size to com.goonightza.meconverter.core.appScope.async(Dispatchers.Default) {
-                    try { Analyze.quick(ctx, Probe.read(ctx, v.uri)) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null } } }
+                    val t0 = System.currentTimeMillis()
+                    try { Analyze.quick(ctx, Probe.read(ctx, v.uri)) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }
+                        .also { if (System.currentTimeMillis() - t0 > 9_000) Prefs.putString("slowAna", (slow + "${v.id}").filter { it.isNotEmpty() }.takeLast(50).joinToString(",")) } } }
             // first scan ever: nothing counts as new yet
             if (Prefs.long("lastAdded", -1) < 0) Prefs.putLong("lastAdded", list.maxOfOrNull { it.added } ?: 0L)
             val last = Prefs.long("lastAdded", 0); val queued = Db.queued().map { it.mediaId }.toSet()

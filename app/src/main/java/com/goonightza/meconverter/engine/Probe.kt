@@ -31,6 +31,29 @@ data class Info(
 }
 
 object Probe {
+    private val fragCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    /**
+     * A .mp4 in fragments (most downloads: short parts one after another, no index of the whole file at the start).
+     * Android's readers have to walk such a file from the beginning to reach a point in it; FFmpeg does not.
+     * Read from the top-level box headers only (a few bytes each).
+     */
+    fun fragmented(path: String): Boolean {
+        if (path.isEmpty()) return false
+        return fragCache.getOrPut(path) {
+            try { java.io.RandomAccessFile(path, "r").use { f ->
+                var pos = 0L; val len = f.length(); var n = 0; var res = false
+                while (pos + 8 <= len && n++ < 64) {
+                    f.seek(pos); var size = f.readInt().toLong() and 0xffffffffL
+                    val type = ByteArray(4).also { f.readFully(it) }.toString(Charsets.US_ASCII)
+                    if (type == "moof") { res = true; break }
+                    if (size == 1L) size = f.readLong() else if (size == 0L) break
+                    if (size < 8) break
+                    pos += size
+                }
+                res } } catch (_: Throwable) { false }
+        }
+    }
+
     @Suppress("DEPRECATION")
     fun read(ctx: Context, uri: Uri): Info {
         var name = "video"; var size = 0L; var path = ""; var mediaId = -1L; var rel = ""; var taken = 0L

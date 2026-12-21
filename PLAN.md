@@ -199,3 +199,11 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - Home: "get space back now" card (originals of checked, measured, not-muted files to the trash).
 - Settings: quality choices say how much bigger/smaller.
 - A size limit (sharing): constant bitrate and no QP bounds, so the limit can be met (emulator: 208 KB for 150 KB).
+
+## 3.3
+- Downloaded .mp4 files in fragments (Probe.fragmented: a moof box among the top-level boxes): the analysis reads them
+  with FFmpeg only (Android's readers had to walk the file: 8 minutes for a 2-hour download in 3.2). Keyframe lookup for
+  other files is capped at 2 s. Files that once took over 9 s are not analysed ahead at start again (slowAna).
+- Pieces: bounds found in the one pass over the file that counts frames (first keyframe at/after each share), no jumps.
+- Softening resize done at the new size (4 reads per new pixel) instead of a full-size pass (3.2's file was slower).
+- speed.files shows "in fragments" and "softened resize".

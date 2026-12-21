@@ -146,15 +146,19 @@ object Analyze {
         val t0 = System.currentTimeMillis()
         val durUs = info.durMs * 1000; val gapUs = (2_000_000 / info.fps.coerceAtLeast(1f)).toLong()
         val want = if (info.durMs < 6000) 3 else (info.durMs / 30_000).toInt().coerceIn(4, 6)
+        // a downloaded .mp4 in fragments cannot be jumped into quickly by Android's readers (3.2 on the OnePlus 10T: 8 minutes
+        // for a 2-hour file): its points are read by FFmpeg instead, and nothing here jumps into it
+        val frag = Probe.fragmented(info.path)
+        val even = (0 until want).map { k -> (durUs * (k + 0.5) / want).toLong() }
+        // ordinary files: each point moved to its keyframe (quick with the file's index), so the motion pair starts there
         val syncs = ArrayList<Long>()
-        val ex = MediaExtractor()
-        try {
-            ex.setDataSource(ctx, info.uri, null)
-            val vt = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
-            if (vt != null) { ex.selectTrack(vt)
-                for (k in 0 until want) { val t = (durUs * (k + 0.5) / want).toLong(); ex.seekTo(t, MediaExtractor.SEEK_TO_PREVIOUS_SYNC); val st = ex.sampleTime; if (st >= 0) syncs.add(st) } }
-        } catch (_: Throwable) {} finally { ex.release() }
-        val times = syncs.distinct().filter { it < durUs - 2 * gapUs }.ifEmpty { listOf(0L) }
+        if (!frag) { val ex = MediaExtractor()
+            try { ex.setDataSource(ctx, info.uri, null)
+                val vt = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
+                if (vt != null) { ex.selectTrack(vt)
+                    for (t in even) { if (System.currentTimeMillis() - t0 > 2_000) break; ex.seekTo(t, MediaExtractor.SEEK_TO_PREVIOUS_SYNC); val st = ex.sampleTime; if (st >= 0) syncs.add(st) } }
+            } catch (_: Throwable) {} finally { ex.release() } }
+        val times = (if (syncs.size == even.size) syncs.distinct() else even).filter { it < durUs - 2 * gapUs }.ifEmpty { listOf(0L) }
         val sw = 320; val sh = (320.0 * info.dh / info.dw.coerceAtLeast(1)).toInt().coerceAtLeast(16)
         var done = 0
         // hard limit 8 s (2.5/2.6 on the OnePlus 10T: one file took ~35 s, then ~12 s with 0 of 6 frames read). The readers
@@ -164,7 +168,7 @@ object Analyze {
         val stopF = java.util.concurrent.atomic.AtomicBoolean(false)
         val firstAt = java.util.concurrent.atomic.AtomicLong(-1L)
         fun samples(ts: List<Long>) {
-            if (ts.isEmpty() || testNoReader) return
+            if (ts.isEmpty() || testNoReader || frag) return
             val mr = MediaMetadataRetriever()
             try {
                 mr.setDataSource(ctx, info.uri)
@@ -188,6 +192,7 @@ object Analyze {
         val s1 = bg.launch(Dispatchers.IO) { samples(times.take(half)) }
         val s2 = bg.launch(Dispatchers.IO) { samples(times.drop(half)) }
         val full = bg.async(Dispatchers.IO) {
+            if (frag) return@async null
             val mr = MediaMetadataRetriever()
             try {
                 mr.setDataSource(ctx, info.uri)
@@ -203,7 +208,7 @@ object Analyze {
             } catch (_: Throwable) { null } finally { try { mr.release() } catch (_: Throwable) {} }
         }
         // Android's frame reader normally has its frames in 1–2 s; if it has (almost) nothing after 2.5 s, FFmpeg reads instead
-        withTimeoutOrNull(2_500L - (System.currentTimeMillis() - t0)) { s1.join(); s2.join() }
+        if (frag) Diag.count("analyze.fragmented") else withTimeoutOrNull(2_500L - (System.currentTimeMillis() - t0)) { s1.join(); s2.join() }
         var viaFf = false
         if (got.size < minOf(2, times.size) && info.path.isNotEmpty() && File(info.path).canRead()) {
             val more = java.util.Collections.synchronizedList(ArrayList<Sample>())
@@ -235,8 +240,8 @@ object Analyze {
         onP(1f)
         val took = System.currentTimeMillis() - t0
         Diag.time("analyze.quick", took)
-        if (took > 5000) Diag.note("analyze.slow", String.format(Locale.US, "%d ms · %dx%d %.0f fps %s · %d s · %d of %d frames%s · first frame %s · detail frame %s",
-            took, info.dw, info.dh, info.fps, info.vMime.substringAfter("/"), info.durMs / 1000, all.size, times.size, if (viaFf) " (FFmpeg keyframes)" else "",
+        if (took > 5000) Diag.note("analyze.slow", String.format(Locale.US, "%d ms · %dx%d %.0f fps %s%s · %d s · %d of %d frames%s · first frame %s · detail frame %s",
+            took, info.dw, info.dh, info.fps, info.vMime.substringAfter("/"), if (frag) " in fragments" else "", info.durMs / 1000, all.size, times.size, if (viaFf) " (FFmpeg keyframes)" else "",
             if (firstAt.get() >= 0) "${firstAt.get()} ms" else "none", if (fd != null) "yes" else "no"))
         Feat(mo, 0.0, nz, if (all.isNotEmpty()) all.map { it.luma }.average() else 128.0, fl, dt, crop,
             motions.sortedByDescending { it.second }.map { it.first }.ifEmpty { listOf(info.durMs / 2) }, motions.sortedBy { it.first })

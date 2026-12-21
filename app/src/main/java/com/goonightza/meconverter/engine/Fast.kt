@@ -76,6 +76,8 @@ object Fast {
      */
     /** Softening before a reduction that is not a clean half (off only in the emulator test's comparison). */
     @Volatile var antiAlias = true
+    /** Set when a piece was resized with softening (shown in the speed note). */
+    @Volatile var usedAa = false
     /** Seconds between keyframes (10, or what this phone's own test chose; see Experiment). */
     fun gopS(): Float = com.goonightza.meconverter.core.Prefs.int("gopS", 10).toFloat()
     /** B-frames between reference frames (2, or what this phone's own test chose; see Experiment). */
@@ -95,9 +97,10 @@ object Fast {
                 cw = cw / 2 / 2 * 2; ch = ch / 2 / 2 * 2
                 fx.add(Presentation.createForWidthAndHeight(cw, ch, Presentation.LAYOUT_SCALE_TO_FIT))
             }
-            if (antiAlias && p.hdr != "keep") { val ax = AntiAlias.step(cw, p.w); val ay = AntiAlias.step(ch, p.h)
-                if (ax > 0f || ay > 0f) fx.add(AntiAlias(ax, ay)) }
-            fx.add(Presentation.createForWidthAndHeight(p.w, p.h, Presentation.LAYOUT_SCALE_TO_FIT))
+            // a reduction that is not a clean half: made by the softening resize itself (no extra pass at full size)
+            val aa = antiAlias && p.hdr != "keep" && (AntiAlias.needed(cw, p.w) || AntiAlias.needed(ch, p.h))
+            if (aa) { fx.add(AntiAlias(p.w, p.h)); usedAa = true }
+            else fx.add(Presentation.createForWidthAndHeight(p.w, p.h, Presentation.LAYOUT_SCALE_TO_FIT))
             if (p.denoise > 0f && p.hdr == "") fx.add(Denoise(p.denoise))
             val mi = MediaItem.fromUri(input)
             val em = EditedMediaItem.Builder(mi).setRemoveAudio(true).setEffects(Effects(emptyList(), fx)).build()
