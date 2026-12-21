@@ -3,6 +3,9 @@
 mkdir -p smoke-out
 PKG=com.goonightza.meconverter
 { adb shell getprop ro.product.cpu.abilist; adb shell getprop ro.dalvik.vm.native.bridge; adb shell ls /system/bin/ | grep -i -E "ndk_translation|houdini"; } > smoke-out/abis.txt 2>&1
+# a clean start even if the emulator image kept something from before
+adb uninstall $PKG > /dev/null 2>&1; adb uninstall $PKG.test > /dev/null 2>&1
+adb shell rm -rf /sdcard/Movies/MCTest /sdcard/Movies/MeConverter /sdcard/Android/media/$PKG > /dev/null 2>&1
 adb install -r -g rel/app-release.apk > smoke-out/install.txt 2>&1 && adb install -r -g rel/app-release-androidTest.apk >> smoke-out/install.txt 2>&1 \
   || { echo "install failed" > smoke-out/instrument.txt; cat smoke-out/install.txt smoke-out/abis.txt; exit 0; }
 adb logcat -c || true

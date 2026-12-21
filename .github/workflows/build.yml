@@ -153,13 +153,14 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
       # the emulator saved right after its first start: later runs start from it instead of a cold boot
-      - uses: actions/cache@v4
+      # saved right after the snapshot is made (never after a test: the tests change the emulator's storage)
+      - uses: actions/cache/restore@v4
         id: avd
         with:
           path: |
             ~/.android/avd/*
             ~/.android/adb*
-          key: avd-34-google_apis-x86_64-v1
+          key: avd-34-google_apis-x86_64-v2
       - name: Make the emulator snapshot (cache miss only)
         if: steps.avd.outputs.cache-hit != 'true'
         uses: reactivecircus/android-emulator-runner@v2
@@ -174,6 +175,13 @@ jobs:
           emulator-options: -no-window -no-metrics -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
           disable-animations: false
           script: echo "snapshot made"
+      - uses: actions/cache/save@v4
+        if: steps.avd.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-34-google_apis-x86_64-v2
       - name: Run on emulator
         uses: reactivecircus/android-emulator-runner@v2
         env:
