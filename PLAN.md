@@ -54,8 +54,24 @@ Other:
 - New videos since last time: Home asks "convert them now?".
 - HDR kept by default (if the chip cannot, made normal and remembered); setting to always make it normal.
 
-## Emulator test
-(results of the 2.0 run go here)
+## Emulator test (API 34, 21/12/2026): quick 30 s + full 5 min, ALL PASS
+The emulator has no video chip: its software HEVC encoder (max 512×512) stands in, so sizes and speeds here say nothing
+about a real phone; what is tested is that every step works.
+- FFmpeg runs (Opus, libvmaf); encoders listed; a 960×540 clip converted, date kept, quality measured, learning updated.
+- 60 fps noisy clip → 30 fps with the GPU noise filter; small file skipped without opening frames; same content under
+  another name skipped; duplicates found; portrait stays portrait.
+- Size limit 150 KB → 100 KB (the emulator's encoder cannot go below a floor, so the picture was made smaller).
+- 20 s clip in 4 pieces: 600 of 600 frames, pieces start at exactly 5 / 10 / 15 s; pause stops the work and redoes only
+  the current piece; a killed run resumes without redoing finished pieces, full length.
+- App's own encoder settings vs Media3's on the same clip: 484 KB VMAF 89.9 vs 457 KB VMAF 86.3.
+- Queue service, 5 files: all done, quality measured for each, originals to the trash only after that, restored from
+  History; convert-and-share opens the share sheet; new video offered on Home; another app's video converted with the
+  app in the background and its original trashed when the app opened.
+- Two at once on the emulator: one 3.4 vs two 3.1 Mpx/s together → stays at one (decided per phone).
+- HDR: the emulator's GPU cannot read 10-bit HDR frames, so HDR files fail cleanly there. Not tested on a real phone.
+
+Not yet tested on a real phone (OnePlus 10T): real speed, B-frames on the Qualcomm encoder, HDR, two at once, the
+learned bitrate, place (location) kept.
 
 ## Not done (and why)
 - CQ (constant quality) encoder mode: Media3 offers only VBR/CBR, and VBR keeps the size predictable for the learning
