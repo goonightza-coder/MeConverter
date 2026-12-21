@@ -101,7 +101,7 @@ object Fast {
             if (p.denoise > 0f && p.hdr == "") fx.add(Denoise(p.denoise))
             val mi = MediaItem.fromUri(input)
             val em = EditedMediaItem.Builder(mi).setRemoveAudio(true).setEffects(Effects(emptyList(), fx)).build()
-            val enc = Enc(ctx, bps.toInt().coerceAtLeast(100_000), p.fps ?: info.fps, way.tuned, gop, bf)
+            val enc = Enc(ctx, bps.toInt().coerceAtLeast(100_000), p.fps ?: info.fps, way.tuned, gop, bf, capQ = p.target == 0L)
             val dec = DefaultDecoderFactory.Builder(ctx.applicationContext).setShouldConfigureOperatingRate(true).setEnableDecoderFallback(true).build()
             val done = CompletableDeferred<Unit>()
             val tr = Transformer.Builder(ctx.applicationContext).setVideoMimeType(way.mime).setEncoderFactory(enc)
@@ -135,7 +135,7 @@ object Fast {
      * a keyframe every 10 s, and the real output frame rate (after dropping frames) so the chip spreads the bits
      * right. Falls back to Media3's own settings if the chip does not accept these.
      */
-    private class Enc(private val ctx: Context, private val bps: Int, private val fps: Float, private val tuned: Boolean, private val gop: Float, private val bf: Int) : Codec.EncoderFactory {
+    private class Enc(private val ctx: Context, private val bps: Int, private val fps: Float, private val tuned: Boolean, private val gop: Float, private val bf: Int, private val capQ: Boolean = true) : Codec.EncoderFactory {
         private val def = DefaultEncoderFactory.Builder(ctx.applicationContext)
             .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bps).setiFrameIntervalSeconds(gop).build())
             .setEnableFallback(true).build()
@@ -174,7 +174,9 @@ object Fast {
                 val bpp = bps.toDouble() / (format.width.toDouble() * format.height * fps.coerceAtLeast(1f))
                 // hardware chips only: Android's software encoder (emulator test) made a size-limited file bigger with it
                 val qMax = when { !e.info.isHardwareAccelerated || format.width <= 0 || format.height <= 0 -> QP_MAX; bpp < 0.035 -> QP_MAX + 4; bpp < 0.05 -> QP_MAX + 2; else -> QP_MAX }
-                mf.setInteger(MediaFormat.KEY_VIDEO_QP_MAX, qMax); mf.setInteger(MediaFormat.KEY_VIDEO_QP_I_MAX, QP_I_MAX + (qMax - QP_MAX))
+                // a size limit (sharing) must be met: no ceiling then, or a busy clip cannot get small enough (emulator test:
+                // 209 KB for a 150 KB limit)
+                if (capQ) { mf.setInteger(MediaFormat.KEY_VIDEO_QP_MAX, qMax); mf.setInteger(MediaFormat.KEY_VIDEO_QP_I_MAX, QP_I_MAX + (qMax - QP_MAX)) }
             }
             // full speed, not playback speed (same values Media3 uses)
             mf.setInteger(MediaFormat.KEY_PRIORITY, 1)
