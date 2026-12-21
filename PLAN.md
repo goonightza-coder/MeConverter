@@ -8,7 +8,8 @@ Mockups: https://claude.ai/artifact/WEvvKVHkB1fZ6RXVPJyWpa
 - push to main = check build (GitHub's machines; the repo is public, so minutes are free).
 - `[test:pieces,replace]` = quick check + only those sections of the full test (convert, pieces, quality, replace,
   service), for rounds during a fix; the last round before a release runs everything with `[test]`.
-- commit message starting with `release` = GitHub release with the APK and a direct download link.
+- commit message starting with `release` = GitHub release with the APK and a direct download link; `release … [test]`
+  = the same, but only after the full emulator test passed (the usual way to release).
 - `[test]` in the commit message (or Run workflow) = emulator test in two tiers: `SmokeTest#quick` (FFmpeg, one real
   conversion with quality measuring, screens) first; `SmokeTest#full` only if quick passes. Report and screenshots go
   to the `smoke` branch; build logs to the `ci-log` branch.
@@ -111,6 +112,14 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - Long videos: two pieces at once on two encoder sessions when this phone does that 15 % faster (measured once:
   2 pieces alone, then 2 together). Emulator: 1.4× vs 1.5× → stays at one; every frame kept with two at once.
 - Report: each file's sizes, real bitrate and the bitrate asked; the last 5 quality results with their pieces.
+
+## 2.5 (from the 2.4 report: two pieces at once 11.5× → 14.3×, 737 → 126 MB; quality 83.9 at the start, 99+ elsewhere)
+- Own encoder settings: QP ceilings too (frames ≤ 40, keyframes ≤ 34), so a new encoder session can't start coarse.
+- Quality: long videos are also measured at the start of a middle piece; learning uses the average of the parts,
+  History and the keep-the-original rule use the lowest.
+- Report: "resumed pieces" counts only pieces from an earlier run.
+- CI: `release … [test]` releases only if the emulator test passes (one round instead of two); the VMAF calibration
+  keeps 2 of its 7 ways.
 
 ## Not done (and why)
 - CQ (constant quality) encoder mode: Media3 offers only VBR/CBR, and VBR keeps the size predictable for the learning

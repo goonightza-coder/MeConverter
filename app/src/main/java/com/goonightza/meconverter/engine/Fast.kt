@@ -50,6 +50,9 @@ class PausedEx : Exception("paused")
 object Fast {
     /** Finest quantiser the chip may use (own encoder settings). */
     const val QP_MIN = 18
+    /** Coarsest quantiser for any frame / for keyframes (own encoder settings). */
+    const val QP_MAX = 40
+    const val QP_I_MAX = 34
     /** One way to encode: a codec, with or without the app's own encoder settings (B-frames, keyframe gap, frame rate). */
     data class Way(val mime: String, val tuned: Boolean) {
         fun enc() = "$mime|$tuned"
@@ -154,7 +157,12 @@ object Fast {
             mf.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 2)
             // no finer than QP 18 (HEVC/H.264 scale): below that the chip spends bits on detail nobody sees on a phone,
             // mostly in easy, still scenes. Chips that do not take it ignore it.
-            if (Build.VERSION.SDK_INT >= 31 && mime != androidx.media3.common.MimeTypes.VIDEO_AV1) mf.setInteger(MediaFormat.KEY_VIDEO_QP_MIN, QP_MIN)
+            if (Build.VERSION.SDK_INT >= 31 && mime != androidx.media3.common.MimeTypes.VIDEO_AV1) {
+                mf.setInteger(MediaFormat.KEY_VIDEO_QP_MIN, QP_MIN)
+                // ceilings too: a new encoder session starts coarse until its rate control settles (2.4 on the
+                // OnePlus 10T: the first seconds scored 83.9, the rest 99+). Keyframes may be no coarser than 34.
+                mf.setInteger(MediaFormat.KEY_VIDEO_QP_MAX, QP_MAX); mf.setInteger(MediaFormat.KEY_VIDEO_QP_I_MAX, QP_I_MAX)
+            }
             // full speed, not playback speed (same values Media3 uses)
             mf.setInteger(MediaFormat.KEY_PRIORITY, 1)
             mf.setInteger(MediaFormat.KEY_OPERATING_RATE, if (Build.VERSION.SDK_INT in 31..34 && Build.SOC_MODEL in setOf("SM8550", "SM7450", "SM6450")) 1000 else Int.MAX_VALUE)

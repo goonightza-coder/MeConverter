@@ -20,13 +20,20 @@ object Quality {
     @Volatile var phoneOk = true
     private fun sec(ms: Long) = String.format(Locale.US, "%.3f", ms / 1000.0)
 
-    /** Pieces to compare: the start, and points on the 10-second keyframe grid (cheap to jump to). */
-    fun spots(durMs: Long): List<Pair<Long, Long>> {
+    /**
+     * Parts to compare: the start, points on the 10-second keyframe grid (cheap to jump to), and for long videos the
+     * start of a middle piece (where the encoder starts afresh; 2.4 on the OnePlus 10T: start 83.9, middle 99.7).
+     */
+    fun spots(durMs: Long, pieceStartsMs: List<Long> = emptyList()): List<Pair<Long, Long>> {
         if (durMs <= 6000) return listOf(0L to (durMs - 100).coerceAtLeast(500))
         val len = 2000L; val last = durMs - len - 200
-        val grid = listOf(0L, durMs / 2, durMs * 4 / 5).map { (it / 10_000 * 10_000).coerceIn(0, last) }.distinct()
-        return grid.map { it to len }
+        val grid = listOf(0L, durMs / 2, durMs * 4 / 5).map { (it / 10_000 * 10_000).coerceIn(0, last) }
+        val piece = pieceStartsMs.filter { it > 0 }.let { l -> l.getOrNull(l.size / 2) }?.coerceIn(0, last)
+        return (grid + listOfNotNull(piece)).distinct().sorted().map { it to len }
     }
+
+    /** Lowest and average score of the parts compared. */
+    data class Score(val min: Double, val mean: Double)
 
     /** VMAF of out against src for one finished file, or null when it cannot be measured. */
     /**
@@ -52,7 +59,10 @@ object Quality {
      * VMAF of out against src for one finished file, or null when it cannot be measured.
      * phone = Netflix's model for phone screens (how these videos are watched); legacyRef = the 2.3 reference (tests only).
      */
-    suspend fun measure(src: String, out: String, p: Plan, durMs: Long, phone: Boolean = true, legacyRef: Boolean = false, mode: String = refMode): Double? {
+    suspend fun measure(src: String, out: String, p: Plan, durMs: Long, phone: Boolean = true, legacyRef: Boolean = false, mode: String = refMode): Double? =
+        score(src, out, p, durMs, emptyList(), phone, legacyRef, mode)?.min
+
+    suspend fun score(src: String, out: String, p: Plan, durMs: Long, pieceStartsMs: List<Long>, phone: Boolean = true, legacyRef: Boolean = false, mode: String = refMode): Score? {
         if (!Ff.available() || !Ff.has("libvmaf")) return null
         if (p.hdr != "") return null   // HDR source vs its new file: VMAF is made for normal (SDR) pictures
         val oi = try { Probe.read(appCtx, Uri.fromFile(File(out))) } catch (_: Throwable) { return null }
@@ -61,9 +71,10 @@ object Quality {
         val scale = if (legacyRef) listOf("scale=$w:$h:flags=bicubic") else refScale(si.dw, si.dh, p.crop, w, h, mode)
         // two levels of FFmpeg escaping: the graph removes one backslash, the filter's options the other
         val model = if (phone && phoneOk) "model=version=vmaf_v0.6.1\\\\:enable_transform=true:" else ""
-        var worst = 101.0
+        var worst = 101.0; val all = ArrayList<Double>()
         val each = ArrayList<String>()
-        for ((st, len) in spots(durMs)) {
+        val starts = pieceStartsMs.filter { it > 0 }.toSet()
+        for ((st, len) in spots(durMs, pieceStartsMs)) {
             fun chain(skipOut: Int, skipRef: Int): String {
                 val ref = buildList {
                     p.crop?.let { add("crop=${it.w}:${it.h}:${it.x}:${it.y}") }
@@ -76,15 +87,16 @@ object Quality {
             suspend fun vm(c: String) = Ff.run(listOf("-hide_banner", "-nostdin", "-threads", "2", "-ss", sec(st), "-t", sec(len), "-i", out,
                 "-ss", sec(st), "-t", sec(len), "-i", src, "-an", "-sn", "-dn", "-lavfi", c, "-f", "null", "-"), "vmaf").vmaf
             var v = vm(chain(0, 0))
-            if (v == null && model.isNotEmpty()) { phoneOk = false; Diag.count("vmaf.phone_model_failed"); return measure(src, out, p, durMs, false, legacyRef, mode) }
+            if (v == null && model.isNotEmpty()) { phoneOk = false; Diag.count("vmaf.phone_model_failed"); return score(src, out, p, durMs, pieceStartsMs, false, legacyRef, mode) }
             if (v == null) return null
             // frames out of step by one (container time rounding) look like bad quality: check both neighbours once
             if (v < Prefs.quality - 12) { val a = vm(chain(1, 0)) ?: 0.0; val b = vm(chain(0, 1)) ?: 0.0
                 if (maxOf(a, b) > v) { Diag.count("vmaf.realigned"); v = maxOf(a, b) } }
-            worst = minOf(worst, v); each.add("${st / 1000}s " + String.format(Locale.US, "%.1f", v))
+            worst = minOf(worst, v); all.add(v.coerceAtMost(100.0))
+            each.add("${st / 1000}s" + (if (st in starts || (st == 0L && starts.isNotEmpty())) " piece start" else "") + " " + String.format(Locale.US, "%.1f", v))
         }
         lastSpots = each.joinToString(" · ")
-        return if (worst > 100.5) null else worst.coerceAtMost(100.0)
+        return if (worst > 100.5) null else Score(worst.coerceAtMost(100.0), all.average())
     }
 
     /** Measures every waiting file (called by the service next to the converters). Returns when none is left. */
@@ -93,21 +105,25 @@ object Quality {
             val q = Db.qaNext() ?: return
             Convert.gate(0)
             val item = Db.get(q.itemId)
-            val p = Planner.dec(q.plan)
-            var v: Double? = null
+            val p = Planner.dec(q.plan.substringBefore('|'))
+            val starts = q.plan.substringAfter('|', "").split(',').mapNotNull { it.toLongOrNull()?.div(1000) }
+            var sc: Score? = null
             if (item != null && p != null && File(q.src).canRead() && File(q.out).canRead()) {
                 val t0 = System.currentTimeMillis()
-                v = try { measure(q.src, q.out, p, item.durMs) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }
+                sc = try { score(q.src, q.out, p, item.durMs, starts) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }
                 Diag.time("vmaf.file", System.currentTimeMillis() - t0)
             }
+            // shown and used to keep originals: the lowest part; used for learning bits: the average (one weak part
+            // should not make the whole next file bigger)
+            val v = sc?.min
             if (q.tmp) File(q.out).delete()
             Db.deleteQa(q.itemId)
             if (item != null) {
                 val now = Db.get(item.id) ?: item
                 Db.save(now.copy(vmaf = v ?: -2.0))
-                if (v != null && p != null) {
-                    Learn.update(p.kind, minOf(p.w, p.h), p.k, v, Prefs.quality.toDouble())
-                    val line = String.format(Locale.US, "%dp %s %.1f (%s)", minOf(p.w, p.h), p.kind, v, lastSpots)
+                if (sc != null && p != null) {
+                    Learn.update(p.kind, minOf(p.w, p.h), p.k, sc.mean, Prefs.quality.toDouble())
+                    val line = String.format(Locale.US, "%dp %s lowest %.1f average %.1f (%s)", minOf(p.w, p.h), p.kind, sc.min, sc.mean, lastSpots)
                     Diag.note("vmaf.files", (listOf(line) + Diag.noteOf("vmaf.files").split(" | ").filter { it.isNotBlank() }).take(5).joinToString(" | "))
                 }
                 Diag.count(if (v != null) "vmaf.measured" else "vmaf.not_measured")

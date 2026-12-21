@@ -200,6 +200,8 @@ object Convert {
             // the sound is made by the CPU at the same time as the picture by the encoder chip
             val aud = async(Dispatchers.IO) { audio(src, plan, dir) }
             var j = job!!
+            // pieces finished in an earlier run (only these count as "resumed")
+            val doneBefore = j.done
             fun pct(i: Int, frac: Float) = ((j.done.sumOf { len(it) } + len(i) * frac) / durUs.toDouble()).toFloat().coerceIn(0f, 1f)
             val list = Fast.ways(plan.codec).let { l -> if (way in l) l else listOf(way) + l }
             var wi = list.indexOf(way); var failedFrom: Fast.Way? = null
@@ -210,7 +212,7 @@ object Convert {
                 var i = 0
                 while (i < n) {
                     val fin = File(dir, pieceName(i))
-                    if (i in j.done && fin.exists()) { Diag.count("resume.piece_skipped"); i++; continue }
+                    if (i in j.done && fin.exists()) { if (i in doneBefore) Diag.count("resume.piece_skipped"); i++; continue }
                     val kb = (j.crfs.getOrElse(i) { j.crf0 } * Planner.codecFactor(way.mime) / Planner.codecFactor(plan.codec)).toInt()
                     gate((plan.estBytes * len(i) / durUs.coerceAtLeast(1)).coerceAtLeast(5_000_000) * 2 + 100_000_000)
                     val part = File(dir, "piece_%03d.part.mp4".format(Locale.US, i))
@@ -347,7 +349,7 @@ object Convert {
         if (srcReadable && plan.hdr == "") {
             val outPath = saved.path.takeIf { it.isNotEmpty() && File(it).canRead() }
             val keep = if (outPath == null) File(File(ctx.filesDir, "qa").apply { mkdirs() }, "${item.id}.mp4").takeIf { out.renameTo(it) || out.copyTo(it, true).exists() } else null
-            if (outPath != null || keep != null) { Db.putQa(Db.Qa(item.id, Planner.enc(plan), src, outPath ?: keep!!.path, keep != null)); vm = -1.0 }
+            if (outPath != null || keep != null) { Db.putQa(Db.Qa(item.id, Planner.enc(plan) + "|" + b.joinToString(","), src, outPath ?: keep!!.path, keep != null)); vm = -1.0 }
         }
         val frames = info.durMs / 1000.0 * (plan.fps ?: info.fps)
         val wall = System.currentTimeMillis() - t0

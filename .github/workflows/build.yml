@@ -64,13 +64,20 @@ jobs:
           unzip -l $A | grep -E "libffmpeg|classes" || true
           M=$(find app/build/intermediates -name AndroidManifest.xml -path '*merged_manifest*release*' | head -1); grep -o 'uses-permission[^>]*' "$M"
       - name: Release
-        if: startsWith(github.event.head_commit.message, 'release')
+        if: startsWith(github.event.head_commit.message, 'release') && !contains(github.event.head_commit.message, '[test')
         run: |
           V=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
           cp app/build/outputs/apk/release/app-release.apk MeConverter-$V.apk
           gh release create "$V" MeConverter-$V.apk --title "MeConverter $V" --notes "${{ github.event.head_commit.message }}" || gh release upload "$V" MeConverter-$V.apk --clobber
           echo "https://github.com/${{ github.repository }}/releases/download/$V/MeConverter-$V.apk"
         env: { GH_TOKEN: "${{ github.token }}" }
+      # "release … [test]": the APK waits here and is released only if the emulator test passes (one round, not two)
+      - name: Keep the APK for release after the test
+        if: startsWith(github.event.head_commit.message, 'release') && contains(github.event.head_commit.message, '[test')
+        run: V=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts); mkdir -p out && cp app/build/outputs/apk/release/app-release.apk out/MeConverter-$V.apk
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.event.head_commit.message, 'release') && contains(github.event.head_commit.message, '[test')
+        with: { name: apk, path: out/, retention-days: 3 }
       # Build logs go to the "ci-log" branch so they can be read without signing in.
       - name: Logs to ci-log branch
         if: always()
@@ -205,3 +212,17 @@ jobs:
             && git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" smoke || true; cd ..
           grep -q "OK (1 test)" smoke-out/quick.txt || { echo "::error::quick test failed"; exit 1; }
           grep -q "OK (1 test)" smoke-out/full.txt || { echo "::error::full test failed"; exit 1; }
+
+  release-after-test:
+    needs: [build, device-test]
+    if: startsWith(github.event.head_commit.message, 'release') && contains(github.event.head_commit.message, '[test')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: apk, path: out }
+      - name: Release (test passed)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          F=$(ls out/MeConverter-*.apk | head -1); V=$(basename "$F" .apk); V=${V#MeConverter-}
+          gh release create "$V" "$F" --repo "${{ github.repository }}" --title "MeConverter $V" --notes "${{ github.event.head_commit.message }}" || gh release upload "$V" "$F" --repo "${{ github.repository }}" --clobber
+          echo "https://github.com/${{ github.repository }}/releases/download/$V/MeConverter-$V.apk"

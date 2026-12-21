@@ -287,7 +287,8 @@ class SmokeTest {
             try {
                 com.goonightza.meconverter.engine.Fast.piece(ctx, u, info, p, com.goonightza.meconverter.engine.Fast.Way(p.codec, false), 20_000_000, f) { }
                 // which way of scaling the original comes closest to the GPU's own (highest score for a near-perfect file)
-                val modes = listOf("bicubic", "bilinear", "lanczos", "area", "halves_bicubic", "halves_bilinear", "gpu")
+                // (2.4 compared 7 ways once: bilinear 99.9 was the closest; only the chosen one and 2.3's are kept here)
+                val modes = listOf("bilinear", "bicubic")
                 val r = modes.associateWith { m -> Quality.measure(info.path, f.path, p, info.durMs, phone = false, mode = m) }
                 log("VMAF of a near-perfect 512x288 by reference scaling: " + r.entries.joinToString(" · ") { "${it.key} ${it.value?.let { v -> f1(v) }}" })
                 val ph = Quality.measure(info.path, f.path, p, info.durMs, phone = true)
@@ -306,6 +307,8 @@ class SmokeTest {
         log("learned: " + Learn.summary())
         log("timings:" + Diag.report(ctx, "").lines().filter { it.contains("analyze") || it.contains("audio") || it.contains("encode.piece") }.joinToString(" ·"))
         log("speed: ${Diag.noteOf("speed.files")} · sound ${Diag.noteOf("audio.speed")}")
+        log("quality per file: ${Diag.noteOf("vmaf.files")}")
+        check("long videos are also measured at a piece start", Diag.noteOf("vmaf.files").contains("piece start"), Diag.noteOf("vmaf.files").take(300))
 
     }
 
