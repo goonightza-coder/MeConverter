@@ -183,3 +183,9 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - In-file control decides from the weakest spot of the measured piece, at most −30 % per step (2.9: a later part fell to 74.7).
 - Learning uses the average but never more than 6 above the weakest spot. Lower floor 0.15 (was 0.3).
 - QP ceiling follows the bits: +2 under 0.05 bits/pixel, +4 under 0.035 (2.9: 480p asked 363 kbps, made 439).
+
+## 3.1
+- A spot 15+ below all the others (others 85+) is shown as the lowest but not learned from, nor used by the in-file
+  control (3.0: 74.6 at one spot, 98–100 elsewhere, hard to tell apart by eye; 720p bits had gone up 19 %).
+  vmaf.odd_detail: per-frame scores, frame counts, the same part 1 s later, noise filter, fps, sizes.
+- One-time: 720p general k back to 0.37 (fix31).

@@ -312,12 +312,12 @@ object Convert {
                         if (sc != null) {
                             // from the weakest spot of the piece, not its average (2.9 on the OnePlus 10T: an easy piece read 99.4,
                             // the rest got half the bits and a harder part later fell to 74.7); at most −30 % per step
-                            val gap = Prefs.quality + 0.5 - sc.min
+                            val gap = Prefs.quality + 0.5 - sc.low
                             val f = Math.pow(2.0, if (gap < 0) gap / 4 else gap / 5).coerceIn(0.7, if (gap > 3) 1.3 else 1.15)
                             val m = (usedKb[i] ?: kb0[i]).toDouble() / kb0[i].coerceAtLeast(1) * f
                             Diag.count("infile.measured")
                             Diag.note("infile", (Diag.noteOf("infile").split(" | ").filter { it.startsWith("part") }.takeLast(4) +
-                                String.format(Locale.US, "part %d: VMAF %.1f (lowest %.1f) -> rest x%.2f%s", i + 1, sc.learn, sc.min, m.coerceIn(0.3, 1.3), if (kotlin.math.abs(gap) > 1.5) "" else " (close enough)")).joinToString(" | "))
+                                String.format(Locale.US, "part %d: VMAF %.1f (lowest %.1f) -> rest x%.2f%s", i + 1, sc.learn, sc.low, m.coerceIn(0.3, 1.3), if (kotlin.math.abs(gap) > 1.5) "" else " (close enough)")).joinToString(" | "))
                             if (kotlin.math.abs(gap) > 1.5) inMult.set(m.coerceIn(0.3, 1.3))
                         }
                     } catch (e: CancellationException) { throw e } catch (_: Throwable) {} finally { ref.delete() }

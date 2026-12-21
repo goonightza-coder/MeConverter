@@ -33,7 +33,8 @@ object Quality {
     }
 
     /** Lowest and average score of the parts compared. */
-    data class Score(val min: Double, val mean: Double, val learn: Double = mean)
+    /** low = the weakest spot that is trusted (a lone odd spot left out): what in-file control and learning go by. */
+    data class Score(val min: Double, val mean: Double, val learn: Double = mean, val low: Double = min)
 
     /** VMAF of out against src for one finished file, or null when it cannot be measured. */
     /**
@@ -74,20 +75,22 @@ object Quality {
         var worst = 101.0; val all = ArrayList<Double>()
         val each = ArrayList<String>()
         val starts = pieceStartsMs.filter { it > 0 }.toSet()
-        for ((st, len) in spots(durMs, pieceStartsMs)) {
-            fun chain(skipOut: Int, skipRef: Int, byTime: Boolean = false): String {
-                // byTime: frames paired by their time instead of their number (videos whose frame rate varies)
-                val ts = if (byTime) "settb=AVTB,setpts=PTS-STARTPTS" else "settb=1/1000,setpts=N"
-                val ref = buildList {
-                    p.crop?.let { add("crop=${it.w}:${it.h}:${it.x}:${it.y}") }
-                    addAll(scale); p.fps?.let { add("fps=" + String.format(Locale.US, "%.3f", it)) }
-                    add("format=yuv420p"); if (skipRef > 0) add("trim=start_frame=$skipRef"); add(ts)
-                }.joinToString(",")
-                val dis = (if (skipOut > 0) "trim=start_frame=$skipOut," else "") + "format=yuv420p,$ts"
-                return "[0:v]$dis[d];[1:v]$ref[r];[d][r]libvmaf=${model}n_subsample=2:n_threads=2"
-            }
-            suspend fun vm(c: String) = Ff.run(listOf("-hide_banner", "-nostdin", "-threads", "2", "-ss", sec(st), "-t", sec(len), "-i", out,
-                "-ss", sec(st), "-t", sec(len), "-i", src, "-an", "-sn", "-dn", "-lavfi", c, "-f", "null", "-"), "vmaf").vmaf
+        fun chain(skipOut: Int, skipRef: Int, byTime: Boolean = false, log: String = ""): String {
+            // byTime: frames paired by their time instead of their number (videos whose frame rate varies)
+            val ts = if (byTime) "settb=AVTB,setpts=PTS-STARTPTS" else "settb=1/1000,setpts=N"
+            val ref = buildList {
+                p.crop?.let { add("crop=${it.w}:${it.h}:${it.x}:${it.y}") }
+                addAll(scale); p.fps?.let { add("fps=" + String.format(Locale.US, "%.3f", it)) }
+                add("format=yuv420p"); if (skipRef > 0) add("trim=start_frame=$skipRef"); add(ts)
+            }.joinToString(",")
+            val dis = (if (skipOut > 0) "trim=start_frame=$skipOut," else "") + "format=yuv420p,$ts"
+            return "[0:v]$dis[d];[1:v]$ref[r];[d][r]libvmaf=${model}n_subsample=2:n_threads=2" + (if (log.isNotEmpty()) ":log_path=$log:log_fmt=csv" else "")
+        }
+        suspend fun vmAt(st: Long, len: Long, c: String) = Ff.run(listOf("-hide_banner", "-nostdin", "-threads", "2", "-ss", sec(st), "-t", sec(len), "-i", out,
+            "-ss", sec(st), "-t", sec(len), "-i", src, "-an", "-sn", "-dn", "-lavfi", c, "-f", "null", "-"), "vmaf").vmaf
+        val spotList = spots(durMs, pieceStartsMs)
+        for ((st, len) in spotList) {
+            suspend fun vm(c: String) = vmAt(st, len, c)
             var v = vm(chain(0, 0))
             if (v == null && model.isNotEmpty()) { phoneOk = false; Diag.count("vmaf.phone_model_failed"); return score(src, out, p, durMs, pieceStartsMs, false, legacyRef, mode) }
             if (v == null) return null
@@ -104,11 +107,42 @@ object Quality {
         if (worst > 100.5) return null
         // one spot far below all the others is more likely a measuring fault than the file (still shown as the lowest,
         // so originals stay safe), and is left out of what the learning uses
+        // 3.1: also any spot 15+ below all the others (3.0 on the OnePlus 10T: 74.6 at one spot, 98–100 elsewhere, and by
+        // eye hard to tell apart; it had made every later 720p file 19 % bigger)
         val rest = all.sorted().drop(1)
-        val odd = all.size >= 3 && all.min() < 60 && rest.min() >= 85
-        if (odd) { Diag.count("vmaf.odd_spot"); Diag.note("vmaf.odd", "$lastSpots") }
-        // the learning hears about weak parts too: the average, but never more than 6 above the weakest spot
-        return Score(worst.coerceAtMost(100.0), all.average(), if (odd) rest.average() else minOf(all.average(), all.min() + 6))
+        val odd = all.size >= 3 && rest.min() >= 85 && all.min() <= rest.min() - 15
+        if (odd) { Diag.count("vmaf.odd_spot"); Diag.note("vmaf.odd", "$lastSpots")
+            try { oddDetail(spotList[all.indexOf(all.min())], out, src, p) { st, len, c -> vmAt(st, len, c) }.let { Diag.note("vmaf.odd_detail", it) } }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) {} }
+        // the learning hears about weak parts too: the average, but never more than 6 above the weakest spot it trusts
+        val learnV = if (odd) minOf(rest.average(), rest.min() + 6) else minOf(all.average(), all.min() + 6)
+        return Score(worst.coerceAtMost(100.0), all.average(), learnV, if (odd) rest.min() else worst.coerceAtMost(100.0))
+    }
+
+    /**
+     * What an odd spot looks like up close (numbers only): per-frame scores, frame counts of both files in that part,
+     * the same part 1 s later, and the filters used. Tells a measuring fault from a real loss.
+     */
+    private suspend fun oddDetail(spot: Pair<Long, Long>, out: String, src: String, p: Plan, vmAt: suspend (Long, Long, String) -> Double?): String {
+        val (st, len) = spot
+        val log = File(appCtx.cacheDir, "vmaf_odd.csv").apply { delete() }
+        // the chain is rebuilt with a per-frame log (same pairing as the first measurement)
+        val model = if (phoneOk) "model=version=vmaf_v0.6.1\\\\:enable_transform=true:" else ""
+        val oi = Probe.read(appCtx, Uri.fromFile(File(out))); val si = Probe.read(appCtx, Uri.fromFile(File(src)))
+        val ref = buildList { p.crop?.let { add("crop=${it.w}:${it.h}:${it.x}:${it.y}") }; addAll(refScale(si.dw, si.dh, p.crop, oi.dw, oi.dh))
+            p.fps?.let { add("fps=" + String.format(Locale.US, "%.3f", it)) }; add("format=yuv420p"); add("settb=1/1000,setpts=N") }.joinToString(",")
+        vmAt(st, len, "[0:v]format=yuv420p,settb=1/1000,setpts=N[d];[1:v]$ref[r];[d][r]libvmaf=${model}n_subsample=1:n_threads=2:log_path=${log.path}:log_fmt=csv")
+        val rows = try { log.readLines() } catch (_: Throwable) { emptyList() }; log.delete()
+        val col = rows.firstOrNull()?.split(',')?.indexOfFirst { it.trim() == "vmaf" } ?: -1
+        val fr = if (col < 0) emptyList() else rows.drop(1).mapNotNull { it.split(',').getOrNull(col)?.toDoubleOrNull() }
+        fun count(f: String): Int { val ex = android.media.MediaExtractor(); return try { ex.setDataSource(f)
+            val vt = (0 until ex.trackCount).first { ex.getTrackFormat(it).getString(android.media.MediaFormat.KEY_MIME)?.startsWith("video/") == true }
+            ex.selectTrack(vt); ex.seekTo(st * 1000, android.media.MediaExtractor.SEEK_TO_PREVIOUS_SYNC); var c = 0
+            while (ex.sampleTime >= 0 && ex.sampleTime < (st + len) * 1000) { if (ex.sampleTime >= st * 1000) c++; if (!ex.advance()) break }; c } catch (_: Throwable) { -1 } finally { ex.release() } }
+        val later = vmAt(st + 1000, len, "[0:v]format=yuv420p,settb=1/1000,setpts=N[d];[1:v]$ref[r];[d][r]libvmaf=${model}n_subsample=2:n_threads=2")
+        return String.format(Locale.US, "at %ds: per frame lowest %.1f average %.1f, %d of %d under 80 · frames new %d original %d · 1 s later %.1f · noise filter %s · fps %s · %dx%d from %dx%d",
+            st / 1000, fr.minOrNull() ?: -1.0, if (fr.isEmpty()) -1.0 else fr.average(), fr.count { it < 80 }, fr.size, count(out), count(src), later ?: -1.0,
+            if (p.denoise > 0f) String.format(Locale.US, "%.2f", p.denoise) else "off", p.fps?.let { String.format(Locale.US, "%.0f", it) } ?: "as filmed", oi.dw, oi.dh, si.dw, si.dh)
     }
 
     /** Measures every waiting file (called by the service next to the converters). Returns when none is left. */

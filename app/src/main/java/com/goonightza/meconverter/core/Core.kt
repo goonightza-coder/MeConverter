@@ -240,6 +240,8 @@ class App : Application() {
         // 2.6 blamed its own encoder settings for a piece that was too long because of the original (frames an editing app
         // had cut off): that is undone once, so the phone uses the app's settings again
         if (!Prefs.bool("fix27", false)) { Prefs.putBool("tunedOk", true); Prefs.putBool("fix27", true) }
+        // 3.0 raised 720p bits by 19 % because of one odd measured spot (by eye: hard to tell apart): back to 0.37 once
+        if (!Prefs.bool("fix31", false)) { if (Prefs.long("k3_general_720", 1000) > 370) Prefs.putLong("k3_general_720", 370); Prefs.putBool("fix31", true) }
         com.goonightza.meconverter.engine.NewVideos.schedule(this)
         com.goonightza.meconverter.engine.Jobs.paused = Prefs.paused
         appScope.launchSafe("start") {
