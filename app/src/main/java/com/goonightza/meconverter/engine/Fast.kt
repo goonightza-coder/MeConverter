@@ -76,13 +76,15 @@ object Fast {
      */
     /** Softening before a reduction that is not a clean half (off only in the emulator test's comparison). */
     @Volatile var antiAlias = true
-    /** Set when a piece was resized with softening (shown in the speed note). */
-    @Volatile var usedAa = false
+    /** Work folders of files whose pieces were resized with softening (shown in each file's speed note). */
+    val aaDirs: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    /** Encoder priority: 1 (as fast as possible) or 0 (realtime), whichever this phone's own test found faster. */
+    fun prio(): Int = com.goonightza.meconverter.core.Prefs.int("encPrio", 1)
     /** Seconds between keyframes (10, or what this phone's own test chose; see Experiment). */
     fun gopS(): Float = com.goonightza.meconverter.core.Prefs.int("gopS", 10).toFloat()
     /** B-frames between reference frames (2, or what this phone's own test chose; see Experiment). */
     fun bFrames(): Int = com.goonightza.meconverter.core.Prefs.int("bFrames", 2)
-    suspend fun piece(ctx: Context, input: android.net.Uri, info: Info, p: Plan, way: Way, bps: Long, out: File, gop: Float = gopS(), bf: Int = bFrames(), onP: (Float) -> Unit) = withContext(Dispatchers.Main) {
+    suspend fun piece(ctx: Context, input: android.net.Uri, info: Info, p: Plan, way: Way, bps: Long, out: File, gop: Float = gopS(), bf: Int = bFrames(), qpExtra: Int = 0, prio: Int = prio(), onP: (Float) -> Unit) = withContext(Dispatchers.Main) {
         NativeStep.run("encode_hw") {
             val fx = ArrayList<Effect>()
             // drop frames first: fewer frames for everything after it
@@ -99,12 +101,12 @@ object Fast {
             }
             // a reduction that is not a clean half: made by the softening resize itself (no extra pass at full size)
             val aa = antiAlias && p.hdr != "keep" && (AntiAlias.needed(cw, p.w) || AntiAlias.needed(ch, p.h))
-            if (aa) { fx.add(AntiAlias(p.w, p.h)); usedAa = true }
+            if (aa) { fx.add(AntiAlias(p.w, p.h)); out.parentFile?.path?.let { aaDirs.add(it) } }
             else fx.add(Presentation.createForWidthAndHeight(p.w, p.h, Presentation.LAYOUT_SCALE_TO_FIT))
             if (p.denoise > 0f && p.hdr == "") fx.add(Denoise(p.denoise))
             val mi = MediaItem.fromUri(input)
             val em = EditedMediaItem.Builder(mi).setRemoveAudio(true).setEffects(Effects(emptyList(), fx)).build()
-            val enc = Enc(ctx, bps.toInt().coerceAtLeast(100_000), p.fps ?: info.fps, way.tuned, gop, bf, capQ = p.target == 0L)
+            val enc = Enc(ctx, bps.toInt().coerceAtLeast(100_000), p.fps ?: info.fps, way.tuned, gop, bf, capQ = p.target == 0L, qpExtra = qpExtra, prio = prio)
             val dec = DefaultDecoderFactory.Builder(ctx.applicationContext).setShouldConfigureOperatingRate(true).setEnableDecoderFallback(true).build()
             val done = CompletableDeferred<Unit>()
             val tr = Transformer.Builder(ctx.applicationContext).setVideoMimeType(way.mime).setEncoderFactory(enc)
@@ -138,7 +140,7 @@ object Fast {
      * a keyframe every 10 s, and the real output frame rate (after dropping frames) so the chip spreads the bits
      * right. Falls back to Media3's own settings if the chip does not accept these.
      */
-    private class Enc(private val ctx: Context, private val bps: Int, private val fps: Float, private val tuned: Boolean, private val gop: Float, private val bf: Int, private val capQ: Boolean = true) : Codec.EncoderFactory {
+    private class Enc(private val ctx: Context, private val bps: Int, private val fps: Float, private val tuned: Boolean, private val gop: Float, private val bf: Int, private val capQ: Boolean = true, private val qpExtra: Int = 0, private val prio: Int = 1) : Codec.EncoderFactory {
         private val def = DefaultEncoderFactory.Builder(ctx.applicationContext)
             .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bps).setiFrameIntervalSeconds(gop).build())
             .setEnableFallback(true).build()
@@ -178,11 +180,11 @@ object Fast {
                 // OnePlus 10T, 480p: asked 363 kbps, made 439). Quality is watched by the measuring instead.
                 val bpp = bps.toDouble() / (format.width.toDouble() * format.height * fps.coerceAtLeast(1f))
                 // hardware chips only: Android's software encoder (emulator test) made a size-limited file bigger with it
-                val qMax = when { !e.info.isHardwareAccelerated || format.width <= 0 || format.height <= 0 -> QP_MAX; bpp < 0.035 -> QP_MAX + 4; bpp < 0.05 -> QP_MAX + 2; else -> QP_MAX }
-                mf.setInteger(MediaFormat.KEY_VIDEO_QP_MAX, qMax); mf.setInteger(MediaFormat.KEY_VIDEO_QP_I_MAX, QP_I_MAX + (qMax - QP_MAX))
+                val qMax = (if (e.info.isHardwareAccelerated) qpExtra else 0) + when { !e.info.isHardwareAccelerated || format.width <= 0 || format.height <= 0 -> QP_MAX; bpp < 0.035 -> QP_MAX + 4; bpp < 0.05 -> QP_MAX + 2; else -> QP_MAX }
+                mf.setInteger(MediaFormat.KEY_VIDEO_QP_MAX, qMax.coerceAtMost(51)); mf.setInteger(MediaFormat.KEY_VIDEO_QP_I_MAX, (QP_I_MAX + (qMax - QP_MAX)).coerceAtMost(51))
             }
             // full speed, not playback speed (same values Media3 uses)
-            mf.setInteger(MediaFormat.KEY_PRIORITY, 1)
+            mf.setInteger(MediaFormat.KEY_PRIORITY, prio)
             mf.setInteger(MediaFormat.KEY_OPERATING_RATE, if (Build.VERSION.SDK_INT in 31..34 && Build.SOC_MODEL in setOf("SM8550", "SM7450", "SM6450")) 1000 else Int.MAX_VALUE)
             val c = DefaultCodec(ctx.applicationContext, f, mf, e.info.name, false, null)
             used = e.info.name; tunedUsed = true

@@ -202,7 +202,9 @@ class ConvertService : Service() {
                     startQa()
                     gate(0)
                     val left = Db.queued().count { it.status == "queued" }
-                    val want = if (thermal() >= PowerManager.THERMAL_STATUS_MODERATE) 1 else Learn.workers(left + busy.count { it?.isActive == true })
+                    // one file at a time (3.5, the user's choice): a long video then always gets two pieces at once, which is
+                    // what makes it fast (3.4 on the OnePlus 10T: 8.8x next to another file, 12–15x alone)
+                    val want = 1
                     for (s in 0 until want) {
                         if (busy[s]?.isActive == true) continue
                         if (s == 1 && busy[0]?.isActive != true) continue

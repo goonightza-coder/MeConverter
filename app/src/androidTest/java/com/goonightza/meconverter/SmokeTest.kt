@@ -328,6 +328,18 @@ class SmokeTest {
                     "${frames(oi.path)} vs ${frames(si.path)} · ${oi.durMs} ms (20021 real; Android reads the original as ${si.durMs})") }
             else check("file in fragments converted", false, "${o8.status} ${o8.reason}")
         }
+        // a 50 s clip with the real settings: two halves, made two at once, every frame kept
+        run {
+            val pm = Convert.pieceMaxMs; val pl = Convert.pieceLenMs
+            Convert.pieceMaxMs = 40_000; Convert.pieceLenMs = 60_000; Learn.lanesOverride = 2
+            val u0 = Diag.get("lanes.used_2")
+            val (id9, u9) = row("md.mp4", "test_md.mp4")
+            val o9 = try { runBlocking { Convert.run(ctx, Db.get(id9)!!) } } finally { Convert.pieceMaxMs = pm; Convert.pieceLenMs = pl }; store(id9, o9)
+            if (o9.status == "done") { val oi = Probe.read(ctx, Uri.parse(o9.outUri)); val si = Probe.read(ctx, u9)
+                check("50 s clip in two halves at once, every frame", Diag.get("lanes.used_2") > u0 && frames(oi.path).substringBefore(' ') == frames(si.path).substringBefore(' ') && kotlin.math.abs(oi.durMs - si.durMs) <= 700,
+                    "two at once ${Diag.get("lanes.used_2") - u0} · ${frames(oi.path)} vs ${frames(si.path)} · ${oi.durMs} vs ${si.durMs}") }
+            else check("50 s clip in two halves", false, "${o9.status} ${o9.reason}")
+        }
         // three pieces at once (forced here): every frame kept, full length
         run {
             Learn.lanesOverride = 3
@@ -384,7 +396,7 @@ class SmokeTest {
             check("new-video watcher on and off", on && off, "on $on off $off")
         }
         Learn.lanesOverride = null; Learn.lanesMin = 5
-        Convert.pieceMaxMs = 90_000; Convert.pieceLenMs = 60_000
+        Convert.pieceMaxMs = 40_000; Convert.pieceLenMs = 60_000
     }
 
     /** Quality measured for every finished file, learning, speed numbers. */

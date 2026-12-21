@@ -57,7 +57,7 @@ object Convert {
     /** Called before each step that takes time. Waits while paused; the service adds waits for space, battery and heat. */
     var gate: suspend (Long) -> Unit = { while (Jobs.paused) delay(500) }
     /** Videos longer than this are made in pieces of about pieceLenMs (changed by the emulator test only). */
-    @Volatile var pieceMaxMs = 90_000L
+    @Volatile var pieceMaxMs = 40_000L
     @Volatile var pieceLenMs = 60_000L
     /** Files being converted right now (two pieces at once only when one file runs). */
     val active = java.util.concurrent.atomic.AtomicInteger(0)
@@ -93,7 +93,8 @@ object Convert {
         if (info.durMs <= pieceMaxMs) return listOf(0L) to emptyList()
         // videos of 12 minutes and more: pieces of 2 minutes (each piece costs about half a second to start the chip;
         // shorter videos keep 1-minute pieces so they still have enough pieces for 2 or 3 at once)
-        val plen = if (pieceLenMs == 60_000L && info.durMs >= 720_000L) 120_000L else pieceLenMs
+        // 40–90 s: two halves, so even these are made two pieces at once (3.5)
+        val plen = if (pieceLenMs != 60_000L) pieceLenMs else if (info.durMs >= 720_000L) 120_000L else if (info.durMs <= 90_000L) info.durMs / 2 + 1_000 else pieceLenMs
         val n = kotlin.math.ceil(info.durMs.toDouble() / plen).toInt(); val d = info.durMs * 1000
         val ex = MediaExtractor()
         try {
@@ -250,7 +251,6 @@ object Convert {
         if (job == null) Work.drop(ctx, item.id)
         var feat: Feat? = null; var waitAnalyze = 0L; var waitAudio = 0L; var encMs = 0L
         val rates = java.util.concurrent.ConcurrentLinkedQueue<Double>(); var lanesUsed = false; var lanesK = 1
-        Fast.usedAa = false
         // bits actually used / bits planned (the first piece's quality can change the rest of a long video)
         var kRatio = 1.0
         var plan: Plan; var way: Fast.Way
@@ -318,6 +318,10 @@ object Convert {
             val started: MutableSet<Int> = ConcurrentHashMap.newKeySet()
             val usedKb = ConcurrentHashMap<Int, Int>()
             val inMult = java.util.concurrent.atomic.AtomicReference<Double?>(null)
+            // the chip stopping above the bits asked while quality is far above the target (3.4 on the OnePlus 10T: asked
+            // 388 kbps, made 503, VMAF 97–99): its coarseness ceiling goes up 2 steps for the pieces still to come, and back
+            // down as soon as a measured piece comes close to the target. Long videos only (they are measured as they go).
+            val qpBoost = java.util.concurrent.atomic.AtomicInteger(0)
             var inFileJob: kotlinx.coroutines.Job? = null
             val inFileOn = n >= 4 && plan.target == 0L && plan.hdr == "" && srcReadable
             fun measure(i: Int, ref: File, piece: File) {
@@ -334,6 +338,12 @@ object Convert {
                             Diag.note("infile", (Diag.noteOf("infile").split(" | ").filter { it.startsWith("part") }.takeLast(4) +
                                 String.format(Locale.US, "part %d: VMAF %.1f (lowest %.1f) -> rest x%.2f%s", i + 1, sc.learn, sc.low, m.coerceIn(0.3, 1.3), if (kotlin.math.abs(gap) > 1.5) "" else " (close enough)")).joinToString(" | "))
                             if (kotlin.math.abs(gap) > 1.5) inMult.set(m.coerceIn(0.3, 1.3))
+                            val gotKbps = piece.length() * 8.0 / len(i).coerceAtLeast(1) * 1000
+                            val askKbps = (usedKb[i] ?: kb0[i]).toDouble()
+                            val over = gotKbps > askKbps * 1.15
+                            val b0 = qpBoost.get()
+                            val b1 = when { sc.low >= Prefs.quality + 4 && over -> (b0 + 2).coerceAtMost(6); sc.low < Prefs.quality + 1 -> (b0 - 2).coerceAtLeast(0); else -> b0 }
+                            if (b1 != b0) { qpBoost.set(b1); Diag.count("qp.boost_$b1") }
                         }
                     } catch (e: CancellationException) { throw e } catch (_: Throwable) {} finally { ref.delete() }
                 }
@@ -367,7 +377,7 @@ object Convert {
                     prefetch(i)
                     val tp = System.currentTimeMillis()
                     usedKb[i] = (kb * Planner.codecFactor(plan.codec) / Planner.codecFactor(way.mime)).toInt()
-                    Fast.piece(ctx, input, info, pp(i), way, kb * 1000L, part, onP = onF)
+                    Fast.piece(ctx, input, info, pp(i), way, kb * 1000L, part, qpExtra = qpBoost.get(), onP = onF)
                     rates.add(len(i) / 1000.0 / (System.currentTimeMillis() - tp).coerceAtLeast(1))
                     if (!part.exists() || part.length() < 200) throw IllegalStateException("piece not written")
                     val want = len(i); val last = i == n - 1
@@ -459,7 +469,7 @@ object Convert {
                 repeat(k) { launch { while (true) { val i = synchronized(q) { q.removeFirstOrNull() } ?: break; one(i) } } }
             }
             val pending = (0 until n).filter { !(it in j.done && File(dir, pieceName(it)).exists()) }
-            if (n >= 3 && pending.size >= 2 && active.get() <= 1 && plan.hdr != "keep") {
+            if (n >= 2 && pending.size >= 2 && active.get() <= 1 && plan.hdr != "keep") {
                 try {
                     var k = Learn.pieceLanes()
                     var rest = pending
@@ -557,7 +567,7 @@ object Convert {
         val rl = rates.toList()
         val line2 = line + String.format(Locale.US, " · source %s %.0f fps %d kbps%s%s · %s%s%s",
             info.codecName, info.fps, (info.vBitrate / 1000).toInt(), if (info.hdr != 0) " HDR" else "", if (Probe.fragmented(info.path)) " in fragments" else "",
-            if (lanesUsed) "$lanesK at once" else "1 at a time", if (Fast.usedAa) " · softened resize" else "",
+            if (lanesUsed) "$lanesK at once" else "1 at a time", if (Fast.aaDirs.remove(dir.path)) " · softened resize" else "",
             if (rl.size > 1) String.format(Locale.US, " · pieces %.1fx–%.1fx", rl.min(), rl.max()) else "")
         Diag.note("speed.files", (listOf(line2) + Diag.noteOf("speed.files").split(" | ").filter { it.isNotBlank() }).take(5).joinToString(" | "))
         val muted = info.aMime != null && plan.audio == "none"

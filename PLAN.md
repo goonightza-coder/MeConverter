@@ -210,3 +210,11 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 
 ## 3.4
 - A .mp4 in fragments whose length Android reads as under 3 s gets its length from FFmpeg (emulator test: a fragmented copy was skipped as too short).
+
+## 3.5
+- One file at a time (the user's choice): two files at once is gone (it took a long video's two pieces at once away).
+- Clips of 40–90 s are made in two halves, two at once.
+- Long videos: when a measured piece is 4+ above the target and the chip made 15 %+ more than asked, the QP ceiling goes
+  up 2 steps for the pieces to come (up to 6, hardware chips only); back down when a piece comes close to the target.
+- Experiment: encoder priority realtime (0) vs as fast as possible (1), timed A B A B, once, queue empty.
+- "softened resize" in the speed note is per file.

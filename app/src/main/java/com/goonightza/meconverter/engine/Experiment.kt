@@ -16,7 +16,7 @@ import java.util.Locale
  */
 object Experiment {
     private val dir get() = File(appCtx.filesDir, "exp")
-    fun pending(): Boolean = !Prefs.bool("expGopDone", false) || !Prefs.bool("expBfDone", false)
+    fun pending(): Boolean = !Prefs.bool("expGopDone", false) || !Prefs.bool("expBfDone", false) || !Prefs.bool("expPrioDone", false)
 
     /** A measured piece of a long video, kept once for the test (a copy; the original is never touched). */
     fun offer(ref: File, p: Plan, kb: Int) {
@@ -61,9 +61,20 @@ object Experiment {
                 Prefs.putInt("bFrames", keep); Prefs.putBool("expBfDone", true); Diag.count("exp.bframes_$keep")
                 Diag.note("exp.bframes", String.format(Locale.US, "2 B-frames: %d KB VMAF %.1f · 3 B-frames: %d KB VMAF %.1f -> %d", a.first / 1000, a.second ?: -1.0, b.first / 1000, b.second ?: -1.0, keep))
             }
+            if (!Prefs.bool("expPrioDone", false)) {
+                // realtime (0) or "as fast as possible" (1): only the time differs; made in turns, A B A B, against warm-up
+                suspend fun timed(pr: Int): Long { Convert.gate(0); val out = File(dir, "p$pr.mp4"); val t0 = System.currentTimeMillis()
+                    Fast.piece(appCtx, Uri.fromFile(ref), info, p, way, kb * 1000L, out, prio = pr) { }; return (System.currentTimeMillis() - t0).also { out.delete() } }
+                timed(1)   // warm-up, not counted
+                val r1 = timed(1); val r0 = timed(0); val r1b = timed(1); val r0b = timed(0)
+                val one = (r1 + r1b) / 2.0; val zero = (r0 + r0b) / 2.0
+                val keep = if (zero < one * 0.95) 0 else 1
+                Prefs.putInt("encPrio", keep); Prefs.putBool("expPrioDone", true); Diag.count("exp.prio_$keep")
+                Diag.note("exp.prio", String.format(Locale.US, "as fast as possible %.1f s · realtime %.1f s -> %s", one / 1000, zero / 1000, if (keep == 0) "realtime" else "as fast as possible"))
+            }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Throwable) { CrashLog.record(e, "exp"); Diag.note("exp.failed", e.javaClass.simpleName)
-            Prefs.putBool("expGopDone", true); Prefs.putBool("expBfDone", true) }
+            Prefs.putBool("expGopDone", true); Prefs.putBool("expBfDone", true); Prefs.putBool("expPrioDone", true) }
         end()
     }
 
