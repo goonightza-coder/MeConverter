@@ -48,6 +48,8 @@ class PausedEx : Exception("paused")
  * playback speed.
  */
 object Fast {
+    /** Finest quantiser the chip may use (own encoder settings). */
+    const val QP_MIN = 18
     /** One way to encode: a codec, with or without the app's own encoder settings (B-frames, keyframe gap, frame rate). */
     data class Way(val mime: String, val tuned: Boolean) {
         fun enc() = "$mime|$tuned"
@@ -150,6 +152,9 @@ object Fast {
             mf.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             mf.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL, 10f)
             mf.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 2)
+            // no finer than QP 18 (HEVC/H.264 scale): below that the chip spends bits on detail nobody sees on a phone,
+            // mostly in easy, still scenes. Chips that do not take it ignore it.
+            if (Build.VERSION.SDK_INT >= 31 && mime != androidx.media3.common.MimeTypes.VIDEO_AV1) mf.setInteger(MediaFormat.KEY_VIDEO_QP_MIN, QP_MIN)
             // full speed, not playback speed (same values Media3 uses)
             mf.setInteger(MediaFormat.KEY_PRIORITY, 1)
             mf.setInteger(MediaFormat.KEY_OPERATING_RATE, if (Build.VERSION.SDK_INT in 31..34 && Build.SOC_MODEL in setOf("SM8550", "SM7450", "SM6450")) 1000 else Int.MAX_VALUE)

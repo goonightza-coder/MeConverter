@@ -16,6 +16,8 @@ import java.util.Locale
 object Quality {
     /** Scores of the pieces compared for the last file (diagnostics). */
     @Volatile var lastSpots = ""
+    /** False once FFmpeg refused the phone model (then the standard model is used). */
+    @Volatile var phoneOk = true
     private fun sec(ms: Long) = String.format(Locale.US, "%.3f", ms / 1000.0)
 
     /** Pieces to compare: the start, and points on the 10-second keyframe grid (cheap to jump to). */
@@ -27,33 +29,56 @@ object Quality {
     }
 
     /** VMAF of out against src for one finished file, or null when it cannot be measured. */
-    suspend fun measure(src: String, out: String, p: Plan, durMs: Long): Double? {
+    /**
+     * The original made smaller the same way the GPU does it (halves by 2×2 averaging, then one plain bilinear step),
+     * so VMAF sees only what the encoder lost. 2.0–2.3 used a sharper (bicubic) reference: at 480p the difference in
+     * scaling alone read as lost quality (VMAF 74–85 on the OnePlus 10T) and the learning kept adding bits.
+     */
+    fun refScale(srcW: Int, srcH: Int, crop: Crop?, w: Int, h: Int): List<String> {
+        var cw = crop?.w ?: srcW; var ch = crop?.h ?: srcH
+        val l = ArrayList<String>()
+        while (cw > w * 2 + 2 && ch > h * 2 + 2) { cw = cw / 2 / 2 * 2; ch = ch / 2 / 2 * 2; l.add("scale=$cw:$ch:flags=area") }
+        l.add("scale=$w:$h:flags=fast_bilinear")
+        return l
+    }
+
+    /**
+     * VMAF of out against src for one finished file, or null when it cannot be measured.
+     * phone = Netflix's model for phone screens (how these videos are watched); legacyRef = the 2.3 reference (tests only).
+     */
+    suspend fun measure(src: String, out: String, p: Plan, durMs: Long, phone: Boolean = true, legacyRef: Boolean = false): Double? {
         if (!Ff.available() || !Ff.has("libvmaf")) return null
         if (p.hdr != "") return null   // HDR source vs its new file: VMAF is made for normal (SDR) pictures
         val oi = try { Probe.read(appCtx, Uri.fromFile(File(out))) } catch (_: Throwable) { return null }
+        val si = try { Probe.read(appCtx, Uri.fromFile(File(src))) } catch (_: Throwable) { return null }
         val w = oi.dw; val h = oi.dh
+        val scale = if (legacyRef) listOf("scale=$w:$h:flags=bicubic") else refScale(si.dw, si.dh, p.crop, w, h)
+        // two levels of FFmpeg escaping: the graph removes one backslash, the filter's options the other
+        val model = if (phone && phoneOk) "model=version=vmaf_v0.6.1\\\\:enable_transform=true:" else ""
         var worst = 101.0
         val each = ArrayList<String>()
         for ((st, len) in spots(durMs)) {
             fun chain(skipOut: Int, skipRef: Int): String {
                 val ref = buildList {
                     p.crop?.let { add("crop=${it.w}:${it.h}:${it.x}:${it.y}") }
-                    add("scale=$w:$h:flags=bicubic"); p.fps?.let { add("fps=" + String.format(Locale.US, "%.3f", it)) }
+                    addAll(scale); p.fps?.let { add("fps=" + String.format(Locale.US, "%.3f", it)) }
                     add("format=yuv420p"); if (skipRef > 0) add("trim=start_frame=$skipRef"); add("settb=1/1000,setpts=N")
                 }.joinToString(",")
                 val dis = (if (skipOut > 0) "trim=start_frame=$skipOut," else "") + "format=yuv420p,settb=1/1000,setpts=N"
-                return "[0:v]$dis[d];[1:v]$ref[r];[d][r]libvmaf=n_subsample=2:n_threads=2"
+                return "[0:v]$dis[d];[1:v]$ref[r];[d][r]libvmaf=${model}n_subsample=2:n_threads=2"
             }
             suspend fun vm(c: String) = Ff.run(listOf("-hide_banner", "-nostdin", "-threads", "2", "-ss", sec(st), "-t", sec(len), "-i", out,
                 "-ss", sec(st), "-t", sec(len), "-i", src, "-an", "-sn", "-dn", "-lavfi", c, "-f", "null", "-"), "vmaf").vmaf
-            var v = vm(chain(0, 0)) ?: return null
+            var v = vm(chain(0, 0))
+            if (v == null && model.isNotEmpty()) { phoneOk = false; Diag.count("vmaf.phone_model_failed"); return measure(src, out, p, durMs, false, legacyRef) }
+            if (v == null) return null
             // frames out of step by one (container time rounding) look like bad quality: check both neighbours once
             if (v < Prefs.quality - 12) { val a = vm(chain(1, 0)) ?: 0.0; val b = vm(chain(0, 1)) ?: 0.0
                 if (maxOf(a, b) > v) { Diag.count("vmaf.realigned"); v = maxOf(a, b) } }
             worst = minOf(worst, v); each.add("${st / 1000}s " + String.format(Locale.US, "%.1f", v))
         }
         lastSpots = each.joinToString(" · ")
-        return if (worst > 100.5) null else worst
+        return if (worst > 100.5) null else worst.coerceAtMost(100.0)
     }
 
     /** Measures every waiting file (called by the service next to the converters). Returns when none is left. */
@@ -74,7 +99,11 @@ object Quality {
             if (item != null) {
                 val now = Db.get(item.id) ?: item
                 Db.save(now.copy(vmaf = v ?: -2.0))
-                if (v != null && p != null) Learn.update(p.kind, minOf(p.w, p.h), p.k, v, Prefs.quality.toDouble())
+                if (v != null && p != null) {
+                    Learn.update(p.kind, minOf(p.w, p.h), p.k, v, Prefs.quality.toDouble())
+                    val line = String.format(Locale.US, "%dp %s %.1f (%s)", minOf(p.w, p.h), p.kind, v, lastSpots)
+                    Diag.note("vmaf.files", (listOf(line) + Diag.noteOf("vmaf.files").split(" | ").filter { it.isNotBlank() }).take(5).joinToString(" | "))
+                }
                 Diag.count(if (v != null) "vmaf.measured" else "vmaf.not_measured")
                 onDone(item.id)
             }

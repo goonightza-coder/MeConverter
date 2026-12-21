@@ -16,24 +16,26 @@ import kotlin.math.pow
 object Learn {
     // ---- bits per kind of video and size class of the new picture (480p needs other bits than 1080p)
     fun cls(short: Int) = when { short <= 560 -> "480"; short <= 800 -> "720"; short <= 1200 -> "1080"; else -> "big" }
-    fun k(kind: String, short: Int): Double = Prefs.long("k2_${kind}_${cls(short)}", 1000) / 1000.0
+    // k3: learned with the 2.4 way of measuring (2.3's values were pushed up by a measuring mistake and are not used)
+    fun k(kind: String, short: Int): Double = Prefs.long("k3_${kind}_${cls(short)}", 1000) / 1000.0
 
     /** vmaf measured for a file made with factor kUsed (picture short side `short`). Returns the new factor. */
     fun update(kind: String, short: Int, kUsed: Double, vmaf: Double, target: Double): Double {
         val key = "${kind}_${cls(short)}"
-        val n = Prefs.int("k2n_$key", 0)
+        val n = Prefs.int("k3n_$key", 0)
         // VMAF near the top changes ~4 points per doubling of bits, lower down ~5
         val gap = target + 0.5 - vmaf
         val ideal = kUsed * 2.0.pow(if (gap < 0) gap / 4 else gap / 5)
         val now = k(kind, short)
-        // the first 3 files of a kind go straight to the new value (bigger steps), later ones move halfway (steadier)
-        val next = (if (n < 3) kUsed * (ideal / kUsed).coerceIn(0.6, 1.8) else now * 0.5 + kUsed * (ideal / kUsed).coerceIn(0.7, 1.4) * 0.5).coerceIn(0.3, 3.0)
-        Prefs.putLong("k2_$key", (next * 1000).toLong()); Prefs.putInt("k2n_$key", n + 1)
+        // the first 3 files of a kind go straight to the new value, later ones move halfway (steadier). At most +20 % or
+        // −25 % per file: one odd file can't make every later file much bigger
+        val next = (if (n < 3) kUsed * (ideal / kUsed).coerceIn(0.75, 1.2) else now * 0.5 + kUsed * (ideal / kUsed).coerceIn(0.75, 1.2) * 0.5).coerceIn(0.3, 2.5)
+        Prefs.putLong("k3_$key", (next * 1000).toLong()); Prefs.putInt("k3n_$key", n + 1)
         Diag.count("learn.updates"); Diag.note("learn.$key", String.format(Locale.US, "vmaf %.1f with k %.2f -> k %.2f (n %d)", vmaf, kUsed, next, n + 1))
         return next
     }
     fun summary() = listOf("talk", "screen", "general", "action").joinToString(" ") { kd ->
-        "$kd=" + listOf("480", "720", "1080", "big").joinToString("/") { c -> String.format(Locale.US, "%.2f", Prefs.long("k2_${kd}_$c", 1000) / 1000.0) } }
+        "$kd=" + listOf("480", "720", "1080", "big").joinToString("/") { c -> String.format(Locale.US, "%.2f", Prefs.long("k3_${kd}_$c", 1000) / 1000.0) } }
 
     // ---- how far the encoder lands from the bits asked for (actual / asked), for size limits
     fun ovs(): Double = (Prefs.long("ovs", 1000) / 1000.0).coerceIn(0.7, 2.5)
@@ -56,6 +58,20 @@ object Learn {
         if (Prefs.int("spd_dn_n", 0) >= 3 && Prefs.int("spd_plain_n", 0) >= 3 && b > 0 && a > b * 1.12) {
             Prefs.putBool("dnOk", false); Diag.count("denoise.turned_off_slower"); Diag.note("denoise", "off: ${a / 1000} vs ${b / 1000} ms/Mpx")
         }
+    }
+
+    // ---- two pieces of one long video at once (two encoder sessions)
+    /** Pieces needed before trying (lower in the emulator test). */
+    @Volatile var lanesMin = 5
+    /** Emulator test only: force 1 or 2. */
+    @Volatile var lanesOverride: Int? = null
+    fun pieceLanes(): Int = lanesOverride ?: if (Prefs.int("lanesVer", 0) == BuildConfig.VERSION_CODE) Prefs.int("lanes", 0) else 0
+    /** r1, r2 = seconds of video per second of work, one piece at a time and two together. */
+    fun decideLanes(r1: Double, r2: Double): Int {
+        val k = if (r2 > r1 * 1.15) 2 else 1
+        Prefs.putInt("lanes", k); Prefs.putInt("lanesVer", BuildConfig.VERSION_CODE)
+        Diag.note("lanes", String.format(Locale.US, "one piece %.1fx · two at once %.1fx -> %d at once", r1, r2, k)); Diag.count("lanes.decided_$k")
+        return k
     }
 
     // ---- one or two files at once

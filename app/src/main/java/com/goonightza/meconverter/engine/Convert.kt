@@ -27,6 +27,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
@@ -57,6 +59,8 @@ object Convert {
     /** Videos longer than this are made in pieces of about pieceLenMs (changed by the emulator test only). */
     @Volatile var pieceMaxMs = 90_000L
     @Volatile var pieceLenMs = 60_000L
+    /** Files being converted right now (two pieces at once only when one file runs). */
+    val active = java.util.concurrent.atomic.AtomicInteger(0)
     /** Quick analysis done ahead, while the previous file was encoding (item id → result). */
     val ahead = ConcurrentHashMap<Long, Deferred<Feat?>>()
 
@@ -67,6 +71,7 @@ object Convert {
     suspend fun run(ctx: Context, it: Item, stage: (Stage, Float, String) -> Unit = { s, p, d -> onStage(s, p, d) }): Outcome = withContext(Dispatchers.IO) {
         val tmp = File(ctx.cacheDir, "work${it.id}").apply { deleteRecursively(); mkdirs() }
         val fp = it.fp.ifEmpty { try { Probe.fingerprint(ctx, Uri.parse(it.uri), it.size.takeIf { s -> s > 0 } ?: sizeOf(ctx, Uri.parse(it.uri)), it.durMs) } catch (_: Throwable) { "" } }
+        active.incrementAndGet()
         try {
             val o = body(ctx, it.copy(fp = fp), tmp, stage).copy(fp = fp)
             Work.drop(ctx, it.id); o
@@ -74,7 +79,7 @@ object Convert {
         catch (e: CancellationException) { throw e }   // paused, stopped or killed: finished pieces stay for next time
         catch (e: Throwable) { CrashLog.record(e, "convert"); Diag.count("convert.fail"); Work.drop(ctx, it.id)
             Outcome("failed", t("เกิดข้อผิดพลาด: ", "Error: ") + (e.message ?: e.javaClass.simpleName).take(80), fp = fp) }
-        finally { tmp.deleteRecursively(); ahead.remove(it.id) }
+        finally { active.decrementAndGet(); tmp.deleteRecursively(); ahead.remove(it.id) }
     }
 
     /**
@@ -199,8 +204,8 @@ object Convert {
             val list = Fast.ways(plan.codec).let { l -> if (way in l) l else listOf(way) + l }
             var wi = list.indexOf(way); var failedFrom: Fast.Way? = null
             // the next piece is cut (file copy, CPU) while the chip encodes the current one
-            val cuts = HashMap<Int, Deferred<File?>>()
-            fun cutAsync(i: Int) = cuts.getOrPut(i) { async(Dispatchers.IO) { cut(src, b[i], counts[i], info.fps, File(dir, "seg_%03d.mp4".format(Locale.US, i))) } }
+            val cuts = ConcurrentHashMap<Int, Deferred<File?>>()
+            fun cutAsync(i: Int): Deferred<File?> = cuts.computeIfAbsent(i) { async(Dispatchers.IO) { cut(src, b[i], counts[i], info.fps, File(dir, "seg_%03d.mp4".format(Locale.US, i))) } }
             suspend fun encodeAll(): Boolean {
                 var i = 0
                 while (i < n) {
@@ -245,6 +250,48 @@ object Convert {
                 return true
             }
             val te = System.currentTimeMillis()
+            // ---- two pieces at once on two encoder sessions (long videos), when this phone does that faster
+            val lock = kotlinx.coroutines.sync.Mutex()
+            val live = ConcurrentHashMap<Int, Float>()
+            fun pctAll() = ((j.done.sumOf { len(it) } + live.entries.sumOf { (len(it.key) * it.value).toLong() }) / durUs.toDouble()).toFloat().coerceIn(0f, 1f)
+            suspend fun one(i: Int) {
+                while (true) {
+                    val fin = File(dir, pieceName(i)); if (i in j.done && fin.exists()) return
+                    val kb = (j.crfs.getOrElse(i) { j.crf0 } * Planner.codecFactor(way.mime) / Planner.codecFactor(plan.codec)).toInt()
+                    val part = File(dir, "piece_%03d.part.mp4".format(Locale.US, i))
+                    val label = t("ช่วง ${i + 1}/$n · 2 ช่วงพร้อมกัน · ", "Part ${i + 1}/$n · 2 at once · ") + Caps.name(way.mime) + " · $kb kbps"
+                    try {
+                        val input = Uri.fromFile(cutAsync(i).await() ?: throw IllegalStateException("cut failed"))
+                        (0 until n).firstOrNull { it !in j.done && it != i && !cuts.containsKey(it) }?.let { cutAsync(it) }
+                        Fast.piece(ctx, input, info, plan, way, kb * 1000L, part) { f -> live[i] = f; onStage(Stage.ENCODE, pctAll(), label) }
+                        if (!part.exists() || part.length() < 200 || !part.renameTo(fin)) throw IllegalStateException("piece not written")
+                        cuts.remove(i); File(dir, "seg_%03d.mp4".format(Locale.US, i)).delete()
+                        lock.withLock { j = j.copy(done = j.done + i, ts = System.currentTimeMillis()); j = j.copy(pct = pctAll()); Db.saveJob(j) }
+                        live.remove(i); return
+                    } catch (e: PausedEx) { part.delete(); live.remove(i); Diag.count("pause.piece_redo"); gate(0) }
+                    catch (e: Throwable) { part.delete(); live.remove(i); throw e }
+                }
+            }
+            suspend fun lanes(list: List<Int>, k: Int) = coroutineScope {
+                val q = ArrayDeque(list)
+                repeat(k) { launch { while (true) { val i = synchronized(q) { q.removeFirstOrNull() } ?: break; one(i) } } }
+            }
+            val pending = (0 until n).filter { !(it in j.done && File(dir, pieceName(it)).exists()) }
+            if (n >= 3 && pending.size >= 2 && active.get() <= 1 && plan.hdr != "keep") {
+                try {
+                    var k = Learn.pieceLanes()
+                    var rest = pending
+                    if (k == 0 && pending.size >= Learn.lanesMin) {
+                        // measured once on this phone: 2 pieces one at a time, then 2 together
+                        val a2 = rest.take(2); val t1 = System.currentTimeMillis(); lanes(a2, 1); val w1 = System.currentTimeMillis() - t1
+                        val b2 = rest.drop(2).take(2); val t2 = System.currentTimeMillis(); lanes(b2, 2); val w2 = System.currentTimeMillis() - t2
+                        k = Learn.decideLanes(a2.sumOf { len(it) } / 1000.0 / w1.coerceAtLeast(1), b2.sumOf { len(it) } / 1000.0 / w2.coerceAtLeast(1))
+                        rest = rest.drop(4)
+                    }
+                    if (k == 2 && rest.isNotEmpty()) { Diag.count("lanes.used"); lanes(rest, 2) }
+                } catch (e: CancellationException) { throw e }
+                catch (e: Throwable) { CrashLog.record(e, "lanes"); Diag.count("lanes.fail") }   // the one-at-a-time pass below finishes (and handles failures)
+            }
             if (!encodeAll()) { aud.cancel(); return@coroutineScope false }
             encMs = System.currentTimeMillis() - te
             val tw = System.currentTimeMillis()
@@ -306,9 +353,9 @@ object Convert {
         val wall = System.currentTimeMillis() - t0
         Diag.count("convert.ok.${Caps.name(way.mime)}"); Diag.time("convert.file", wall)
         // real speed on this phone, last 5 files (numbers only)
-        val line = String.format(Locale.US, "%dp→%dp %.0fs video in %.1fs = %.1fx (encode %.1fs, waited sound %.1fs, analysis %.1fs, %d part%s)",
+        val line = String.format(Locale.US, "%dp→%dp %.0fs video in %.1fs = %.1fx (encode %.1fs, waited sound %.1fs, analysis %.1fs, %d part%s) · %.1f→%.1f MB, %d kbps (asked %d)",
             info.short, minOf(plan.w, plan.h), info.durMs / 1000.0, wall / 1000.0, info.durMs / wall.coerceAtLeast(1).toDouble(), encMs / 1000.0, waitAudio / 1000.0,
-            waitAnalyze / 1000.0, n, if (n > 1) "s" else "")
+            waitAnalyze / 1000.0, n, if (n > 1) "s" else "", info.size / 1e6, out.length() / 1e6, (out.length() * 8 / info.durMs.coerceAtLeast(1)).toInt(), (plan.vBps / 1000 + plan.aKbps).toInt())
         Diag.note("speed.files", (listOf(line) + Diag.noteOf("speed.files").split(" | ").filter { it.isNotBlank() }).take(5).joinToString(" | "))
         val muted = info.aMime != null && plan.audio == "none"
         return Outcome("done", when { muted -> t("ตัดเสียงออก", "Sound removed"); target > 0 && out.length() > target -> t("ใหญ่กว่าขนาดที่ตั้งไว้เล็กน้อย", "Slightly over the size limit"); else -> "" },

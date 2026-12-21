@@ -131,6 +131,7 @@ jobs:
           clip "testsrc2=size=640x360:rate=30:duration=4,hue=h=300" 640 4 3M s.mp4
           clip "testsrc2=size=640x360:rate=30:duration=5,hue=h=160" 660 5 3M m.mp4
           clip "testsrc2=size=640x360:rate=30:duration=5,hue=h=230" 680 5 3M r.mp4
+          clip "testsrc2=size=1920x1080:rate=30:duration=4" 720 4 12M hd.mp4
           # a "new video" for the prompt on Home (big enough to be worth converting)
           clip "testsrc2=size=960x540:rate=30:duration=6,hue=h=40" 700 6 6M n.mp4
           # a video that belongs to another app (pushed by the shell), for deleting the original in the background

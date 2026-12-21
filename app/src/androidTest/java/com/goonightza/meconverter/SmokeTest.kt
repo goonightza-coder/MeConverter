@@ -221,10 +221,12 @@ class SmokeTest {
     private fun piecesSection() {
         // long video in pieces (pieces of 6 s here), each with its own bitrate, joined
         Convert.pieceMaxMs = 8_000; Convert.pieceLenMs = 6_000
+        Learn.lanesMin = 4   // l.mp4 (4 pieces): 2 alone, then 2 together, then decide
         val ts0 = Diag.get("join.via_ts")
         val (lo, _) = convert("l.mp4", "done")
         check("made in pieces", lastLabels.any { it.contains("Part 4/4") }, lastLabels.filter { it.startsWith("Part") }.distinct().joinToString(" | "))
-        log("joined through MPEG-TS: ${Diag.get("join.via_ts") - ts0 > 0}")
+        log("joined through MPEG-TS: ${Diag.get("join.via_ts") - ts0 > 0} · two pieces at once: ${Diag.noteOf("lanes")}")
+        check("two-at-once trial ran on the long clip", Diag.noteOf("lanes").isNotEmpty())
         if (lo.status == "done") { val src = Probe.read(ctx, Db.recent(5).first { it.name == "test_l.mp4" }.let { Uri.parse(it.uri) }).path
             val nf = frames(Probe.read(ctx, Uri.parse(lo.outUri)).path); val sf = frames(src)
             check("pieces keep every frame", nf.substringBefore(' ') == sf.substringBefore(' '), "new $nf · source $sf")
@@ -244,6 +246,8 @@ class SmokeTest {
                 } catch (e: Throwable) { log("diag tuned=$tuned failed: $e") }
             }
         }
+        // from here two pieces at once (forced), so pause, kill and resume are checked on that path too
+        Learn.lanesOverride = 2
         // pause in the middle of a piece: that piece is made again, finished pieces stay
         val (id2, _) = row("l2.mp4", "test_l2_pause.mp4")
         val d2 = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).async { Convert.run(ctx, Db.get(id2)!!) { s, p, _ -> curS = s; curP = p } }
@@ -265,12 +269,31 @@ class SmokeTest {
         val o3 = runBlocking { Convert.run(ctx, Db.get(id3)!!) }; store(id3, o3)
         check("resumed without redoing finished pieces", o3.status == "done" && Diag.get("resume.piece_skipped") > before, "${o3.status} ${o3.reason} skipped ${Diag.get("resume.piece_skipped") - before}")
         if (o3.status == "done") { val oi = Probe.read(ctx, Uri.parse(o3.outUri)); val si = Probe.read(ctx, u3)
-            check("resumed file has the full length", kotlin.math.abs(oi.durMs - si.durMs) <= 700, "${oi.durMs} vs ${si.durMs}") }
+            check("resumed file has the full length", kotlin.math.abs(oi.durMs - si.durMs) <= 700, "${oi.durMs} vs ${si.durMs}")
+            val nf = frames(oi.path); val sf = frames(si.path)
+            check("two pieces at once keep every frame", nf.substringBefore(' ') == sf.substringBefore(' '), "new $nf · source $sf · used ${Diag.get("lanes.used")}") }
+        Learn.lanesOverride = null; Learn.lanesMin = 5
         Convert.pieceMaxMs = 90_000; Convert.pieceLenMs = 60_000
     }
 
     /** Quality measured for every finished file, learning, speed numbers. */
     private fun qualitySection() {
+        // the measuring itself: a 1080p clip made 512×288 by the GPU at a very high bitrate is nearly perfect, so VMAF must
+        // say so. 2.3's sharper reference read the GPU's (softer) scaling as lost quality.
+        runBlocking {
+            val u = add("hd.mp4", "diag_hd.mp4"); val info = Probe.read(ctx, u)
+            val p = Planner.make(info, null).copy(w = 512, h = 288, fps = null, crop = null, denoise = 0f)
+            val f = File(ctx.cacheDir, "diag_hd_out.mp4")
+            try {
+                com.goonightza.meconverter.engine.Fast.piece(ctx, u, info, p, com.goonightza.meconverter.engine.Fast.Way(p.codec, false), 20_000_000, f) { }
+                val old = Quality.measure(info.path, f.path, p, info.durMs, phone = false, legacyRef = true)
+                val std = Quality.measure(info.path, f.path, p, info.durMs, phone = false)
+                val ph = Quality.measure(info.path, f.path, p, info.durMs, phone = true)
+                log("VMAF of a near-perfect 512x288: 2.3 way ${old?.let { f1(it) }} · new reference ${std?.let { f1(it) }} · + phone model ${ph?.let { f1(it) }} · phone model used ${Quality.phoneOk}")
+                check("new reference reads near-perfect as near-perfect", std != null && old != null && std >= old && std >= 90, "2.3 ${old} · new ${std}")
+                check("phone model works", Quality.phoneOk && ph != null && std != null && ph >= std - 0.5, "phone ${ph} std ${std}")
+            } catch (e: Throwable) { check("VMAF calibration", false, e.toString()) }
+        }
         measureAll()
         val vm = Db.recent(50).filter { it.status == "done" && it.name.startsWith("test_") }
         log("last spots: ${Quality.lastSpots}")
