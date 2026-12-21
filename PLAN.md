@@ -140,3 +140,12 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
   original and failed only at the very end). A wrong piece counts as a failure of the encoder settings: the file is made
   the next way (own settings → Media3's), and the phone remembers it. Notes: piece.length, verify.dur now shows picture and sound lengths.
 - Quick analysis is capped at 8 s (one file took ~35 s); slow files leave an analyze.slow note (size, fps, codec, keyframe spacing).
+
+## 2.7
+- The 2.5/2.6 failure was the original, not the encoder: a file cut short by an editing app kept 108 s of cut-off frames.
+  Pieces now count only frames inside the length the original plays; a piece whose part of the original is itself the
+  wrong length is cut again by time and made again with the same settings (only a piece that is wrong although its part
+  was right blames the encoder). 2.6's wrong "own settings off" is undone once (fix27). Notes: source.beyond_end, source.keyframes.
+- Analysis: hard 8 s limit (readers run outside, never waited for); if Android's reader has under 2 frames after 4 s,
+  FFmpeg reads keyframes only (brightness and black bars). analyze.slow shows the first-frame time.
+- Two pieces at once: any gain over 5% counts; measured once per phone (lanes2), not again each version.

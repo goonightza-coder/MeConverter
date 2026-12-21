@@ -222,6 +222,9 @@ class App : Application() {
         appCtx = this
         CrashLog.install(this); NativeStep.init(this)
         Prefs.init(this); Diag.init(this)
+        // 2.6 blamed its own encoder settings for a piece that was too long because of the original (frames an editing app
+        // had cut off): that is undone once, so the phone uses the app's settings again
+        if (!Prefs.bool("fix27", false)) { Prefs.putBool("tunedOk", true); Prefs.putBool("fix27", true) }
         com.goonightza.meconverter.engine.Jobs.paused = Prefs.paused
         appScope.launchSafe("start") {
             // a new process means no converter is running: a file left "running" by a killed run waits in the queue again

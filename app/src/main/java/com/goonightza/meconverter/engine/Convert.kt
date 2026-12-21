@@ -103,52 +103,51 @@ object Convert {
             if (b.size == 1) return listOf(0L) to emptyList()
             // frames per piece: from its keyframe up to the next piece's keyframe, in file order
             ex.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-            val counts = IntArray(b.size); var k = 0
+            // only frames inside the length the original plays: a file cut short by a gallery or editor app (without making
+            // it again) can keep the cut-off frames, marked not to be shown (OnePlus 10T, 2.5/2.6: 108 s extra at the end)
+            val counts = IntArray(b.size); var k = 0; var syncN = 0; var beyond = 0; var maxT = 0L
             while (ex.sampleTime >= 0) {
+                val st = ex.sampleTime
                 val sync = ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
-                if (sync && k + 1 < b.size && ex.sampleTime >= b[k + 1] - 1000) k++
-                counts[k]++
+                if (st >= d) { beyond++; maxT = maxOf(maxT, st) }
+                else { if (sync) syncN++; if (sync && k + 1 < b.size && st >= b[k + 1] - 1000) k++; counts[k]++ }
                 if (!ex.advance()) break
             }
+            if (beyond > 0) { Diag.count("source.beyond_end"); Diag.note("source.beyond_end", "$beyond frames up to ${maxT / 1000} ms past the end (${d / 1000} ms) left out") }
+            Diag.note("source.keyframes", "$syncN keyframes in ${d / 1_000_000} s (every ~${String.format(Locale.US, "%.1f", d / 1e6 / syncN.coerceAtLeast(1))} s)")
             return b to counts.toList()
         } catch (e: Throwable) { CrashLog.record(e, "pieces"); return listOf(0L) to emptyList() } finally { ex.release() }
     }
 
     private fun sec(us: Long) = String.format(Locale.US, "%.6f", us / 1e6)
 
-    /** Emulator test only: the length check of this piece fails once (to check the way back). */
+    /** Emulator test only: the encoded piece looks wrong once (the encoder is blamed). */
     @Volatile var testBadPiece: Int? = null
+    /** Emulator test only: the piece and its part of the original look too long once (the original is blamed). */
+    @Volatile var testLongSource: Int? = null
 
     /** Length of a file's picture track (µs), 0 if unknown. */
     private fun videoUs(f: File): Long = try { val ex = MediaExtractor(); try { ex.setDataSource(f.path)
         (0 until ex.trackCount).map { ex.getTrackFormat(it) }.firstOrNull { it.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
             ?.takeIf { it.containsKey(MediaFormat.KEY_DURATION) }?.getLong(MediaFormat.KEY_DURATION) ?: 0L } finally { ex.release() } } catch (_: Throwable) { 0L }
 
-    /**
-     * Every piece must be as long as its part of the original, checked as soon as it is made (2.5 on the OnePlus 10T:
-     * a joined file came out 108 s too long and failed only at the end). A wrong piece counts as a failure of the
-     * encoder settings used, so the file is made again the next way and that way is remembered as not working.
-     */
-    private fun checkPiece(f: File, i: Int, wantUs: Long, fps: Float, way: Fast.Way, last: Boolean) {
-        var got = videoUs(f)
-        if (testBadPiece == i) { testBadPiece = null; got = wantUs + 10_000_000 }
+    /** A piece as long as its part of the original (the last may end a little early: the original's length counts its sound too). */
+    private fun lengthOk(got: Long, wantUs: Long, fps: Float, last: Boolean): Boolean {
         val tol = maxOf((3_000_000 / fps.coerceAtLeast(1f)).toLong(), 250_000L) + wantUs / 200
-        // the last piece may end a little early: the original's length counts its sound too, which can run longer
-        if (got <= 0 || got - wantUs > tol || wantUs - got > tol + (if (last) 1_500_000 else 0)) {
-            Diag.count("piece.length_bad")
-            Diag.note("piece.length", "part ${i + 1}: ${got / 1000} ms, expected ${wantUs / 1000} ms · ${Caps.name(way.mime)}${if (way.tuned) " own settings" else " Media3 settings"}")
-            throw IllegalStateException("piece ${i + 1} length ${got / 1000} ms, expected ${wantUs / 1000} ms")
-        }
+        return got > 0 && got - wantUs <= tol && wantUs - got <= tol + (if (last) 1_500_000 else 0)
+    }
     }
 
     /** Cuts piece i out of the original without decoding (it starts on a keyframe): exactly its own frames. */
-    private suspend fun cut(src: String, startUs: Long, frames: Int, fps: Float, seg: File): File? {
+    private suspend fun cut(src: String, startUs: Long, frames: Int, fps: Float, seg: File, limitUs: Long = 0): File? {
         if (seg.exists()) return seg
         val part = File(seg.parentFile, seg.name + ".part")
         // a quarter frame past the keyframe: the seek lands on it even if time stamps round a little differently
         val at = startUs + (250_000 / fps.coerceAtLeast(1f)).toLong()
         val r = Ff.run(listOf("-hide_banner", "-nostdin", "-y", "-ss", sec(at), "-i", src, "-map", "0:v:0", "-c", "copy", "-an", "-sn", "-dn",
-            "-frames:v", "$frames", "-avoid_negative_ts", "make_zero", "-f", "mp4", part.path), "cut")
+            // by time: up to half a frame before the end, so the next part's first frame is not taken too
+            *(if (limitUs > 0) arrayOf("-t", sec(limitUs - (500_000 / fps.coerceAtLeast(1f)).toLong())) else arrayOf("-frames:v", "$frames")),
+            "-avoid_negative_ts", "make_zero", "-f", "mp4", part.path), "cut")
         if (!r.ok || part.length() < 100 || !part.renameTo(seg)) { part.delete(); Diag.count("cut.fail"); return null }
         return seg
     }
@@ -232,7 +231,41 @@ object Convert {
             var wi = list.indexOf(way); var failedFrom: Fast.Way? = null
             // the next piece is cut (file copy, CPU) while the chip encodes the current one
             val cuts = ConcurrentHashMap<Int, Deferred<File?>>()
-            fun cutAsync(i: Int): Deferred<File?> = cuts.computeIfAbsent(i) { async(Dispatchers.IO) { cut(src, b[i], counts[i], info.fps, File(dir, "seg_%03d.mp4".format(Locale.US, i))) } }
+            val timeCut: MutableSet<Int> = ConcurrentHashMap.newKeySet()
+            fun cutAsync(i: Int): Deferred<File?> = cuts.computeIfAbsent(i) { async(Dispatchers.IO) {
+                if (i in timeCut) cut(src, b[i], 0, info.fps, File(dir, "seg_%03d_t.mp4".format(Locale.US, i)), len(i))
+                else cut(src, b[i], counts[i], info.fps, File(dir, "seg_%03d.mp4".format(Locale.US, i))) } }
+            // the next piece is cut (file copy, CPU) while the chip encodes this one
+            fun prefetch(i: Int) { if (n > 1) (0 until n).firstOrNull { it > i && it !in j.done && !cuts.containsKey(it) }?.let { cutAsync(it) } }
+            /**
+             * One piece, its length checked as soon as it is made. Too long or short because its part of the original already
+             * was (frames cut off by an editing app): that part is cut again by time and the piece made again, same settings.
+             * Wrong although its part was right: the encoder is to blame (the caller moves on to the next way).
+             */
+            suspend fun encodeChecked(i: Int, part: File, kb: Int, onF: (Float) -> Unit) {
+                while (true) {
+                    val viaCut = n > 1 || i in timeCut
+                    val input = if (!viaCut) uri else Uri.fromFile(cutAsync(i).await() ?: throw IllegalStateException("cut failed"))
+                    prefetch(i)
+                    Fast.piece(ctx, input, info, plan, way, kb * 1000L, part, onF)
+                    if (!part.exists() || part.length() < 200) throw IllegalStateException("piece not written")
+                    val want = len(i); val last = i == n - 1
+                    var got = videoUs(part); var inUs = if (viaCut) videoUs(File(input.path!!)) else -1L
+                    if (testBadPiece == i) { testBadPiece = null; got = want + 10_000_000 }
+                    if (testLongSource == i) { testLongSource = null; got = want + 10_000_000; inUs = got }
+                    if (lengthOk(got, want, info.fps, last)) return
+                    val inputWrong = inUs < 0 || !lengthOk(inUs, want, info.fps, last)
+                    Diag.count("piece.length_bad")
+                    Diag.note("piece.length", "part ${i + 1}: ${got / 1000} ms, expected ${want / 1000} ms, its part of the original ${if (inUs < 0) "?" else "${inUs / 1000} ms"}" +
+                        (if (i in timeCut) " (cut by time)" else "") + " · ${Caps.name(way.mime)}${if (way.tuned) " own settings" else " Media3 settings"}")
+                    part.delete()
+                    if (inputWrong && i !in timeCut && src.isNotEmpty()) {
+                        timeCut.add(i); cuts.remove(i)?.cancel(); File(dir, "seg_%03d.mp4".format(Locale.US, i)).delete()
+                        Diag.count("piece.cut_by_time"); continue
+                    }
+                    throw IllegalStateException("piece ${i + 1} length ${got / 1000} ms, expected ${want / 1000} ms")
+                }
+            }
             suspend fun encodeAll(): Boolean {
                 var i = 0
                 while (i < n) {
@@ -244,13 +277,9 @@ object Convert {
                     val label = (if (n > 1) t("ช่วง ${i + 1}/$n · ", "Part ${i + 1}/$n · ") else "") + Caps.name(way.mime) + " · $kb kbps"
                     onStage(Stage.ENCODE, pct(i, 0f), label)
                     try {
-                        val input = if (n == 1) uri else Uri.fromFile(cutAsync(i).await() ?: throw IllegalStateException("cut failed"))
-                        (i + 1 until n).firstOrNull { it !in j.done }?.let { cutAsync(it) }
-                        Fast.piece(ctx, input, info, plan, way, kb * 1000L, part) { f -> onStage(Stage.ENCODE, pct(i, f), label) }
-                        if (!part.exists() || part.length() < 200) throw IllegalStateException("piece not written")
-                        checkPiece(part, i, len(i), info.fps, way, i == n - 1)
+                        encodeChecked(i, part, kb) { f -> onStage(Stage.ENCODE, pct(i, f), label) }
                         if (!part.renameTo(fin)) throw IllegalStateException("piece not written")
-                        if (n > 1) { cuts.remove(i); File(dir, "seg_%03d.mp4".format(Locale.US, i)).delete() }
+                        cuts.remove(i); File(dir, "seg_%03d.mp4".format(Locale.US, i)).delete(); File(dir, "seg_%03d_t.mp4".format(Locale.US, i)).delete()
                         failedFrom?.let { ff ->
                             // remember what this phone cannot do, so the next file does not lose time on it
                             if (ff.tuned && !way.tuned && ff.mime == way.mime) { Prefs.putBool("tunedOk", false); Diag.count("learn.tuned_off") }
@@ -290,13 +319,9 @@ object Convert {
                     val part = File(dir, "piece_%03d.part.mp4".format(Locale.US, i))
                     val label = t("ช่วง ${i + 1}/$n · 2 ช่วงพร้อมกัน · ", "Part ${i + 1}/$n · 2 at once · ") + Caps.name(way.mime) + " · $kb kbps"
                     try {
-                        val input = Uri.fromFile(cutAsync(i).await() ?: throw IllegalStateException("cut failed"))
-                        (0 until n).firstOrNull { it !in j.done && it != i && !cuts.containsKey(it) }?.let { cutAsync(it) }
-                        Fast.piece(ctx, input, info, plan, way, kb * 1000L, part) { f -> live[i] = f; onStage(Stage.ENCODE, pctAll(), label) }
-                        if (!part.exists() || part.length() < 200) throw IllegalStateException("piece not written")
-                        checkPiece(part, i, len(i), info.fps, way, i == n - 1)
+                        encodeChecked(i, part, kb) { f -> live[i] = f; onStage(Stage.ENCODE, pctAll(), label) }
                         if (!part.renameTo(fin)) throw IllegalStateException("piece not written")
-                        cuts.remove(i); File(dir, "seg_%03d.mp4".format(Locale.US, i)).delete()
+                        cuts.remove(i); File(dir, "seg_%03d.mp4".format(Locale.US, i)).delete(); File(dir, "seg_%03d_t.mp4".format(Locale.US, i)).delete()
                         lock.withLock { j = j.copy(done = j.done + i, ts = System.currentTimeMillis()); j = j.copy(pct = pctAll()); Db.saveJob(j) }
                         live.remove(i); return
                     } catch (e: PausedEx) { part.delete(); live.remove(i); Diag.count("pause.piece_redo"); gate(0) }

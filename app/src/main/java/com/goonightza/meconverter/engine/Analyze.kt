@@ -6,12 +6,13 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import com.goonightza.meconverter.core.Diag
+import java.io.File
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -97,6 +98,42 @@ object Analyze {
     }
 
     /** One sample: luma of a keyframe and its motion to the frame 2 later, plus black-bar rows/columns. */
+    private fun bars(a: IntArray, w: Int, h: Int): IntArray {
+        fun rowDark(y: Int) = (0 until w).all { a[y * w + it] < 28 }
+        fun colDark(x: Int) = (0 until h).all { a[it * w + x] < 28 }
+        return intArrayOf((0 until h / 3).takeWhile { rowDark(it) }.count(), (0 until h / 3).takeWhile { rowDark(h - 1 - it) }.count(),
+            (0 until w / 3).takeWhile { colDark(it) }.count(), (0 until w / 3).takeWhile { colDark(w - 1 - it) }.count())
+    }
+
+    /**
+     * Brightness and black bars from keyframes only, read by FFmpeg: for files where Android's frame reader hangs
+     * (OnePlus 10T, 2.6: 0 of 6 frames in 12 s). No motion from these (each keyframe is far from the next).
+     */
+    /** Emulator test only: Android's frame reader returns nothing (as on the OnePlus 10T with one file in 2.6). */
+    @Volatile var testNoReader = false
+
+    private suspend fun ffSamples(info: Info, want: Int, sw: Int, sh0: Int): List<Sample> {
+        val sh = sh0 and 1.inv()
+        val step = (info.durMs / 1000.0 / want.coerceAtLeast(1)).coerceAtLeast(1.0)
+        val r = Ff.run(listOf("-hide_banner", "-nostdin", "-skip_frame", "nokey", "-i", info.path, "-an", "-sn", "-dn", "-map", "0:v:0",
+            "-vf", String.format(Locale.US, "select='isnan(prev_selected_t)+gte(t-prev_selected_t,%.2f)',scale=%d:%d,format=yuv420p,cropdetect=limit=28:round=2:reset=1:skip=0,signalstats,metadata=print", step * 0.9, sw, sh),
+            "-fps_mode", "passthrough", "-frames:v", "$want", "-f", "null", "-"), "analyze", keepLines = 600)
+        if (!r.ok) return emptyList()
+        val out = ArrayList<Sample>(); var t = -1L; var y = Double.NaN; val c = IntArray(4) { -1 }
+        fun flush() { if (t >= 0 && !y.isNaN()) out.add(Sample(t, y, sw, sh,
+            if (c.all { it >= 0 }) intArrayOf(c[1], (sh - 1 - c[3]).coerceAtLeast(0), c[0], (sw - 1 - c[2]).coerceAtLeast(0)) else IntArray(4), null))
+            y = Double.NaN; c.fill(-1) }
+        for (l in r.tail.lines()) {
+            Regex("pts_time:([0-9.]+)").find(l)?.let { flush(); t = ((it.groupValues[1].toDoubleOrNull() ?: 0.0) * 1e6).toLong() }
+            fun v(k: String) = Regex("$k=([0-9.]+)").find(l)?.groupValues?.get(1)?.toDoubleOrNull()
+            v("lavfi.signalstats.YAVG")?.let { y = it }
+            v("lavfi.cropdetect.x1")?.let { c[0] = it.toInt() }; v("lavfi.cropdetect.y1")?.let { c[1] = it.toInt() }
+            v("lavfi.cropdetect.x2")?.let { c[2] = it.toInt() }; v("lavfi.cropdetect.y2")?.let { c[3] = it.toInt() }
+        }
+        flush()
+        return out
+    }
+
     private class Sample(val t: Long, val luma: Double, val w: Int, val h: Int, val bars: IntArray, val motion: Double?)
 
     /**
@@ -119,36 +156,37 @@ object Analyze {
         val times = syncs.distinct().filter { it < durUs - 2 * gapUs }.ifEmpty { listOf(0L) }
         val sw = 320; val sh = (320.0 * info.dh / info.dw.coerceAtLeast(1)).toInt().coerceAtLeast(16)
         var done = 0
-        // at most 8 s (2.5 on the OnePlus 10T: one file took ~35 s); what was read by then is enough to plan
+        // hard limit 8 s (2.5/2.6 on the OnePlus 10T: one file took ~35 s, then ~12 s with 0 of 6 frames read). The readers
+        // run outside this scope: a frame read that hangs cannot be interrupted, and the analysis does not wait for it.
         val budget = 8_000L
-        suspend fun samples(ts: List<Long>): List<Sample> {
-            if (ts.isEmpty()) return emptyList()
+        val got = java.util.Collections.synchronizedList(ArrayList<Sample>())
+        val stopF = java.util.concurrent.atomic.AtomicBoolean(false)
+        val firstAt = java.util.concurrent.atomic.AtomicLong(-1L)
+        fun samples(ts: List<Long>) {
+            if (ts.isEmpty() || testNoReader) return
             val mr = MediaMetadataRetriever()
-            return try {
+            try {
                 mr.setDataSource(ctx, info.uri)
                 fun small(t: Long, opt: Int): Pair<IntArray, Int>? = try { mr.getScaledFrameAtTime(t, opt, sw, sh)?.let { b -> val r = luma(b); b.recycle(); r } } catch (_: Throwable) { null }
-                ts.mapNotNull { t ->
-                    currentCoroutineContext().ensureActive()
-                    if (System.currentTimeMillis() - t0 > budget) return@mapNotNull null
-                    val (a, w) = small(t, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: return@mapNotNull null
+                for (t in ts) {
+                    if (stopF.get()) break
+                    val (a, w) = small(t, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: continue
+                    firstAt.compareAndSet(-1L, System.currentTimeMillis() - t0)
+                    if (stopF.get()) break
                     val h = a.size / w
-                    fun rowDark(y: Int) = (0 until w).all { a[y * w + it] < 28 }
-                    fun colDark(x: Int) = (0 until h).all { a[it * w + x] < 28 }
-                    val bars = intArrayOf((0 until h / 3).takeWhile { rowDark(it) }.count(), (0 until h / 3).takeWhile { rowDark(h - 1 - it) }.count(),
-                        (0 until w / 3).takeWhile { colDark(it) }.count(), (0 until w / 3).takeWhile { colDark(w - 1 - it) }.count())
                     val b = small(t + gapUs, MediaMetadataRetriever.OPTION_CLOSEST)
                     val mo = if (b != null && b.first.size == a.size) shift(a, b.first, w, h).third else null
+                    got.add(Sample(t, a.average(), w, h, bars(a, w, h), mo))
                     synchronized(this@Analyze) { done++; onP(done / (times.size + 1f)) }
-                    Sample(t, a.average(), w, h, bars, mo)
                 }
-            } finally { try { mr.release() } catch (_: Throwable) {} }
+            } catch (_: Throwable) {} finally { try { mr.release() } catch (_: Throwable) {} }
         }
         // two readers at once (each decodes on its own), plus the detail frame on a third
         val half = (times.size + 1) / 2
-        val s1 = async(Dispatchers.Default) { samples(times.take(half)) }
-        val s2 = async(Dispatchers.Default) { samples(times.drop(half)) }
-        // outside this scope on purpose: a slow frame read cannot be interrupted, and the analysis must not wait for it
-        val full = com.goonightza.meconverter.core.appScope.async(Dispatchers.Default) {
+        val bg = com.goonightza.meconverter.core.appScope
+        val s1 = bg.launch(Dispatchers.IO) { samples(times.take(half)) }
+        val s2 = bg.launch(Dispatchers.IO) { samples(times.drop(half)) }
+        val full = bg.async(Dispatchers.IO) {
             val mr = MediaMetadataRetriever()
             try {
                 mr.setDataSource(ctx, info.uri)
@@ -161,13 +199,22 @@ object Analyze {
                 val part = Bitmap.createBitmap(bmp, (bmp.width - cw) / 2, (bmp.height - ch) / 2, cw, ch); bmp.recycle()
                 val (p, w) = luma(part); part.recycle(); val h = p.size / w
                 doubleArrayOf(noise(p, w, h) * (if (big) 1.8 else 1.0), flatShare(p, w, h), detail(p, w, h))
-            } finally { try { mr.release() } catch (_: Throwable) {} }
+            } catch (_: Throwable) { null } finally { try { mr.release() } catch (_: Throwable) {} }
         }
-        val all = s1.await() + s2.await()
+        // Android's frame reader gets half the time; if it has (almost) nothing by then, FFmpeg reads keyframes only
+        withTimeoutOrNull(budget / 2) { s1.join(); s2.join() }
+        var viaFf = false
+        if (got.size < 2 && info.path.isNotEmpty() && File(info.path).canRead()) {
+            val more = withTimeoutOrNull(budget - (System.currentTimeMillis() - t0) - 300) { ffSamples(info, times.size, sw, sh) }
+            if (!more.isNullOrEmpty()) { viaFf = true; stopF.set(true); Diag.count("analyze.via_ffmpeg"); synchronized(got) { got.clear(); got.addAll(more) } }
+        }
+        withTimeoutOrNull((budget - (System.currentTimeMillis() - t0)).coerceAtLeast(0)) { s1.join(); s2.join() }
+        stopF.set(true)
+        val all = synchronized(got) { got.toList() }.sortedBy { it.t }
         Diag.time("analyze.samples", System.currentTimeMillis() - t0)
-        // the detail frame: waited for only within the budget (else planned without it)
-        val fd = kotlinx.coroutines.withTimeoutOrNull((budget - (System.currentTimeMillis() - t0)).coerceAtLeast(500)) { full.await() }
-        if (fd == null) { full.cancel(); Diag.count("analyze.detail_timeout") }
+        // the detail frame: waited for only within the limit (else planned without it)
+        val fd = withTimeoutOrNull((budget - (System.currentTimeMillis() - t0)).coerceAtLeast(200)) { full.await() }
+        if (fd == null) Diag.count("analyze.detail_timeout")
         val nz = fd?.get(0) ?: 0.0; val fl = fd?.get(1) ?: 0.0; val dt = fd?.get(2) ?: 1.0
         val fw = all.firstOrNull()?.w ?: 0; val fh = all.firstOrNull()?.h ?: 0
         var crop: Crop? = null
@@ -185,9 +232,9 @@ object Analyze {
         onP(1f)
         val took = System.currentTimeMillis() - t0
         Diag.time("analyze.quick", took)
-        if (took > 5000) Diag.note("analyze.slow", String.format(Locale.US, "%d ms · %dx%d %.0f fps %s · %d s · %d of %d samples · keyframes %s",
-            took, info.dw, info.dh, info.fps, info.vMime.substringAfter("/"), info.durMs / 1000, all.size, times.size,
-            if (times.size > 1) "every ~" + ((times.zipWithNext { a, b -> b - a }.average()) / 1e6).toInt() + " s apart (sampled)" else "?"))
+        if (took > 5000) Diag.note("analyze.slow", String.format(Locale.US, "%d ms · %dx%d %.0f fps %s · %d s · %d of %d frames%s · first frame %s · detail frame %s",
+            took, info.dw, info.dh, info.fps, info.vMime.substringAfter("/"), info.durMs / 1000, all.size, times.size, if (viaFf) " (FFmpeg keyframes)" else "",
+            if (firstAt.get() >= 0) "${firstAt.get()} ms" else "none", if (fd != null) "yes" else "no"))
         Feat(mo, 0.0, nz, if (all.isNotEmpty()) all.map { it.luma }.average() else 128.0, fl, dt, crop,
             motions.sortedByDescending { it.second }.map { it.first }.ifEmpty { listOf(info.durMs / 2) }, motions.sortedBy { it.first })
     }

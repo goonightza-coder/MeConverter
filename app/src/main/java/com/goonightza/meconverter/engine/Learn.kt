@@ -65,11 +65,13 @@ object Learn {
     @Volatile var lanesMin = 5
     /** Emulator test only: force 1 or 2. */
     @Volatile var lanesOverride: Int? = null
-    fun pieceLanes(): Int = lanesOverride ?: if (Prefs.int("lanesVer", 0) == BuildConfig.VERSION_CODE) Prefs.int("lanes", 0) else 0
+    // measured once per phone (from 2.7), not again with every new version: the measuring itself costs time
+    fun pieceLanes(): Int = lanesOverride ?: Prefs.int("lanes2", 0)
     /** r1, r2 = seconds of video per second of work, one piece at a time and two together. */
     fun decideLanes(r1: Double, r2: Double): Int {
-        val k = if (r2 > r1 * 1.15) 2 else 1
-        Prefs.putInt("lanes", k); Prefs.putInt("lanesVer", BuildConfig.VERSION_CODE)
+        // any clear gain counts (2.6 on the OnePlus 10T: 12.7x vs 14.3x, 12.6% faster, was turned down by a 15% rule)
+        val k = if (r2 > r1 * 1.05) 2 else 1
+        Prefs.putInt("lanes2", k)
         Diag.note("lanes", String.format(Locale.US, "one piece %.1fx · two at once %.1fx -> %d at once", r1, r2, k)); Diag.count("lanes.decided_$k")
         return k
     }

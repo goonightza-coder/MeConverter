@@ -286,6 +286,31 @@ class SmokeTest {
         if (o4.status == "done") { val oi = Probe.read(ctx, Uri.parse(o4.outUri)); val si = Probe.read(ctx, u4)
             check("made-again file has the full length", kotlin.math.abs(oi.durMs - si.durMs) <= 700, "${oi.durMs} vs ${si.durMs}") }
         com.goonightza.meconverter.core.Prefs.putBool("tunedOk", tunedBefore)
+        // a part of the original that is itself too long (frames an editing app cut off, 2.6 on the OnePlus 10T): cut again
+        // by time and made again with the same settings, and the encoder is not blamed
+        val ct0 = Diag.get("piece.cut_by_time"); val way0 = Diag.get("encode.next_way")
+        Convert.testLongSource = 2
+        val (id5, u5) = row("l2.mp4", "test_l2_longsrc.mp4")
+        run { val i5 = Probe.read(ctx, u5); val fp = Probe.fingerprint(ctx, u5, i5.size, i5.durMs)
+            var g = 0; while (g++ < 5) { val d = Db.doneFor(fp) ?: break; Db.save(d.copy(fp = "old_" + d.fp)) } }
+        val o5 = runBlocking { Convert.run(ctx, Db.get(id5)!!) }; store(id5, o5); Convert.testLongSource = null
+        check("too-long part of the original is cut by time", o5.status == "done" && Diag.get("piece.cut_by_time") > ct0 && Diag.get("encode.next_way") == way0,
+            "${o5.status} ${o5.reason} · cut by time ${Diag.get("piece.cut_by_time") - ct0} · next way ${Diag.get("encode.next_way") - way0} · ${Diag.noteOf("piece.length")}")
+        if (o5.status == "done") { val oi = Probe.read(ctx, Uri.parse(o5.outUri)); val si = Probe.read(ctx, u5)
+            check("cut-by-time file has the full length", kotlin.math.abs(oi.durMs - si.durMs) <= 700, "${oi.durMs} vs ${si.durMs}")
+            val nf = frames(oi.path); val sf = frames(si.path)
+            check("cut-by-time file keeps every frame", nf.substringBefore(' ') == sf.substringBefore(' '), "new $nf · source $sf") }
+        log("source notes: ${Diag.noteOf("source.keyframes")} · beyond end: ${Diag.noteOf("source.beyond_end")}")
+        // analysis when Android's frame reader gives nothing: FFmpeg reads keyframes instead, within the time limit
+        runBlocking {
+            val u = add("l.mp4", "an_l.mp4"); val info = Probe.read(ctx, u)
+            val fa = Analyze.quick(ctx, info)
+            val v0 = Diag.get("analyze.via_ffmpeg"); Analyze.testNoReader = true
+            val t0 = System.currentTimeMillis(); val fb = try { Analyze.quick(ctx, info) } finally { Analyze.testNoReader = false }
+            val ms = System.currentTimeMillis() - t0
+            check("analysis falls back to FFmpeg keyframes", Diag.get("analyze.via_ffmpeg") > v0 && kotlin.math.abs(fb.luma - fa.luma) < 20 && ms < 9000,
+                "luma ${f1(fb.luma)} vs ${f1(fa.luma)} · ${ms} ms · crop ${fb.crop} vs ${fa.crop}")
+        }
         Learn.lanesOverride = null; Learn.lanesMin = 5
         Convert.pieceMaxMs = 90_000; Convert.pieceLenMs = 60_000
     }
