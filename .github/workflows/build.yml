@@ -123,10 +123,10 @@ jobs:
           # HDR (HLG, 10-bit HEVC)
           ffmpeg -v error -y -f lavfi -i "testsrc2=size=1280x720:rate=30:duration=4" -f lavfi -i "sine=frequency=380:duration=4:sample_rate=48000" -vf format=yuv420p10le -c:v libx265 -preset ultrafast -b:v 6M \
             -color_primaries bt2020 -color_trc arib-std-b67 -colorspace bt2020nc -x265-params "log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc" -tag:v hvc1 -c:a aac -b:a 128k -ac 2 -shortest $T/h.mp4
-          # longer videos for pieces and resume (the test makes pieces of 6 s)
-          clip "testsrc2=size=320x180:rate=30:duration=20" 420 20 1M l.mp4
-          clip "testsrc=size=320x180:rate=30:duration=20" 460 20 1M l2.mp4
-          clip "testsrc2=size=320x180:rate=30:duration=20,hue=h=120" 520 20 1M l3.mp4
+          # longer videos for pieces and resume (the test makes pieces of 6 s); a keyframe every second, like phone cameras
+          clip "testsrc2=size=320x180:rate=30:duration=20" 420 20 1M l.mp4 -g 30
+          clip "testsrc=size=320x180:rate=30:duration=20" 460 20 1M l2.mp4 -g 30
+          clip "testsrc2=size=320x180:rate=30:duration=20,hue=h=120" 520 20 1M l3.mp4 -g 30
           clip "testsrc2=size=640x360:rate=30:duration=4,hue=h=300" 640 4 3M s.mp4
           # a "new video" for the prompt on Home (big enough to be worth converting)
           clip "testsrc2=size=960x540:rate=30:duration=6,hue=h=40" 700 6 6M n.mp4

@@ -66,10 +66,10 @@ object Fast {
     }
 
     /**
-     * One piece [fromUs, toUs) of the video (whole video when fromUs = 0 and toUs = null), picture only, to out.
-     * bps = bits per second for this piece.
+     * One whole input (the video, or one piece of it cut at keyframes), picture only, to out. bps = bits per second.
+     * Pieces are cut beforehand instead of clipped here: clipping between keyframes lost frames at the piece edges.
      */
-    suspend fun piece(ctx: Context, info: Info, p: Plan, way: Way, fromUs: Long, toUs: Long?, bps: Long, out: File, onP: (Float) -> Unit) = withContext(Dispatchers.Main) {
+    suspend fun piece(ctx: Context, input: android.net.Uri, info: Info, p: Plan, way: Way, bps: Long, out: File, onP: (Float) -> Unit) = withContext(Dispatchers.Main) {
         NativeStep.run("encode_hw") {
             val fx = ArrayList<Effect>()
             // drop frames first: fewer frames for everything after it
@@ -78,10 +78,7 @@ object Fast {
                 fx.add(Crop(c.x / W * 2 - 1, (c.x + c.w) / W * 2 - 1, 1 - (c.y + c.h) / H * 2, 1 - c.y / H * 2)) }
             fx.add(Presentation.createForWidthAndHeight(p.w, p.h, Presentation.LAYOUT_SCALE_TO_FIT))
             if (p.denoise > 0f && p.hdr == "") fx.add(Denoise(p.denoise))
-            val mi = MediaItem.Builder().setUri(info.uri).apply {
-                if (fromUs > 0 || toUs != null) setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionUs(fromUs)
-                    .apply { if (toUs != null) setEndPositionUs(toUs) }.build())
-            }.build()
+            val mi = MediaItem.fromUri(input)
             val em = EditedMediaItem.Builder(mi).setRemoveAudio(true).setEffects(Effects(emptyList(), fx)).build()
             val enc = Enc(ctx, bps.toInt().coerceAtLeast(100_000), p.fps ?: info.fps, way.tuned)
             val dec = DefaultDecoderFactory.Builder(ctx.applicationContext).setShouldConfigureOperatingRate(true).setEnableDecoderFallback(true).build()

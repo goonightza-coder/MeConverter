@@ -75,11 +75,50 @@ object Convert {
         finally { tmp.deleteRecursively(); ahead.remove(it.id) }
     }
 
-    /** Where each piece starts (microseconds). Short videos = one piece; longer = about a minute each, edges between frames. */
-    private fun pieces(info: Info): List<Long> {
-        if (info.durMs <= pieceMaxMs) return listOf(0L)
-        val n = kotlin.math.ceil(info.durMs.toDouble() / pieceLenMs).toInt(); val d = info.durMs * 1000; val f = info.fps.toDouble()
-        return (0 until n).map { i -> if (i == 0) 0L else { val k = (d.toDouble() * i / n * f / 1e6).toLong(); ((k + 0.5) * 1e6 / f).toLong() } }
+    /**
+     * Where each piece starts (microseconds) and how many frames it has. Short videos = one piece; longer = about a
+     * minute each, starting on a keyframe of the original, so a piece can be cut out without decoding and holds exactly
+     * its own frames.
+     */
+    private fun pieces(ctx: Context, info: Info): Pair<List<Long>, List<Int>> {
+        if (info.durMs <= pieceMaxMs) return listOf(0L) to emptyList()
+        val n = kotlin.math.ceil(info.durMs.toDouble() / pieceLenMs).toInt(); val d = info.durMs * 1000
+        val ex = MediaExtractor()
+        try {
+            ex.setDataSource(ctx, info.uri, null)
+            val vt = (0 until ex.trackCount).first { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
+            ex.selectTrack(vt)
+            val b = arrayListOf(0L)
+            for (i in 1 until n) {
+                ex.seekTo(d * i / n, MediaExtractor.SEEK_TO_CLOSEST_SYNC); val st = ex.sampleTime
+                if (st > b.last() + 2_000_000 && st < d - 2_000_000) b.add(st)
+            }
+            if (b.size == 1) return listOf(0L) to emptyList()
+            // frames per piece: from its keyframe up to the next piece's keyframe, in file order
+            ex.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            val counts = IntArray(b.size); var k = 0
+            while (ex.sampleTime >= 0) {
+                val sync = ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
+                if (sync && k + 1 < b.size && ex.sampleTime >= b[k + 1] - 1000) k++
+                counts[k]++
+                if (!ex.advance()) break
+            }
+            return b to counts.toList()
+        } catch (e: Throwable) { CrashLog.record(e, "pieces"); return listOf(0L) to emptyList() } finally { ex.release() }
+    }
+
+    private fun sec(us: Long) = String.format(Locale.US, "%.6f", us / 1e6)
+
+    /** Cuts piece i out of the original without decoding (it starts on a keyframe): exactly its own frames. */
+    private suspend fun cut(src: String, startUs: Long, frames: Int, fps: Float, seg: File): File? {
+        if (seg.exists()) return seg
+        val part = File(seg.parentFile, seg.name + ".part")
+        // a quarter frame past the keyframe: the seek lands on it even if time stamps round a little differently
+        val at = startUs + (250_000 / fps.coerceAtLeast(1f)).toLong()
+        val r = Ff.run(listOf("-hide_banner", "-nostdin", "-y", "-ss", sec(at), "-i", src, "-map", "0:v:0", "-c", "copy", "-an", "-sn", "-dn",
+            "-frames:v", "$frames", "-avoid_negative_ts", "make_zero", "-f", "mp4", part.path), "cut")
+        if (!r.ok || part.length() < 100 || !part.renameTo(seg)) { part.delete(); Diag.count("cut.fail"); return null }
+        return seg
     }
 
     /** Bits for each piece (kbps): calm parts get less, busy parts more, the same total as one bitrate for the whole video. */
@@ -130,16 +169,17 @@ object Convert {
         val dir = job?.let { File(it.dir) } ?: Work.dirFor(ctx, item)
         var src = info.path.takeIf { it.isNotEmpty() && File(it).canRead() } ?: ""
         val srcReadable = src.isNotEmpty()
-        if (src.isEmpty() && plan.audio != "none") {
-            // a file the app cannot read by path (shared from another app): copied once for the sound
+        val (b0, c0) = job?.let { jb -> jb.bounds to jb.vmafs.map { it.toInt() } } ?: pieces(ctx, info)
+        if (src.isEmpty() && (plan.audio != "none" || b0.size > 1)) {
+            // a file the app cannot read by path (shared from another app): copied once for the sound and the pieces
             val f = File(dir, "src.bin")
             if (!f.exists()) { val p = File(dir, "src.part"); ctx.contentResolver.openInputStream(uri)?.use { i -> p.outputStream().use { o -> i.copyTo(o, 1 shl 20) } }; p.renameTo(f) }
             src = f.path
         }
-        val b = job?.bounds ?: pieces(info)
+        val b = b0; val counts = c0
         if (job == null) {
             val kb = pieceKbps(plan, feat, b, info.durMs)
-            job = Job(item.id, dir.path, Planner.enc(plan) + "|" + way.enc(), (plan.vBps / 1000).toInt(), 0.0, b, kb, emptyList(), emptySet(), 0f,
+            job = Job(item.id, dir.path, Planner.enc(plan) + "|" + way.enc(), (plan.vBps / 1000).toInt(), 0.0, b, kb, counts.map { it.toDouble() }, emptySet(), 0f,
                 System.currentTimeMillis(), "v2", 0, item.fp)
             Db.saveJob(job)
         }
@@ -154,6 +194,9 @@ object Convert {
             fun pct(i: Int, frac: Float) = ((j.done.sumOf { len(it) } + len(i) * frac) / durUs.toDouble()).toFloat().coerceIn(0f, 1f)
             val list = Fast.ways(plan.codec).let { l -> if (way in l) l else listOf(way) + l }
             var wi = list.indexOf(way); var failedFrom: Fast.Way? = null
+            // the next piece is cut (file copy, CPU) while the chip encodes the current one
+            val cuts = HashMap<Int, Deferred<File?>>()
+            fun cutAsync(i: Int) = cuts.getOrPut(i) { async(Dispatchers.IO) { cut(src, b[i], counts[i], info.fps, File(dir, "seg_%03d.mp4".format(Locale.US, i))) } }
             suspend fun encodeAll(): Boolean {
                 var i = 0
                 while (i < n) {
@@ -165,8 +208,11 @@ object Convert {
                     val label = (if (n > 1) t("ช่วง ${i + 1}/$n · ", "Part ${i + 1}/$n · ") else "") + Caps.name(way.mime) + " · $kb kbps"
                     onStage(Stage.ENCODE, pct(i, 0f), label)
                     try {
-                        Fast.piece(ctx, info, plan, way, b[i], b.getOrNull(i + 1), kb * 1000L, part) { f -> onStage(Stage.ENCODE, pct(i, f), label) }
+                        val input = if (n == 1) uri else Uri.fromFile(cutAsync(i).await() ?: throw IllegalStateException("cut failed"))
+                        (i + 1 until n).firstOrNull { it !in j.done }?.let { cutAsync(it) }
+                        Fast.piece(ctx, input, info, plan, way, kb * 1000L, part) { f -> onStage(Stage.ENCODE, pct(i, f), label) }
                         if (!part.exists() || part.length() < 200 || !part.renameTo(fin)) throw IllegalStateException("piece not written")
+                        if (n > 1) { cuts.remove(i); File(dir, "seg_%03d.mp4".format(Locale.US, i)).delete() }
                         failedFrom?.let { ff ->
                             // remember what this phone cannot do, so the next file does not lose time on it
                             if (ff.tuned && !way.tuned && ff.mime == way.mime) { Prefs.putBool("tunedOk", false); Diag.count("learn.tuned_off") }
@@ -204,13 +250,16 @@ object Convert {
             val got = (0 until n).sumOf { File(dir, pieceName(it)).length() }
             if (asked > 0) Learn.overshoot(got.toDouble() / asked)
             // size limit: if the encoder still overshot, the picture is made once more with fewer bits (at most twice)
-            var tries = 0
-            while (target > 0 && out.length() > target * 1.03 && tries < 2) {
+            var tries = 0; var prev = Long.MAX_VALUE
+            while (target > 0 && out.length() > target * 1.03 && tries < 3) {
                 tries++; Diag.count("target.redo")
                 val ab = a?.length() ?: 0L
                 val f = ((target * 0.95 - ab - 20_000) / (out.length() - ab).coerceAtLeast(1).toDouble()).coerceIn(0.2, 0.97)
+                // fewer bits did not make it smaller (the encoder's floor): a smaller picture instead
+                if (out.length() > prev * 0.9) { plan = plan.copy(w = (plan.w * 3 / 4) / 2 * 2, h = (plan.h * 3 / 4) / 2 * 2); Diag.count("target.smaller_picture") }
+                prev = out.length()
                 j.done.forEach { File(dir, pieceName(it)).delete() }
-                j = j.copy(crfs = j.crfs.map { (it * f).toInt().coerceAtLeast(60) }, done = emptySet(), pct = 0f); Db.saveJob(j)
+                j = j.copy(plan = Planner.enc(plan) + "|" + way.enc(), crfs = j.crfs.map { (it * f).toInt().coerceAtLeast(60) }, done = emptySet(), pct = 0f); Db.saveJob(j)
                 onStage(Stage.ENCODE, 0f, t("ปรับให้ไม่เกินขนาดที่ตั้งไว้", "Fitting the size limit"))
                 if (!encodeAll()) return@coroutineScope false
                 if (!join(ctx, dir, n, a, way, uri, out)) return@coroutineScope false
