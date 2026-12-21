@@ -8,6 +8,7 @@ import android.os.Build
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -108,7 +109,7 @@ fun CompareScreen(id: Long, act: Act, onBack: () -> Unit) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Box(Modifier.fillMaxWidth().aspectRatio(16f / 10).clip(RoundedCornerShape(18.dp)).background(Color(0xFF24324A))
                 .pointerInput(Unit) { detectHorizontalDragGestures { ch, _ -> pos = (ch.position.x / size.width).coerceIn(0.02f, 0.98f) } }
-                .pointerInput(Unit) { androidx.compose.foundation.gestures.detectTapGestures(onDoubleTap = { _ -> if (it.origTrashed == 0) act.go(Scr.Full(it.id)) }) }
+                .pointerInput(Unit) { detectTapGestures(onDoubleTap = { _ -> if (it.origTrashed == 0) act.go(Scr.Full(it.id)) }) }
                 .semantics { contentDescription = t("ภาพเทียบต้นฉบับกับไฟล์ใหม่", "Original and new file compared") }
                 .drawWithContent { drawContent(); if (a != null && b != null) drawLine(INK, Offset(size.width * pos, 0f), Offset(size.width * pos, size.height), 2.dp.toPx()) }) {
                 b?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
