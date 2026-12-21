@@ -62,7 +62,8 @@ object Planner {
         val bw = crop?.w ?: info.dw; val bh = crop?.h ?: info.dh; val short = minOf(bw, bh).coerceAtLeast(2)
         // resolution: never above the setting; lower when the picture holds less detail than its size
         var eff = short
-        if (feat != null && short > 720) { if (feat.detail < 0.18) eff = (short * 0.5).toInt() else if (feat.detail < 0.28) eff = (short * 0.7).toInt() }
+        // 720p too (2.9): forwarded and enlarged clips hold far less than their size, and fewer pixels are also faster
+        if (feat != null && short >= 700) { if (feat.detail < 0.18) eff = (short * 0.5).toInt() else if (feat.detail < 0.28) eff = (short * 0.7).toInt() }
         var tShort = if (o.res) minOf(short, Prefs.maxShort, eff.coerceAtLeast(480)) else short
         // frame rate: 30 is enough unless the picture moves fast; slow-motion (100+ fps) is kept as filmed
         var outFps: Float? = if (o.fps && info.fps > 32f && info.fps < 100f && kind != "action") 30f else null
@@ -79,7 +80,8 @@ object Planner {
         val audio: String; val ak: Int
         if (info.aMime == null || o.mute || Prefs.muteAll) { audio = "none"; ak = 0 } else {
             val opus = Prefs.opusOk
-            val base = if (info.aChannels >= 2) (if (target0 >= 95) 64 else if (target0 <= 90) 40 else 48) else (if (target0 >= 95) 32 else if (target0 <= 90) 20 else 24)
+            // Opus: 32 kbps stereo sounds right on a phone (2.9; was 48)
+            val base = if (info.aChannels >= 2) (if (target0 >= 95) 48 else if (target0 <= 90) 28 else 32) else (if (target0 >= 95) 32 else if (target0 <= 90) 20 else 24)
             val kb = if (opus) base else base * 3 / 2 + 16
             val aacIn = info.aMime.contains("mp4a")
             if (!o.audio || (aacIn && info.aBitrate in 1..(kb * 1150L))) { audio = "copy"; ak = (info.aBitrate / 1000).toInt().coerceAtLeast(kb) }

@@ -3,6 +3,7 @@ package com.goonightza.meconverter.ui
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -19,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import com.goonightza.meconverter.core.Db
 import com.goonightza.meconverter.core.Item
 import com.goonightza.meconverter.core.Prefs
+import com.goonightza.meconverter.core.launchSafe
 import com.goonightza.meconverter.core.mb
 import com.goonightza.meconverter.core.t
 import com.goonightza.meconverter.engine.ConvertService
@@ -39,6 +41,9 @@ fun QueueScreen(act: Act) {
     var saved by remember { mutableLongStateOf(0L) }
     var work by remember { mutableStateOf<List<com.goonightza.meconverter.core.Job>>(emptyList()) }
     var askClear by remember { mutableStateOf(false) }
+    // long-press selection: waiting files (taken out of the queue) and recent entries (taken out of the list)
+    var sel by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var askCancel by remember { mutableStateOf<Pair<Long, String>?>(null) }
     LaunchedEffect(tick, Jobs.running, Jobs.paused) { withContext(Dispatchers.IO) { queued = Db.queued(); recent = Db.recent(30); doneAll = Db.count("done"); saved = Db.savedBytes(); work = Db.jobs() } }
     // unfinished work while nothing runs (paused, stopped, or closed by the phone): one tap carries on
     val old = if (!Jobs.running || Jobs.paused) work else emptyList()
@@ -47,9 +52,21 @@ fun QueueScreen(act: Act) {
     val left = queued.filter { it.status == "queued" }
     val total = Jobs.doneThisRun + queued.size
     val etaMs = (left.sumOf { it.durMs } * Library.speed()).toLong()
+    // entries still at work (quality being measured, original waiting to be trashed or replaced) stay until that is done
+    fun busy(i: Item) = i.vmaf == -1.0 || i.origTrashed == 2 || i.origTrashed == 3
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
-        item {
+        if (sel.isNotEmpty()) item {
+            Header(t("เลือกแล้ว ${sel.size} รายการ", "${sel.size} selected")) {
+                Ghost(t("ยกเลิก", "Cancel")) { sel = emptySet() }
+                Primary(t("ลบ", "Remove"), Ic.trash, modifier = Modifier.width(104.dp)) {
+                    val ids = sel; val q = left.filter { it.id in ids }; val r = recent.filter { it.id in ids }
+                    sel = emptySet()
+                    com.goonightza.meconverter.core.appScope.launchSafe("queue.remove") {
+                        q.forEach { Work.drop(ctx, it.id); Db.delete(it.id) }; Db.hide(r.map { it.id }); Jobs.tick++ }
+                }
+            }
+        } else item {
             Header(t("คิวงาน", "Queue")) {
                 when {
                     Jobs.paused -> Ghost(t("ทำต่อ", "Resume"), Ic.play, AC) { act.startQueue() }
@@ -102,7 +119,8 @@ fun QueueScreen(act: Act) {
                     val pausedJob = work.firstOrNull()
                     SlotCard(true, pausedJob?.let { names[it.itemId] } ?: "", t("กดทำต่อแล้วไปต่อจากช่วงที่เสร็จแล้ว", "Resume carries on from the finished parts"), pausedJob?.pct ?: 0f, null)
                 } else active.forEach { sl ->
-                    SlotCard(Jobs.paused, sl.name, if (Jobs.paused) t("กดทำต่อแล้วไปต่อจากช่วงที่เสร็จแล้ว", "Resume carries on from the finished parts") else sl.detail.ifEmpty { " " }, sl.pct, sl.stage)
+                    SlotCard(Jobs.paused, sl.name, if (Jobs.paused) t("กดทำต่อแล้วไปต่อจากช่วงที่เสร็จแล้ว", "Resume carries on from the finished parts") else sl.detail.ifEmpty { " " }, sl.pct, sl.stage,
+                        onCancel = if (sl.itemId > 0) ({ askCancel = sl.itemId to sl.name }) else null)
                 }
                 if (active.size == 2) Txt(t("บีบ 2 ไฟล์พร้อมกัน (เครื่องนี้ทำแบบนี้ได้เร็วกว่า)", "2 files at once (faster on this phone)"), 12, MUT)
             }
@@ -111,12 +129,20 @@ fun QueueScreen(act: Act) {
         if (left.isNotEmpty()) item {
             Row(Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Txt(t("รอคิว ${left.size}", "Waiting ${left.size}"), 14, w = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                if (!Jobs.running) Txt(t("ล้างคิว", "Clear"), 13, MUT, modifier = Modifier.clickable { if (work.isEmpty()) { Db.clearQueue(true); Jobs.tick++ } else askClear = true }.padding(8.dp))
+                // the file being converted now is not affected (it has its own cancel button)
+                Txt(t("ล้างคิว", "Clear"), 13, MUT, modifier = Modifier.clickable { if (work.none { w -> left.any { it.id == w.itemId } }) { Db.clearQueue(true); Jobs.tick++ } else askClear = true }.padding(8.dp))
             }
         }
-        items(left.take(5), key = { "q${it.id}" }) { ItemRow(it, null) }
-        if (recent.isNotEmpty()) item { Txt(t("ล่าสุด", "Recent"), 14, w = FontWeight.SemiBold, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 4.dp)) }
-        items(recent, key = { "r${it.id}" }) { ItemRow(it) { if (it.status == "done") act.go(Scr.Compare(it.id)) } }
+        items(left, key = { "q${it.id}" }) { item -> Selectable(item.id in sel, { sel = if (item.id in sel) sel - item.id else sel + item.id }, { sel = sel + item.id }, sel.isNotEmpty(), null) { ItemRow(item, null) } }
+        if (recent.isNotEmpty()) item {
+            Row(Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Txt(t("ล่าสุด", "Recent"), 14, w = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Txt(t("ล้างทั้งหมด", "Clear all"), 13, MUT, modifier = Modifier.clickable {
+                    val ids = recent.filter { !busy(it) }.map { it.id }; com.goonightza.meconverter.core.appScope.launchSafe("recent.clear") { Db.hide(ids); Jobs.tick++ } }.padding(8.dp))
+            }
+        }
+        items(recent, key = { "r${it.id}" }) { item -> Selectable(item.id in sel, { sel = if (item.id in sel) sel - item.id else sel + item.id }, { sel = sel + item.id }, sel.isNotEmpty(),
+            if (item.status == "done") ({ act.go(Scr.Compare(item.id)) }) else null, enabled = !busy(item)) { ItemRow(item, null) } }
     }
     // clearing the queue: unfinished work is only deleted when the user says so
     if (askClear) androidx.compose.material3.AlertDialog(onDismissRequest = { askClear = false }, containerColor = CARD,
@@ -124,10 +150,22 @@ fun QueueScreen(act: Act) {
         text = { Txt(t("มีงานที่ทำค้างไว้ ${work.size} รายการ (${mb(work.sumOf { Work.size(java.io.File(it.dir)) })}) จะเก็บไว้ทำต่อ หรือลบทิ้งด้วย",
             "${work.size} videos are partly done (${mb(work.sumOf { Work.size(java.io.File(it.dir)) })}). Keep them to resume later, or delete them too?"), 14, SUB) },
         confirmButton = { androidx.compose.material3.TextButton(onClick = { Db.clearQueue(false); askClear = false; Jobs.tick++ }) { Txt(t("เก็บงานค้างไว้", "Keep unfinished"), 14, AC) } },
-        dismissButton = { androidx.compose.material3.TextButton(onClick = { work.forEach { Work.drop(ctx, it.itemId) }; Db.clearQueue(true); askClear = false; Jobs.tick++ }) { Txt(t("ลบทั้งหมด", "Delete all"), 14, WARNINK) } })
+        dismissButton = { androidx.compose.material3.TextButton(onClick = { work.filter { w -> left.any { it.id == w.itemId } }.forEach { Work.drop(ctx, it.itemId) }; Db.clearQueue(true); askClear = false; Jobs.tick++ }) { Txt(t("ลบทั้งหมด", "Delete all"), 14, WARNINK) } })
+    askCancel?.let { (id, name) -> androidx.compose.material3.AlertDialog(onDismissRequest = { askCancel = null }, containerColor = CARD,
+        title = { Txt(t("ยกเลิกไฟล์นี้", "Cancel this file"), 18, w = FontWeight.Bold) },
+        text = { Txt(t("$name จะออกจากคิว และงานที่บีบไปแล้วของไฟล์นี้จะถูกลบ วิดีโอต้นฉบับไม่ถูกแตะ แอปจะไปทำไฟล์ถัดไป",
+            "$name leaves the queue and its work so far is deleted. The original video is not touched; the next file starts."), 14, SUB) },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = { ConvertService.cancelFile(ctx, id); askCancel = null }) { Txt(t("ยกเลิกไฟล์นี้", "Cancel it"), 14, WARNINK) } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = { askCancel = null }) { Txt(t("ทำต่อ", "Keep going"), 14, SUB) } }) }
 }
 
-@Composable private fun SlotCard(paused: Boolean, name: String, detail: String, pct: Float, st: Stage?) {
+/** A row that can be selected by a long press (then by a tap), or opened by a tap when nothing is selected. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable fun Selectable(on: Boolean, toggle: () -> Unit, start: () -> Unit, selecting: Boolean, open: (() -> Unit)?, enabled: Boolean = true, content: @Composable () -> Unit) =
+    Box(Modifier.fillMaxWidth().background(if (on) ACBG else Color.Transparent).combinedClickable(
+        onClick = { if (selecting) { if (enabled) toggle() } else open?.invoke() }, onLongClick = { if (enabled) start() })) { content() }
+
+@Composable private fun SlotCard(paused: Boolean, name: String, detail: String, pct: Float, st: Stage?, onCancel: (() -> Unit)? = null) {
     Card(bg = if (paused) Color(0xFF1B1F27) else CARD) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f)) {
@@ -144,6 +182,7 @@ fun QueueScreen(act: Act) {
                     Txt((if (done) "✓ " else "") + label, 11, if (now) BG else if (done) ACINK else MUT, if (now) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1) }
             }
         } }
+        onCancel?.let { c -> Txt(t("ยกเลิกไฟล์นี้", "Cancel this file"), 13, WARNINK, modifier = Modifier.clickable(onClick = c).padding(vertical = 6.dp)) }
     }
 }
 

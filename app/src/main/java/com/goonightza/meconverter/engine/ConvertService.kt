@@ -44,7 +44,8 @@ class Slot {
     var stage by mutableStateOf<Stage?>(null)
     var pct by mutableFloatStateOf(0f)
     var detail by mutableStateOf("")
-    fun clear() { name = ""; stage = null; pct = 0f; detail = "" }
+    var itemId by mutableLongStateOf(0L)
+    fun clear() { name = ""; stage = null; pct = 0f; detail = ""; itemId = 0L }
 }
 
 /** What the queue is doing right now, for the screens (Compose state). */
@@ -79,6 +80,8 @@ object Jobs {
  */
 class ConvertService : Service() {
     private var job: Job? = null
+    /** Files being converted now (item id → its work), so one of them can be cancelled alone. */
+    private val files = java.util.concurrent.ConcurrentHashMap<Long, Job>()
     private var wake: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -95,6 +98,10 @@ class ConvertService : Service() {
             // stop: the queue and every finished piece stay; the piece in progress is redone next time
             "stop" -> { Prefs.putBool("queueActive", false); setPaused(false); Ff.thaw(); job?.cancel(); job = null; Db.requeueRunning(); Diag.count("queue.stop"); stopNow(); return START_NOT_STICKY }
             "now" -> { Jobs.override = true; Diag.count("queue.convert_now") }
+            // one file cancelled: its work and its queue entry go, the original is not touched, the next file starts
+            "cancel" -> { val id = intent.getLongExtra("id", -1L); val w = files[id]
+                if (w != null) { w.cancel(); appScope.launch { w.join(); Work.drop(this@ConvertService, id); Db.delete(id); Convert.ahead.remove(id)?.cancel(); Diag.count("queue.cancel_file"); Jobs.tick++ } }
+                return START_NOT_STICKY }
             else -> { if (Jobs.paused) Diag.count("queue.resume"); setPaused(false); Ff.thaw(); holdWake() }
         }
         if (job?.isActive != true) job = appScope.launch { loop() }
@@ -139,9 +146,10 @@ class ConvertService : Service() {
     /** One file on one converter. */
     private suspend fun one(slot: Int, item: Item, together: () -> Boolean) {
         val sl = Jobs.slots[slot]
-        sl.name = item.name; sl.stage = Stage.ANALYZE; sl.pct = Db.job(item.id)?.pct ?: 0f; sl.detail = ""; Jobs.tick++
+        sl.name = item.name; sl.stage = Stage.ANALYZE; sl.pct = Db.job(item.id)?.pct ?: 0f; sl.detail = ""; sl.itemId = item.id; Jobs.tick++
         val t0 = System.currentTimeMillis(); var tog = together()
-        val o = Convert.run(this, item) { s, p, d -> sl.stage = s; sl.pct = p; if (d.isNotEmpty()) sl.detail = d; tog = tog && together(); notifyStage(item.name, s, p) }
+        val o = try { Convert.run(this, item) { s, p, d -> sl.stage = s; sl.pct = p; if (d.isNotEmpty()) sl.detail = d; tog = tog && together(); notifyStage(item.name, s, p) } }
+            catch (e: CancellationException) { sl.clear(); Jobs.tick++; throw e }
         val wall = System.currentTimeMillis() - t0
         val now = Db.get(item.id) ?: item
         // sound left out by the "all files" setting: noted on the file, so its original is kept
@@ -199,7 +207,7 @@ class ConvertService : Service() {
                         if (busy[s]?.isActive == true) continue
                         if (s == 1 && busy[0]?.isActive != true) continue
                         val item = Db.claimNext() ?: break
-                        busy[s] = launch { one(s, item) { busy.count { it?.isActive == true } == 2 } }
+                        busy[s] = launch { try { one(s, item) { busy.count { it?.isActive == true } == 2 } } finally { files.remove(item.id) } }.also { files[item.id] = it }
                         prepareNext()
                     }
                     if (busy.none { it?.isActive == true } && Db.nextQueued() == null) break
@@ -207,6 +215,8 @@ class ConvertService : Service() {
                 }
                 // last files' quality, then done
                 startQa(); qa?.join()
+                // the phone's one-time keyframe test, only now that nothing waits (never delays a file)
+                if (Db.nextQueued() == null) try { Experiment.runIfReady() } catch (e: CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "exp") }
             }
             Prefs.putBool("queueActive", false)
             notifyDone()
@@ -287,6 +297,9 @@ class ConvertService : Service() {
     }
 
     companion object {
+        fun cancelFile(ctx: Context, itemId: Long) {
+            ctx.startForegroundService(Intent(ctx, ConvertService::class.java).setAction("cancel").putExtra("id", itemId))
+        }
         fun start(ctx: Context = appCtx, action: String? = null) {
             val i = Intent(ctx, ConvertService::class.java).apply { this.action = action }
             ctx.startForegroundService(i)

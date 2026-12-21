@@ -191,8 +191,6 @@ private fun ComparePlayer(it: Item, frameMs: Long, onBack: () -> Unit) {
                 IconBtn(Ic.chev, t("เดินหน้าหนึ่งเฟรม", "Next frame")) { step(1) }
                 IconBtn(Ic.refresh, t("ขนาดปกติ", "Reset zoom")) { scale = 1f; off = Offset.Zero }
             }
-            if (!landscape) Txt(t("ลากเส้นกลาง · ถ่างสองนิ้วเพื่อซูม · แตะสองครั้งกลับขนาดปกติ · หมุนจอได้", "Drag the line · pinch to zoom · double tap to reset · turn the phone for landscape"), 12, MUT,
-                modifier = Modifier.align(Alignment.CenterHorizontally))
         }
     }
 }

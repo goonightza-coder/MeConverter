@@ -313,6 +313,34 @@ class SmokeTest {
             check("analysis falls back to FFmpeg keyframes", Diag.get("analyze.via_ffmpeg") > v0 && kotlin.math.abs(fb.luma - fa.luma) < 20 && ms < 9000,
                 "luma ${f1(fb.luma)} vs ${f1(fa.luma)} · ${ms} ms · crop ${fb.crop} vs ${fa.crop}")
         }
+        // three pieces at once (forced here): every frame kept, full length
+        run {
+            Learn.lanesOverride = 3
+            val (id6, u6) = row("l3.mp4", "test_l3_three.mp4")
+            run { val i6 = Probe.read(ctx, u6); val fp = Probe.fingerprint(ctx, u6, i6.size, i6.durMs)
+                var g = 0; while (g++ < 5) { val d = Db.doneFor(fp) ?: break; Db.save(d.copy(fp = "old_" + d.fp)) } }
+            val o6 = runBlocking { Convert.run(ctx, Db.get(id6)!!) }; store(id6, o6)
+            if (o6.status == "done") { val oi = Probe.read(ctx, Uri.parse(o6.outUri)); val si = Probe.read(ctx, u6)
+                check("three pieces at once keep every frame", frames(oi.path).substringBefore(' ') == frames(si.path).substringBefore(' ') && kotlin.math.abs(oi.durMs - si.durMs) <= 700,
+                    "${frames(oi.path)} vs ${frames(si.path)} · ${oi.durMs} vs ${si.durMs} · used ${Diag.get("lanes.used_3")}") }
+            else check("three pieces at once", false, "${o6.status} ${o6.reason}")
+        }
+        // a still screen: found from the stored frame sizes alone, and such pieces made with fewer frames at full length
+        run {
+            val u = add("st.mp4", "still_st.mp4"); val si = Probe.read(ctx, u)
+            val f = Convert.staticFps(si.path, listOf(0L, 6_000_000L, 12_000_000L), si.durMs * 1000, 30f)
+            check("still screen found from frame sizes", f.all { it != null && it <= 10f }, "$f")
+            Learn.lanesOverride = 1; Convert.testStaticPieces = setOf(1, 2)
+            val (id7, u7) = row("l.mp4", "test_l_still.mp4")
+            run { val i7 = Probe.read(ctx, u7); val fp = Probe.fingerprint(ctx, u7, i7.size, i7.durMs)
+                var g = 0; while (g++ < 5) { val d = Db.doneFor(fp) ?: break; Db.save(d.copy(fp = "old_" + d.fp)) } }
+            val o7 = try { runBlocking { Convert.run(ctx, Db.get(id7)!!) } } finally { Convert.testStaticPieces = null }; store(id7, o7)
+            if (o7.status == "done") { val oi = Probe.read(ctx, Uri.parse(o7.outUri))
+                val nf = frames(oi.path).substringBefore(' ').toIntOrNull() ?: 0
+                check("still pieces: fewer frames, full length", nf in 300..460 && kotlin.math.abs(oi.durMs - si.durMs.coerceAtLeast(1)) < 100_000 && kotlin.math.abs(oi.durMs - Probe.read(ctx, u7).durMs) <= 700,
+                    "$nf frames (600 before) · ${oi.durMs} ms") }
+            else check("still pieces", false, "${o7.status} ${o7.reason}")
+        }
         log("first piece measured while the rest is made: ${Diag.noteOf("infile").ifEmpty { "not finished in time (dropped, never waited for)" }} · adjusted ${Diag.get("infile.adjusted")}")
         log("sound: ${Diag.noteOf("audio.channels")} · one channel ${Diag.get("audio.mono")} · speech ${Diag.get("audio.speech")}")
         // calm videos get fewer frames (decided from the analysis numbers)

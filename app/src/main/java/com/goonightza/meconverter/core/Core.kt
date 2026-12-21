@@ -145,6 +145,8 @@ object Prefs {
     fun bool(key: String, def: Boolean) = sp.getBoolean(key, def)
     fun putBool(key: String, v: Boolean) = sp.edit().putBoolean(key, v).apply()
     fun int(key: String, def: Int) = sp.getInt(key, def)
+    fun string(key: String, def: String) = sp.getString(key, def) ?: def
+    fun putString(key: String, v: String) = sp.edit().putString(key, v).apply()
     fun putInt(key: String, v: Int) = sp.edit().putInt(key, v).apply()
     var lastExit: Long
         get() = sp.getLong("lastExit", 0L)
@@ -154,14 +156,23 @@ object Prefs {
 /** Numbers only. No video names, pictures or locations ever go into the report. */
 object Diag {
     private lateinit var sp: SharedPreferences
-    fun init(ctx: Context) { sp = ctx.getSharedPreferences("diag", Context.MODE_PRIVATE) }
+    fun init(ctx: Context) {
+        sp = ctx.getSharedPreferences("diag", Context.MODE_PRIVATE)
+        // counters and timings start again with each new version (a report shows this version only); notes carry the
+        // version they were written by, and the report shows those of this and the previous version
+        if (sp.getInt("ver", 0) != BuildConfig.VERSION_CODE) {
+            val e = sp.edit(); sp.all.keys.filter { it.startsWith("c.") || it.startsWith("t.") }.forEach { e.remove(it) }
+            e.putInt("ver", BuildConfig.VERSION_CODE).apply()
+        }
+    }
+    fun fresh(k: String): Boolean = ::sp.isInitialized && sp.getInt("nv.$k", 0) >= BuildConfig.VERSION_CODE - 1
     @Synchronized fun count(k: String, n: Int = 1) { if (::sp.isInitialized) sp.edit().putInt("c.$k", sp.getInt("c.$k", 0) + n).apply() }
     @Synchronized fun time(k: String, ms: Long) {
         if (::sp.isInitialized) sp.edit().putLong("t.$k.s", sp.getLong("t.$k.s", 0) + ms).putInt("t.$k.n", sp.getInt("t.$k.n", 0) + 1).apply()
     }
     fun get(k: String): Int = if (::sp.isInitialized) sp.getInt("c.$k", 0) else 0
     fun noteOf(k: String): String = if (::sp.isInitialized) sp.getString("n.$k", "") ?: "" else ""
-    fun note(k: String, v: String) { if (::sp.isInitialized) sp.edit().putString("n.$k", v.take(300)).apply() }
+    fun note(k: String, v: String) { if (::sp.isInitialized) sp.edit().putString("n.$k", v.take(300)).putInt("nv.$k", BuildConfig.VERSION_CODE).apply() }
 
     fun readExitReasons(ctx: Context) {
         if (Build.VERSION.SDK_INT < 30) return
@@ -207,12 +218,14 @@ object Diag {
             val n = sp.getInt(k.dropLast(2) + ".n", 1).coerceAtLeast(1); sb.appendLine("  ${k.drop(2).dropLast(2)} ${sp.getLong(k, 0) / n} (n=$n)")
         }
         sb.appendLine("notes")
-        sp.all.filterKeys { it.startsWith("n.") && !it.startsWith("n.exit_") }.toSortedMap().forEach { (k, v) -> sb.appendLine("  ${k.drop(2)}: $v") }
+        sp.all.filterKeys { it.startsWith("n.") && !it.startsWith("n.exit_") && fresh(it.drop(2)) }.toSortedMap().forEach { (k, v) -> sb.appendLine("  ${k.drop(2)}: $v") }
         sb.appendLine("exit reasons")
-        sp.all.filterKeys { it.startsWith("n.exit_") }.toSortedMap().entries.toList().takeLast(8).forEach { (k, v) ->
+        sp.all.filterKeys { it.startsWith("n.exit_") && fresh(it.drop(2)) }.toSortedMap().entries.toList().takeLast(8).forEach { (k, v) ->
             sb.appendLine("  " + SimpleDateFormat("dd/MM HH:mm", Locale.US).format(Date(k.removePrefix("n.exit_").toLongOrNull() ?: 0)) + " $v")
         }
-        val cr = CrashLog.recent(); sb.appendLine("crash reports: ${cr.size}"); cr.forEach { sb.appendLine(it); sb.appendLine("--") }
+        // crash reports of this and the previous version only (older ones were fixed since)
+        val cr = CrashLog.recent().filter { c -> c.lines().firstOrNull()?.substringAfterLast("· ")?.trim()?.toDoubleOrNull()?.let { it >= (BuildConfig.VERSION_NAME.toDoubleOrNull() ?: 0.0) - 0.15 } ?: true }
+        sb.appendLine("crash reports: ${cr.size}"); cr.forEach { sb.appendLine(it); sb.appendLine("--") }
         return sb.toString()
     }
     private fun dirMb(f: File) = f.walkTopDown().filter { it.isFile }.sumOf { it.length() } / 1048576

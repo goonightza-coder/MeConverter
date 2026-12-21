@@ -98,6 +98,15 @@ object Learn {
         return k
     }
 
+    /** Three pieces at once: 0 = not tried yet, 2 = no faster (or refused), 3 = faster. */
+    fun lanes3(): Int = if (lanesOverride == 3) 3 else Prefs.int("lanes3", 0)
+    fun decideLanes3(r2: Double, r3: Double): Int {
+        val k = if (r3 > r2 * 1.05) 3 else 2
+        Prefs.putInt("lanes3", k)
+        Diag.note("lanes3", String.format(Locale.US, "two at once %.1fx · three at once %.1fx -> %d at once", r2, r3, k)); Diag.count("lanes3.decided_$k")
+        return k
+    }
+
     // ---- one or two files at once
     /** Files measured before deciding (lower in the emulator test). */
     @Volatile var minFiles = 2

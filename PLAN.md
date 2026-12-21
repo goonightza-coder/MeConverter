@@ -165,3 +165,16 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - History: long-press to select and remove, clear all (rows hidden, fingerprints and totals kept). DB v4 (hidden).
 - New videos by themselves (setting): JobScheduler content trigger → queue → converter (notification if Android refuses).
 - Biggest saving first: already the queue order (prio = MB saved).
+
+## 2.9
+- Queue: long-press to select waiting files (taken out of the queue) and recent entries (taken out of the list), clear
+  the queue at any time (the running file is not affected), all waiting files shown, "cancel this file" on a running card.
+- Compare player: no help text under the buttons.
+- Report: counters and timings start again with each version; notes and crash reports of this and the previous version only.
+  speed.files "asked" is after the in-file change.
+- Quality all through long videos: every third piece measured (not only the first), down to half the bits when 4+ above target.
+- Still screens: pieces whose stored frames are tiny (repeats) get 10 or 5 fps and fewer bits (screen recordings only).
+- 720p videos with little real detail are made smaller too (504/480p). Opus stereo 32 kbps (was 48).
+- Three pieces at once: tried once per phone, kept if 5 % faster (lanes3).
+- Videos of 12+ minutes in 2-minute pieces.
+- Keyframe spacing test (10 s vs 20 s), once per phone, only when the queue is empty (Experiment, gopS).

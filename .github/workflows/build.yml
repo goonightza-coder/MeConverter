@@ -135,6 +135,8 @@ jobs:
           clip "testsrc2=size=320x180:rate=30:duration=20" 420 20 1M l.mp4 -g 30
           clip "testsrc=size=320x180:rate=30:duration=20" 460 20 1M l2.mp4 -g 30
           clip "testsrc2=size=320x180:rate=30:duration=20,hue=h=120" 520 20 1M l3.mp4 -g 30
+          # a still screen (stored frames that repeat the one before are tiny): pieces get fewer frames
+          clip "color=c=0x303840:size=640x360:rate=30:duration=20" 300 20 200k st.mp4 -g 30
           clip "testsrc2=size=640x360:rate=30:duration=4,hue=h=300" 640 4 3M s.mp4
           clip "testsrc2=size=640x360:rate=30:duration=5,hue=h=160" 660 5 3M m.mp4
           clip "testsrc2=size=640x360:rate=30:duration=5,hue=h=230" 680 5 3M r.mp4
