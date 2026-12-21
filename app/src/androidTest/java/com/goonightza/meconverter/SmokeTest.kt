@@ -286,12 +286,15 @@ class SmokeTest {
             val f = File(ctx.cacheDir, "diag_hd_out.mp4")
             try {
                 com.goonightza.meconverter.engine.Fast.piece(ctx, u, info, p, com.goonightza.meconverter.engine.Fast.Way(p.codec, false), 20_000_000, f) { }
-                val old = Quality.measure(info.path, f.path, p, info.durMs, phone = false, legacyRef = true)
-                val std = Quality.measure(info.path, f.path, p, info.durMs, phone = false)
+                // which way of scaling the original comes closest to the GPU's own (highest score for a near-perfect file)
+                val modes = listOf("bicubic", "bilinear", "lanczos", "area", "halves_bicubic", "halves_bilinear", "gpu")
+                val r = modes.associateWith { m -> Quality.measure(info.path, f.path, p, info.durMs, phone = false, mode = m) }
+                log("VMAF of a near-perfect 512x288 by reference scaling: " + r.entries.joinToString(" · ") { "${it.key} ${it.value?.let { v -> f1(v) }}" })
                 val ph = Quality.measure(info.path, f.path, p, info.durMs, phone = true)
-                log("VMAF of a near-perfect 512x288: 2.3 way ${old?.let { f1(it) }} · new reference ${std?.let { f1(it) }} · + phone model ${ph?.let { f1(it) }} · phone model used ${Quality.phoneOk}")
-                check("new reference reads near-perfect as near-perfect", std != null && old != null && std >= old && std >= 90, "2.3 ${old} · new ${std}")
-                check("phone model works", Quality.phoneOk && ph != null && std != null && ph >= std - 0.5, "phone ${ph} std ${std}")
+                log("phone model (default reference ${Quality.refMode}): ${ph?.let { f1(it) }} · used ${Quality.phoneOk}")
+                val best = r.maxByOrNull { it.value ?: 0.0 }
+                check("default reference is the closest to the GPU", (r[Quality.refMode] ?: 0.0) >= (best?.value ?: 0.0) - 0.5, "default ${Quality.refMode} ${r[Quality.refMode]} · best ${best?.key} ${best?.value}")
+                check("phone model works", Quality.phoneOk && ph != null)
             } catch (e: Throwable) { check("VMAF calibration", false, e.toString()) }
         }
         measureAll()

@@ -34,25 +34,28 @@ object Quality {
      * so VMAF sees only what the encoder lost. 2.0–2.3 used a sharper (bicubic) reference: at 480p the difference in
      * scaling alone read as lost quality (VMAF 74–85 on the OnePlus 10T) and the learning kept adding bits.
      */
-    fun refScale(srcW: Int, srcH: Int, crop: Crop?, w: Int, h: Int): List<String> {
+    fun refScale(srcW: Int, srcH: Int, crop: Crop?, w: Int, h: Int, mode: String = refMode): List<String> {
+        if (mode == "bicubic" || mode == "bilinear" || mode == "lanczos" || mode == "area") return listOf("scale=$w:$h:flags=$mode")
         var cw = crop?.w ?: srcW; var ch = crop?.h ?: srcH
         val l = ArrayList<String>()
         while (cw > w * 2 + 2 && ch > h * 2 + 2) { cw = cw / 2 / 2 * 2; ch = ch / 2 / 2 * 2; l.add("scale=$cw:$ch:flags=area") }
-        l.add("scale=$w:$h:flags=fast_bilinear")
+        l.add("scale=$w:$h:flags=" + when (mode) { "halves_bicubic" -> "bicubic"; "halves_bilinear" -> "bilinear"; else -> "fast_bilinear" })
         return l
     }
+    /** How the original is scaled for comparing (chosen by the emulator test as the closest to the GPU's own scaling). */
+    @Volatile var refMode = "bicubic"
 
     /**
      * VMAF of out against src for one finished file, or null when it cannot be measured.
      * phone = Netflix's model for phone screens (how these videos are watched); legacyRef = the 2.3 reference (tests only).
      */
-    suspend fun measure(src: String, out: String, p: Plan, durMs: Long, phone: Boolean = true, legacyRef: Boolean = false): Double? {
+    suspend fun measure(src: String, out: String, p: Plan, durMs: Long, phone: Boolean = true, legacyRef: Boolean = false, mode: String = refMode): Double? {
         if (!Ff.available() || !Ff.has("libvmaf")) return null
         if (p.hdr != "") return null   // HDR source vs its new file: VMAF is made for normal (SDR) pictures
         val oi = try { Probe.read(appCtx, Uri.fromFile(File(out))) } catch (_: Throwable) { return null }
         val si = try { Probe.read(appCtx, Uri.fromFile(File(src))) } catch (_: Throwable) { return null }
         val w = oi.dw; val h = oi.dh
-        val scale = if (legacyRef) listOf("scale=$w:$h:flags=bicubic") else refScale(si.dw, si.dh, p.crop, w, h)
+        val scale = if (legacyRef) listOf("scale=$w:$h:flags=bicubic") else refScale(si.dw, si.dh, p.crop, w, h, mode)
         // two levels of FFmpeg escaping: the graph removes one backslash, the filter's options the other
         val model = if (phone && phoneOk) "model=version=vmaf_v0.6.1\\\\:enable_transform=true:" else ""
         var worst = 101.0
@@ -70,7 +73,7 @@ object Quality {
             suspend fun vm(c: String) = Ff.run(listOf("-hide_banner", "-nostdin", "-threads", "2", "-ss", sec(st), "-t", sec(len), "-i", out,
                 "-ss", sec(st), "-t", sec(len), "-i", src, "-an", "-sn", "-dn", "-lavfi", c, "-f", "null", "-"), "vmaf").vmaf
             var v = vm(chain(0, 0))
-            if (v == null && model.isNotEmpty()) { phoneOk = false; Diag.count("vmaf.phone_model_failed"); return measure(src, out, p, durMs, false, legacyRef) }
+            if (v == null && model.isNotEmpty()) { phoneOk = false; Diag.count("vmaf.phone_model_failed"); return measure(src, out, p, durMs, false, legacyRef, mode) }
             if (v == null) return null
             // frames out of step by one (container time rounding) look like bad quality: check both neighbours once
             if (v < Prefs.quality - 12) { val a = vm(chain(1, 0)) ?: 0.0; val b = vm(chain(0, 1)) ?: 0.0
