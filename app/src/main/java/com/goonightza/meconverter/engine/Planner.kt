@@ -24,7 +24,8 @@ data class Over(val o: Opts = Opts(), val share: Boolean = false, val target: Lo
 /**
  * How one video is made smaller.
  * codec: MIME type of the encoder chip · vBps: video bits per second · k: the learned factor used (fed back after the
- * quality is measured) · denoise: GPU noise filter strength (0 = off) · hdr: "keep", "sdr" (tone-mapped) or "" (not HDR).
+ * quality is measured) · denoise: GPU noise filter strength (0 = off) · hdr: "" (not HDR), "keep", or made normal:
+ * "sdr" (GPU tone-mapping), "sdr_mc" (decoder tone-mapping), "sdr_raw" (colours read as normal, last resort).
  */
 data class Plan(
     val skip: String?, val codec: String, val w: Int, val h: Int, val fps: Float?, val crop: Crop?, val denoise: Float,
@@ -50,7 +51,8 @@ object Planner {
         val kind = feat?.kind ?: "general"
         val hdrIn = info.hdr != 0
         val sdr = hdrIn && (Prefs.hdrSdr || codec == MimeTypes.VIDEO_H264 || !Prefs.bool("hdrEncOk", true))
-        val hdr = if (!hdrIn) "" else if (sdr) "sdr" else "keep"
+        // HDR → normal: GPU tone-mapping, else the decoder's own, else colours read as normal (what this phone can do is remembered)
+        val hdr = if (!hdrIn) "" else if (!sdr) "keep" else if (Prefs.bool("glToneOk", true)) "sdr" else if (Prefs.bool("mcToneOk", true)) "sdr_mc" else "sdr_raw"
         val crop = if (o.crop) feat?.crop else null
         val bw = crop?.w ?: info.dw; val bh = crop?.h ?: info.dh; val short = minOf(bw, bh).coerceAtLeast(2)
         // resolution: never above the setting; lower when the picture holds less detail than its size
@@ -71,8 +73,8 @@ object Planner {
             if (!o.audio || (aacIn && info.aBitrate in 1..(kb * 1150L))) { audio = "copy"; ak = (info.aBitrate / 1000).toInt().coerceAtLeast(kb) }
             else { audio = if (opus) "opus" else "aac"; ak = kb }
         }
-        val noisy = feat != null && feat.noise >= 2.5
-        val dn = if (o.denoise && noisy && hdr != "keep" && Learn.denoiseOk()) ((feat!!.noise - 1.5) / 6).coerceIn(0.15, 0.6).toFloat() else 0f
+        val noisy = feat != null && feat.noise >= 1.8
+        val dn = if (o.denoise && noisy && hdr == "" && Learn.denoiseOk()) ((feat!!.noise - 1.5) / 6).coerceIn(0.15, 0.6).toFloat() else 0f
         val k = Learn.k(kind)
         fun bpsFor(s: Int, fr: Float): Long {
             val f = s.toDouble() / short
@@ -87,7 +89,8 @@ object Planner {
         var tooSmall = false
         if (target > 0 && info.durMs > 0) {
             // largest file: bits for the whole length, a little room for the container and the encoder's swings
-            val tb = (target * 8 * 0.92 * 1000 / info.durMs - ak * 1000L).toLong()
+            // the encoder's usual overshoot on this phone (learned) is taken off up front
+            val tb = ((target * 8 * 0.92 * 1000 / info.durMs - ak * 1000L) / Learn.ovs()).toLong()
             if (tb < 100_000) tooSmall = true
             else if (tb < vBps) {
                 vBps = tb

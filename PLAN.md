@@ -1,77 +1,68 @@
 # MeConverter plan and status
 
 Package `com.goonightza.meconverter` · minSdk 29 (Android 10) · target/compile 36 · Kotlin + Compose · arm64 only.
-Main test phone: OnePlus 10T (Snapdragon 8+ Gen 1: no AV1 hardware decoder, so AV1 plays through Android's software decoder).
+Main test phone: OnePlus 10T (Snapdragon 8+ Gen 1: hardware HEVC encoder, no AV1 encoder).
 Mockups: https://claude.ai/artifact/WEvvKVHkB1fZ6RXVPJyWpa
 
 ## Build
 - push to main = check build (GitHub's machines; the repo is public, so minutes are free).
 - commit message starting with `release` = GitHub release with the APK and a direct download link.
-- `[test]` in the commit message (or Run workflow) = emulator test: real conversions, service, every screen. Report and
-  screenshots go to the `smoke` branch; build logs to the `ci-log` branch.
-- FFmpeg is built by `.github/scripts/build_ffmpeg.sh` (FFmpeg n7.1.1 LGPL + SVT-AV1 2.3.0 + Opus 1.5.2 + dav1d 1.5.1 +
-  libvmaf 3.0.0) and cached; it is rebuilt only when the script changes.
-- Signing: set secrets KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD before the 2nd release.
-  Without them the APK is signed with a temporary key and later versions cannot install over it.
+- `[test]` in the commit message (or Run workflow) = emulator test in two tiers: `SmokeTest#quick` (FFmpeg, one real
+  conversion with quality measuring, screens) first; `SmokeTest#full` only if quick passes. Report and screenshots go
+  to the `smoke` branch; build logs to the `ci-log` branch.
+- FFmpeg is built by `.github/scripts/build_ffmpeg.sh` (FFmpeg n7.1.1 LGPL + Opus 1.5.2 + dav1d 1.5.1 + libvmaf 3.0.0)
+  and cached; it is rebuilt only when the script changes.
+- Signing: set secrets KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD. Without them the APK is signed with
+  a temporary key and each version must be installed after uninstalling the previous one.
 
-## How it works
-- FFmpeg is a separate program (`libffmpeg.so`), run as a child process: a crash in it never takes the app down.
-- Scan: Android's video list only (no file opened) → candidates, skipped (already small), converted, duplicates
-  (same size + length, then the same fingerprint). Biggest saving first.
-- Per video: Probe (Android's media reader) → Analyse (frames: motion, camera shake, noise, flat areas, real detail,
-  black bars) → Plan (resolution ≤ setting, 30 fps unless fast motion, crop, deshake, denoise / AV1 film grain, audio)
-  → Tune (encode 2–3 pieces of the hardest scenes, VMAF against the source, search the largest CRF that meets the
-  target; the start CRF comes from what worked for similar videos on this phone) → Encode (SVT-AV1 10-bit, preset 6
-  auto / 3 smallest) → Verify (opens, same length, sound kept, this phone has decoders for it) → Save.
-- Fallbacks: AV1 encode fails → plain settings → phone's HEVC chip. Phone can't decode AV1 → HEVC, remembered.
-  Phone can't read Opus in MP4 → sound re-encoded as AAC, remembered.
-- Never converted twice: fingerprint = size + SHA-1 of first and last 64 KB, stored for sources and outputs.
-- Queue: foreground service, started from the screen only. Waits for the charger (setting, smallest mode, night pass),
-  rests when the phone is hot, puts an interrupted file back in the queue. Android 15+ allows about 6 h a day of this
-  work: then it stops and continues next start.
-- Night pass (setting, off by default): while charging, redoes converted files from their original at the smallest
-  setting and keeps the result only if it is smaller. Originals of files waiting for it are not offered for trash.
-- Originals are never deleted by the app: History offers Android's own "move to trash" (restorable for 30 days).
+## 2.0: fast mode only
+The phone should not work for a long time on one file, so 2.0 keeps only the fast way: the phone's own encoder chip.
+AV1 on the CPU (auto / smallest modes), the night pass and the test-before-encode step are gone. Rule for every
+change: never slower, only faster or smaller.
 
-## Emulator test (API 34, ARM code through translation), 20/12/2026: ALL PASS
-- 960×540 30 fps H.264 4.8 MB → AV1 451 KB, VMAF 93.0 (CRF 48 found in 5 tries).
-- 1280×720 60 fps shaky + noisy 9.4 MB → AV1 30 fps, stabilised, 349 KB, VMAF 93.1 (CRF 54).
-- Already-small file skipped (BPP 0.019); same content under another name skipped (fingerprint); duplicate set found;
-  fast mode (HEVC chip) through the queue service: 1.6 MB → 435 KB; every screen opened.
+How a file is made:
+1. Skip check from the file's own numbers (no frame opened): too short, already small, already HEVC/AV1 at a low bitrate.
+2. Quick look (frames at keyframes only): motion, noise, flat areas, real detail, black bars. For the next file this
+   runs on the CPU while the chip encodes the current one.
+3. Plan: resolution ≤ setting (480/720/1080/1440/keep) and lower when the picture holds less detail; 30 fps unless fast
+   motion; bars cut; bitrate = model (kind of video × resolution × quality target) × the learned factor; optional size
+   limit (bitrate fitted to the size, resolution lowered if each pixel would get too few bits).
+4. Encode with Media3: decoder chip → GPU (drop frames, crop, resize, noise filter in one pass) → encoder chip. Decoder
+   and encoder run at full speed (operating rate / priority). The app's own encoder settings: B-frames, keyframe every
+   10 s, real output frame rate; if the chip refuses them, Media3's settings; if a codec fails, the next one
+   (AV1 chip → HEVC chip → H.264 chip). What fails once is remembered.
+5. Videos over 90 s are made in pieces of about 1 minute, each with its own bitrate from the motion in it (same total).
+   Pause stops the piece being made (it is made again on resume); finished pieces stay, also after the app is killed.
+6. Sound by FFmpeg on the CPU at the same time as the picture: Opus (AAC if the phone cannot read Opus in MP4, original
+   if already small).
+7. Join without re-encoding; only the date and place of the original are kept. Pieces whose encoder set-up data differ
+   go through MPEG-TS so each keeps its own.
+8. Check: opens on this phone, same length, sound kept, a frame decodes. Save, read back.
+9. Quality (VMAF on a few 2-second pieces) measured by the CPU while the chip works on the next file. The learned
+   factor for that kind of video moves toward the target. History shows the score for every file. The original goes to
+   the trash (setting) only after this, and never when the score is clearly under the target.
 
-## Done in 1.0 (emulator-tested; not yet tested on a real phone)
-Home (scan, saving estimate, mode, biggest wins, pick a video), AI analysis screen (switches with per-switch savings,
-real VMAF test), queue, history + before/after compare, settings (night pass, charging only, save location incl.
-SD card, quality target, max resolution, language), duplicates, diagnostics (copy report).
+Speed choices measured on the phone:
+- Two files at once: after a few files one at a time, a few in pairs; kept only if pairs are 15 % faster in total.
+- GPU noise filter: turned off by itself if files with it convert >12 % slower per pixel.
 
-## 1.1
-- Pause / resume without losing anything: pause freezes FFmpeg in place (SIGSTOP), resume continues from the same frame.
-  Fast (HEVC) mode finishes the current file, then pauses. The paused state survives an app restart.
-- Resumable after the app is killed, the phone restarts or Android's daily limit: AV1 is made in pieces of about one
-  minute (videos over 90 s); every finished piece is recorded, so at most the piece in progress is redone. Pieces are
-  joined with the sound at the end and the result is checked as before.
-- Unfinished work folder: Android/media/com.goonightza.meconverter/งานค้าง/<id>_<name>/ (visible in the Files app,
-  .nomedia keeps it out of the gallery, removed by Android on uninstall). Deleted when the file is done; leftovers are
-  cleaned at app start; clearing the queue asks keep/delete; paused over 7 days → card to resume or delete;
-  Settings → Unfinished work lists them with size.
-- Per-part quality: each one-minute part of a long video gets its own CRF (tested; never below the whole-video CRF,
-  at most 8 above), so calm parts are squeezed harder.
-- Waits by itself when free space is short, when the battery is below 20 % (not charging, until 25 %) and when hot.
-- Delete the original when done (setting, off by default): only after the new file passed every check and was saved
-  and read back; never for skipped/failed files; after the night pass when that is on. Moved to Android's trash
-  (30 days). With "Media management" allowed it happens without a dialog; otherwise the app asks once for all of
-  them while it is open. History: restore originals from the trash.
+Other:
+- No charger needed. Settings: only while charging (off), rest below 20 % / 10 % / never, "Convert now" button while
+  waiting. A very hot phone always rests.
+- Convert and share: share a video to MeConverter → converted first in the queue → share sheet opens (or a
+  notification when the app is in the background). Largest file setting for it (no limit / 10 / 25 / 50 MB).
+- New videos since last time: Home asks "convert them now?".
+- HDR kept by default (if the chip cannot, made normal and remembered); setting to always make it normal.
 
-- SVT-AV1 crash fallback: on the emulator SVT-AV1's fast ARM code crashes (SIGSEGV) on 720×1280 10-bit only (probe,
-  20/12/2026: 1080×1920, 1920×1080, 1280×720, 1000×562, 360×640 fine; SVT-AV1 2.3 and 3.1 behave the same; `asm=c`
-  works). When SVT-AV1 crashes, the app retries that video with `asm=c` (slower) before falling back to HEVC.
-  Counter `svt.crash_to_c` in the report shows whether this happens on a real phone.
+## Emulator test
+(results of the 2.0 run go here)
 
-## Not in 1.0
-- Different CRF per scene inside one video: since 1.1 per one-minute part (not per scene cut).
+## Not done (and why)
+- CQ (constant quality) encoder mode: Media3 offers only VBR/CBR, and VBR keeps the size predictable for the learning
+  and the size limit.
+- HDR quality is not measured (VMAF is for normal video).
 - Removing duplicate frames (FFmpeg's mpdecimate is GPL-only).
-- HDR10 mastering metadata and Dolby Vision are not carried over (HDR transfer and colours are).
-- AV2 (no phone can play it yet).
+- HDR10 mastering metadata and Dolby Vision are not carried over.
 
 ## Working rule (owner)
 - When a diagnostics report or problem comes in: only collect and list the defects (cause, impact, proposed fix).

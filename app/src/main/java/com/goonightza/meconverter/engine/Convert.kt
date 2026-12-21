@@ -154,43 +154,68 @@ object Convert {
             fun pct(i: Int, frac: Float) = ((j.done.sumOf { len(it) } + len(i) * frac) / durUs.toDouble()).toFloat().coerceIn(0f, 1f)
             val list = Fast.ways(plan.codec).let { l -> if (way in l) l else listOf(way) + l }
             var wi = list.indexOf(way); var failedFrom: Fast.Way? = null
-            var i = 0
-            while (i < n) {
-                val fin = File(dir, pieceName(i))
-                if (i in j.done && fin.exists()) { Diag.count("resume.piece_skipped"); i++; continue }
-                val kb = (j.crfs.getOrElse(i) { j.crf0 } * Planner.codecFactor(way.mime) / Planner.codecFactor(plan.codec)).toInt()
-                gate((plan.estBytes * len(i) / durUs.coerceAtLeast(1)).coerceAtLeast(5_000_000) * 2 + 100_000_000)
-                val part = File(dir, "piece_%03d.part.mp4".format(Locale.US, i))
-                val label = (if (n > 1) t("ช่วง ${i + 1}/$n · ", "Part ${i + 1}/$n · ") else "") + Caps.name(way.mime) + " · $kb kbps"
-                onStage(Stage.ENCODE, pct(i, 0f), label)
-                try {
-                    Fast.piece(ctx, info, plan, way, b[i], b.getOrNull(i + 1), kb * 1000L, part) { f -> onStage(Stage.ENCODE, pct(i, f), label) }
-                    if (!part.exists() || part.length() < 200 || !part.renameTo(fin)) throw IllegalStateException("piece not written")
-                    failedFrom?.let { ff ->
-                        // remember what this phone cannot do, so the next file does not lose time on it
-                        if (ff.tuned && !way.tuned && ff.mime == way.mime) { Prefs.putBool("tunedOk", false); Diag.count("learn.tuned_off") }
-                        if (ff.mime == MimeTypes.VIDEO_AV1 && way.mime != MimeTypes.VIDEO_AV1) { Prefs.putBool("av1hw", false); Diag.count("learn.av1_off") }
-                        failedFrom = null }
-                    j = j.copy(done = j.done + i, pct = pct(i, 1f), ts = System.currentTimeMillis()); Db.saveJob(j); i++
-                } catch (e: PausedEx) { part.delete(); Diag.count("pause.piece_redo"); gate(0) }
-                catch (e: CancellationException) { part.delete(); throw e }
-                catch (e: Throwable) {
-                    part.delete(); CrashLog.record(e, "encode"); Diag.count("encode.fail")
-                    if (plan.hdr == "keep") { Prefs.putBool("hdrEncOk", false); plan = plan.copy(hdr = "sdr"); Diag.count("hdr.keep_failed_to_sdr") }
-                    else {
-                        wi++
-                        if (wi >= list.size) { aud.cancel(); return@coroutineScope false }
-                        failedFrom = way; way = list[wi]; Diag.count("encode.next_way")
+            suspend fun encodeAll(): Boolean {
+                var i = 0
+                while (i < n) {
+                    val fin = File(dir, pieceName(i))
+                    if (i in j.done && fin.exists()) { Diag.count("resume.piece_skipped"); i++; continue }
+                    val kb = (j.crfs.getOrElse(i) { j.crf0 } * Planner.codecFactor(way.mime) / Planner.codecFactor(plan.codec)).toInt()
+                    gate((plan.estBytes * len(i) / durUs.coerceAtLeast(1)).coerceAtLeast(5_000_000) * 2 + 100_000_000)
+                    val part = File(dir, "piece_%03d.part.mp4".format(Locale.US, i))
+                    val label = (if (n > 1) t("ช่วง ${i + 1}/$n · ", "Part ${i + 1}/$n · ") else "") + Caps.name(way.mime) + " · $kb kbps"
+                    onStage(Stage.ENCODE, pct(i, 0f), label)
+                    try {
+                        Fast.piece(ctx, info, plan, way, b[i], b.getOrNull(i + 1), kb * 1000L, part) { f -> onStage(Stage.ENCODE, pct(i, f), label) }
+                        if (!part.exists() || part.length() < 200 || !part.renameTo(fin)) throw IllegalStateException("piece not written")
+                        failedFrom?.let { ff ->
+                            // remember what this phone cannot do, so the next file does not lose time on it
+                            if (ff.tuned && !way.tuned && ff.mime == way.mime) { Prefs.putBool("tunedOk", false); Diag.count("learn.tuned_off") }
+                            if (ff.mime == MimeTypes.VIDEO_AV1 && way.mime != MimeTypes.VIDEO_AV1) { Prefs.putBool("av1hw", false); Diag.count("learn.av1_off") }
+                            failedFrom = null }
+                        j = j.copy(done = j.done + i, pct = pct(i, 1f), ts = System.currentTimeMillis()); Db.saveJob(j); i++
+                    } catch (e: PausedEx) { part.delete(); Diag.count("pause.piece_redo"); gate(0) }
+                    catch (e: CancellationException) { part.delete(); throw e }
+                    catch (e: Throwable) {
+                        part.delete(); CrashLog.record(e, "encode"); Diag.count("encode.fail")
+                        // HDR: keep → GPU tone-mapping → decoder tone-mapping → read as normal, before trying another codec
+                        val nextHdr = mapOf("keep" to "sdr", "sdr" to "sdr_mc", "sdr_mc" to "sdr_raw")[plan.hdr]
+                        if (nextHdr != null) {
+                            Prefs.putBool(when (plan.hdr) { "keep" -> "hdrEncOk"; "sdr" -> "glToneOk"; else -> "mcToneOk" }, false)
+                            Diag.count("hdr.${plan.hdr}_failed"); plan = plan.copy(hdr = nextHdr)
+                        } else {
+                            wi++
+                            if (wi >= list.size) return false
+                            failedFrom = way; way = list[wi]; Diag.count("encode.next_way")
+                        }
+                        // pieces made another way cannot be joined with new ones: start the picture again
+                        j.done.forEach { File(dir, pieceName(it)).delete() }
+                        j = j.copy(plan = Planner.enc(plan) + "|" + way.enc(), done = emptySet(), pct = 0f); Db.saveJob(j); i = 0
                     }
-                    // pieces made another way cannot be joined with new ones: start the picture again
-                    j.done.forEach { File(dir, pieceName(it)).delete() }
-                    j = j.copy(plan = Planner.enc(plan) + "|" + way.enc(), done = emptySet(), pct = 0f); Db.saveJob(j); i = 0
                 }
+                return true
             }
+            if (!encodeAll()) { aud.cancel(); return@coroutineScope false }
             val a = aud.await()
             if (plan.audio != "none" && a == null) Diag.count("audio.missing")
             onStage(Stage.VERIFY, 0f, t("รวมไฟล์", "Joining"))
-            join(ctx, dir, n, a, way, uri, out)
+            if (!join(ctx, dir, n, a, way, uri, out)) return@coroutineScope false
+            // learned: how far this encoder lands from the bits asked for
+            val asked = (0 until n).sumOf { j.crfs.getOrElse(it) { j.crf0 }.toLong() * len(it) / 8000 }
+            val got = (0 until n).sumOf { File(dir, pieceName(it)).length() }
+            if (asked > 0) Learn.overshoot(got.toDouble() / asked)
+            // size limit: if the encoder still overshot, the picture is made once more with fewer bits (at most twice)
+            var tries = 0
+            while (target > 0 && out.length() > target * 1.03 && tries < 2) {
+                tries++; Diag.count("target.redo")
+                val ab = a?.length() ?: 0L
+                val f = ((target * 0.95 - ab - 20_000) / (out.length() - ab).coerceAtLeast(1).toDouble()).coerceIn(0.2, 0.97)
+                j.done.forEach { File(dir, pieceName(it)).delete() }
+                j = j.copy(crfs = j.crfs.map { (it * f).toInt().coerceAtLeast(60) }, done = emptySet(), pct = 0f); Db.saveJob(j)
+                onStage(Stage.ENCODE, 0f, t("ปรับให้ไม่เกินขนาดที่ตั้งไว้", "Fitting the size limit"))
+                if (!encodeAll()) return@coroutineScope false
+                if (!join(ctx, dir, n, a, way, uri, out)) return@coroutineScope false
+            }
+            true
         }
         if (!r) return Outcome("failed", t("ชิปเครื่องบีบไฟล์นี้ไม่ได้", "The phone's encoder could not make this file"))
         onStage(Stage.VERIFY, 0.5f, "")

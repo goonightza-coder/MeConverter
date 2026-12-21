@@ -119,6 +119,17 @@ class SmokeTest {
         o to id
     }
 
+    /** Frames in a file's picture, and decode errors (FFmpeg reading it to the end). */
+    private fun frames(path: String): String = runBlocking {
+        val r = Ff.run(listOf("-hide_banner", "-nostdin", "-i", path, "-map", "0:v:0", "-f", "null", "-"), "t_count", keepLines = 40)
+        val n = Regex("frame=\\s*(\\d+)").findAll(r.tail).lastOrNull()?.groupValues?.get(1) ?: "?"
+        "$n frames, ${r.tail.lines().count { it.contains("error", true) }} error lines"
+    }
+    /** Which activity is on top (for screen steps). */
+    private fun top(): String = try { InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("dumpsys activity activities")
+        .let { pfd -> android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).bufferedReader().readText() }.lines().firstOrNull { it.contains("mResumedActivity") || it.contains("topResumedActivity") }?.trim() ?: "?" } catch (e: Throwable) { "? $e" }
+    private fun front() { try { rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED) } catch (e: Throwable) { log("front: $e") }; rule.waitForIdle(); Thread.sleep(500) }
+
     /** Quality of every waiting file, measured now (what the service does next to the converters). */
     private fun measureAll() = runBlocking { Quality.drain { } }
 
@@ -177,7 +188,7 @@ class SmokeTest {
         if (po.status == "done") { val oi = Probe.read(ctx, Uri.parse(po.outUri)); check("portrait stays portrait", oi.dw < oi.dh, "${oi.dw}x${oi.dh} rot ${oi.rot}") }
         // HDR (HLG): HDR kept when the encoder can, else made normal
         val (ho, _) = convert("h.mp4", "done")
-        if (ho.status == "done") { val oi = Probe.read(ctx, Uri.parse(ho.outUri)); log("HDR result: transfer ${oi.hdr} (7 = HLG kept, 0 = made normal) · hdrEncOk ${Prefs.bool("hdrEncOk", true)}") }
+        if (ho.status == "done") { val oi = Probe.read(ctx, Uri.parse(ho.outUri)); log("HDR result: transfer ${oi.hdr} (7 = HLG kept, 0 = made normal) · keep ${Prefs.bool("hdrEncOk", true)} gpu ${Prefs.bool("glToneOk", true)} decoder ${Prefs.bool("mcToneOk", true)}") }
         // target size: no bigger than asked
         val (to, _) = convert("q1.mp4", "done", Over(target = 150_000).enc())
         if (to.status == "done") check("size limit kept", to.outSize <= 165_000, "${to.outSize / 1000} KB for 150 KB")
@@ -187,6 +198,23 @@ class SmokeTest {
         val (lo, _) = convert("l.mp4", "done")
         check("made in pieces", lastLabels.any { it.contains("Part 4/4") }, lastLabels.filter { it.startsWith("Part") }.distinct().joinToString(" | "))
         log("joined through MPEG-TS: ${Diag.get("join.via_ts") - ts0 > 0}")
+        if (lo.status == "done") { val src = Probe.read(ctx, Db.recent(5).first { it.name == "test_l.mp4" }.let { Uri.parse(it.uri) }).path
+            log("l frames: new ${frames(Probe.read(ctx, Uri.parse(lo.outUri)).path)} · source ${frames(src)}") }
+        // the app's own encoder settings vs Media3's, same clip, one piece: frames and quality must match
+        runBlocking {
+            val u = add("l.mp4", "diag_l.mp4"); val info = Probe.read(ctx, u); val p = Planner.make(info, null)
+            for (tuned in listOf(true, false)) {
+                val f = File(ctx.cacheDir, "diag_$tuned.mp4")
+                try { com.goonightza.meconverter.engine.Fast.piece(ctx, info, p, com.goonightza.meconverter.engine.Fast.Way(p.codec, tuned), 0, null, p.vBps, f) { }
+                    val v = Quality.measure(info.path, f.path, p, info.durMs)
+                    log("diag ${if (tuned) "own settings" else "Media3 settings"}: ${f.length() / 1000} KB · ${frames(f.path)} · VMAF ${v?.let { f1(it) }} · ${Quality.lastSpots} · ${Diag.noteOf("encoder")}")
+                    // a middle piece alone
+                    val g = File(ctx.cacheDir, "diag_mid_$tuned.mp4")
+                    com.goonightza.meconverter.engine.Fast.piece(ctx, info, p, com.goonightza.meconverter.engine.Fast.Way(p.codec, tuned), 5_016_667, 10_016_667, p.vBps, g) { }
+                    log("  piece 5-10 s: ${frames(g.path)} · first frames " + runBlocking { Ff.run(listOf("-hide_banner", "-nostdin", "-i", g.path, "-map", "0:v:0", "-vf", "showinfo", "-frames:v", "3", "-f", "null", "-"), "t_info", keepLines = 60).tail.lines().filter { it.contains("pts_time") }.joinToString(" | ") { l -> Regex("n:\\s*\\d+.*?pts_time:[0-9.]+").find(l)?.value ?: "" } })
+                } catch (e: Throwable) { log("diag tuned=$tuned failed: $e") }
+            }
+        }
         // pause in the middle of a piece: that piece is made again, finished pieces stay
         val (id2, _) = row("l2.mp4", "test_l2_pause.mp4")
         val d2 = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).async { Convert.run(ctx, Db.get(id2)!!) { s, p, _ -> curS = s; curP = p } }
@@ -212,8 +240,10 @@ class SmokeTest {
         Convert.pieceMaxMs = 90_000; Convert.pieceLenMs = 60_000
         measureAll()
         val vm = Db.recent(50).filter { it.status == "done" && it.name.startsWith("test_") }
+        log("last spots: ${Quality.lastSpots}")
         log("quality: " + vm.joinToString(" · ") { "${it.name.removePrefix("test_").removeSuffix(".mp4")} ${if (it.vmaf > 0) f1(it.vmaf) else it.vmaf.toString()}" })
         check("quality measured for normal (SDR) files", vm.filter { it.name != "test_h.mp4" }.all { it.vmaf > 0 }, vm.filter { it.vmaf <= 0 }.joinToString { it.name })
+        check("quality near the target for every file", vm.filter { it.vmaf > 0 }.all { it.vmaf >= 60 }, vm.joinToString { "${it.name} ${f1(it.vmaf)}" })
         log("learned: " + listOf("talk", "screen", "general", "action").joinToString(" ") { "$it=${"%.2f".format(Locale.US, Learn.k(it))}" })
 
         // the queue service: 4 files, delete-original on, "convert and share" for one, the 2-at-once trial
@@ -237,11 +267,16 @@ class SmokeTest {
         Thread.sleep(2500)
         val sheets = Diag.get("share.sheet") - sheet0
         log("share sheet opened by the app: $sheets")
+        log("on top: ${top()}")
+        try { InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()?.let { b -> File(out, "05a_after_service.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } } } catch (_: Throwable) {}
+        check("share sheet opened by the app", sheets > 0)
         if (sheets > 0) { InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("input keyevent 4").close(); Thread.sleep(1500) }
+        front(); log("on top after: ${top()}")
         // a new video: Home offers to convert it
         Library.seenNew()
         add("n.mp4", "new_video.mp4")
-        runBlocking { Library.scan(ctx) }
+        // Android reads the new file's length a moment after it is written
+        var sw = 0; do { Thread.sleep(1000); runBlocking { Library.scan(ctx) }; sw++ } while (sw < 10 && Library.fresh.none { it.name == "new_video.mp4" })
         check("new video offered", Library.fresh.any { it.name == "new_video.mp4" }, "fresh ${Library.fresh.map { it.name }}")
         rule.waitForIdle(); Thread.sleep(800)
         tap("Home"); shot("05_home_new")

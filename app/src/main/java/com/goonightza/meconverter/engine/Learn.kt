@@ -30,6 +30,15 @@ object Learn {
         return next
     }
 
+    // ---- how far the encoder lands from the bits asked for (actual / asked), for size limits
+    fun ovs(): Double = (Prefs.long("ovs", 1000) / 1000.0).coerceIn(0.7, 2.5)
+    fun overshoot(ratio: Double) {
+        if (ratio !in 0.4..4.0) return
+        val n = Prefs.int("ovs_n", 0)
+        Prefs.putLong("ovs", ((if (n == 0) ratio else ovs() * 0.6 + ratio * 0.4) * 1000).toLong()); Prefs.putInt("ovs_n", n + 1)
+        Diag.note("encoder.overshoot", String.format(Locale.US, "%.2f (last %.2f)", ovs(), ratio))
+    }
+
     // ---- GPU noise filter: speed with and without it (ms of work per million output pixels)
     fun denoiseOk() = Prefs.bool("dnOk", true)
     fun recordSpeed(denoise: Boolean, workMs: Long, outPx: Double) {

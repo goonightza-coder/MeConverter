@@ -164,11 +164,15 @@ private fun App(incoming: Uri?, goTab: String, consumed: () -> Unit) {
     // scan at start and each time the queue finishes, so Home never offers what is already converted
     LaunchedEffect(granted, Jobs.running) { if (granted && !Jobs.running) Library.scan(ctx) }
     // "convert and share": when its file is done while the app is open, the share sheet opens by itself
+    val shared = remember { HashSet<Long>() }
     LaunchedEffect(Jobs.tick) {
         val ready = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            com.goonightza.meconverter.core.Db.recent(15).firstOrNull { it.status == "done" && it.outUri.isNotEmpty() && com.goonightza.meconverter.engine.Over.dec(it.over).share }
-                ?.also { r -> com.goonightza.meconverter.core.Db.save(r.copy(over = com.goonightza.meconverter.engine.Over.dec(r.over).copy(share = false).enc())) } }
+            com.goonightza.meconverter.core.Db.recent(15).firstOrNull { it.status == "done" && it.outUri.isNotEmpty() && it.id !in shared && com.goonightza.meconverter.engine.Over.dec(it.over).share } }
+        // no waiting between this check and opening the sheet, so a new tick cannot cancel it half-way
         if (ready != null && owner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+            shared.add(ready.id)
+            appScope.launchSafe("share.done") { com.goonightza.meconverter.core.Db.get(ready.id)?.let { r ->
+                com.goonightza.meconverter.core.Db.save(r.copy(over = com.goonightza.meconverter.engine.Over.dec(r.over).copy(share = false).enc())) } }
             (ctx.getSystemService(android.app.NotificationManager::class.java)).cancel(4); act.share(Uri.parse(ready.outUri)) }
     }
     // quality still to be measured from an earlier run: measured now, in the background

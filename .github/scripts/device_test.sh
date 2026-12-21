@@ -19,6 +19,8 @@ echo "=== quick start $(date +%T)"
 timeout 900 adb shell am instrument -w -r -e class $PKG.SmokeTest#quick $PKG.test/androidx.test.runner.AndroidJUnitRunner > smoke-out/quick.txt 2>&1
 echo "=== quick end $(date +%T)"; tail -8 smoke-out/quick.txt
 adb root > /dev/null 2>&1; sleep 2; adb pull /data/data/$PKG/files/smoke smoke-out/smoke_quick > /dev/null 2>&1
+# adb restarted as root: the log reader stopped with it
+kill $LP 2>/dev/null; adb logcat -v time > smoke-out/logcat_full.txt 2>&1 & LP=$!
 if grep -q "OK (1 test)" smoke-out/quick.txt; then
   echo "=== full start $(date +%T)"
   timeout 3000 adb shell am instrument -w -r -e class $PKG.SmokeTest#full $PKG.test/androidx.test.runner.AndroidJUnitRunner > smoke-out/full.txt 2>&1
@@ -28,7 +30,8 @@ kill $LP 2>/dev/null
 adb root > /dev/null 2>&1; sleep 3
 adb pull /data/data/$PKG/files/smoke smoke-out/smoke > /dev/null 2>&1
 adb pull /data/data/$PKG/files/crash smoke-out/crash > /dev/null 2>&1
-grep -E "MCTEST|AndroidRuntime|FATAL|$PKG" smoke-out/logcat.txt | tail -3000 > smoke-out/logcat_app.txt
+cat smoke-out/logcat_full.txt >> smoke-out/logcat.txt 2>/dev/null; rm -f smoke-out/logcat_full.txt
+grep -E "MCTEST|AndroidRuntime|FATAL|ActivityTaskManager|$PKG" smoke-out/logcat.txt | tail -4000 > smoke-out/logcat_app.txt
 gzip -9 -f smoke-out/logcat.txt
 cat smoke-out/smoke/report.txt 2>/dev/null | tail -80
 exit 0

@@ -14,6 +14,8 @@ import java.util.Locale
  * History and teaches Learn how many bits this kind of video needs on this phone.
  */
 object Quality {
+    /** Scores of the pieces compared for the last file (diagnostics). */
+    @Volatile var lastSpots = ""
     private fun sec(ms: Long) = String.format(Locale.US, "%.3f", ms / 1000.0)
 
     /** Pieces to compare: the start, and points on the 10-second keyframe grid (cheap to jump to). */
@@ -31,6 +33,7 @@ object Quality {
         val oi = try { Probe.read(appCtx, Uri.fromFile(File(out))) } catch (_: Throwable) { return null }
         val w = oi.dw; val h = oi.dh
         var worst = 101.0
+        val each = ArrayList<String>()
         for ((st, len) in spots(durMs)) {
             fun chain(skipOut: Int, skipRef: Int): String {
                 val ref = buildList {
@@ -47,8 +50,9 @@ object Quality {
             // frames out of step by one (container time rounding) look like bad quality: check both neighbours once
             if (v < Prefs.quality - 12) { val a = vm(chain(1, 0)) ?: 0.0; val b = vm(chain(0, 1)) ?: 0.0
                 if (maxOf(a, b) > v) { Diag.count("vmaf.realigned"); v = maxOf(a, b) } }
-            worst = minOf(worst, v)
+            worst = minOf(worst, v); each.add("${st / 1000}s " + String.format(Locale.US, "%.1f", v))
         }
+        lastSpots = each.joinToString(" · ")
         return if (worst > 100.5) null else worst
     }
 
