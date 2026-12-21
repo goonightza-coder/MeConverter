@@ -260,9 +260,10 @@ class ConvertService : Service() {
      * one tap-to-finish notification; opening the app does it (no dialog when "Media management" is allowed).
      */
     private fun notifyTrashWaiting() {
-        val n = Db.trashPending().size; if (n == 0) return
+        val n = Db.trashPending().size + Db.replacePending().size; if (n == 0) return
         val note = Notification.Builder(this, "convert").setSmallIcon(R.drawable.ic_notif)
-            .setContentTitle(t("ต้นฉบับ $n ไฟล์รอย้ายไปถังขยะ", "$n originals waiting for the trash"))
+            .setContentTitle(if (Db.replacePending().isNotEmpty()) t("ต้นฉบับ $n ไฟล์รอแทนที่ด้วยไฟล์ใหม่", "$n originals waiting to be replaced")
+                else t("ต้นฉบับ $n ไฟล์รอย้ายไปถังขยะ", "$n originals waiting for the trash"))
             .setContentText(t("แตะเพื่อเปิดแอปแล้วย้ายให้เสร็จ", "Tap to open the app and finish")).setAutoCancel(true)
             .setContentIntent(PendingIntent.getActivity(this, 3, Intent(this, MainActivity::class.java).putExtra("go", "history"), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build()
         nm.notify(3, note); Diag.count("trash.waiting_note")

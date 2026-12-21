@@ -105,13 +105,15 @@ object Originals {
 
     /** From the service: only possible without a dialog (Media management). Tries a direct update, then Android's request. */
     fun trySilent(ctx: Context) {
-        if (!canSilent(ctx) || Build.VERSION.SDK_INT < 30) return
-        // delete for good (replace setting): Android's request runs without a dialog with Media management
+        if (Build.VERSION.SDK_INT < 30) return
+        // delete for good (replace setting). Files this app may delete itself go now; for other apps' files Android needs
+        // its request started from the open app (no dialog with Media management), like the trash.
         val del = Db.replacePending()
         if (del.isNotEmpty()) {
-            try { MediaStore.createDeleteRequest(ctx.contentResolver, del.map { Uri.parse(it.uri) }).send() } catch (e: Throwable) { CrashLog.record(e, "delete.silent"); Diag.count("delete.silent_fail") }
-            Thread.sleep(800); refresh(ctx)
+            for (it in del) try { if (ctx.contentResolver.delete(Uri.parse(it.uri), null, null) > 0) Diag.count("delete.direct") } catch (_: SecurityException) { Diag.count("delete.needs_app") } catch (e: Throwable) { CrashLog.record(e, "delete.direct") }
+            refresh(ctx)
         }
+        if (!canSilent(ctx)) return
         val list = Db.trashPending(); if (list.isEmpty()) return
         val uris = list.map { Uri.parse(it.uri) }
         try {
