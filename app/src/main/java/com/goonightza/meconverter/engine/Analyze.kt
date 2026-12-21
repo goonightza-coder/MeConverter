@@ -6,6 +6,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import com.goonightza.meconverter.core.Diag
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -118,6 +119,8 @@ object Analyze {
         val times = syncs.distinct().filter { it < durUs - 2 * gapUs }.ifEmpty { listOf(0L) }
         val sw = 320; val sh = (320.0 * info.dh / info.dw.coerceAtLeast(1)).toInt().coerceAtLeast(16)
         var done = 0
+        // at most 8 s (2.5 on the OnePlus 10T: one file took ~35 s); what was read by then is enough to plan
+        val budget = 8_000L
         suspend fun samples(ts: List<Long>): List<Sample> {
             if (ts.isEmpty()) return emptyList()
             val mr = MediaMetadataRetriever()
@@ -126,6 +129,7 @@ object Analyze {
                 fun small(t: Long, opt: Int): Pair<IntArray, Int>? = try { mr.getScaledFrameAtTime(t, opt, sw, sh)?.let { b -> val r = luma(b); b.recycle(); r } } catch (_: Throwable) { null }
                 ts.mapNotNull { t ->
                     currentCoroutineContext().ensureActive()
+                    if (System.currentTimeMillis() - t0 > budget) return@mapNotNull null
                     val (a, w) = small(t, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: return@mapNotNull null
                     val h = a.size / w
                     fun rowDark(y: Int) = (0 until w).all { a[y * w + it] < 28 }
@@ -143,7 +147,8 @@ object Analyze {
         val half = (times.size + 1) / 2
         val s1 = async(Dispatchers.Default) { samples(times.take(half)) }
         val s2 = async(Dispatchers.Default) { samples(times.drop(half)) }
-        val full = async(Dispatchers.Default) {
+        // outside this scope on purpose: a slow frame read cannot be interrupted, and the analysis must not wait for it
+        val full = com.goonightza.meconverter.core.appScope.async(Dispatchers.Default) {
             val mr = MediaMetadataRetriever()
             try {
                 mr.setDataSource(ctx, info.uri)
@@ -160,7 +165,9 @@ object Analyze {
         }
         val all = s1.await() + s2.await()
         Diag.time("analyze.samples", System.currentTimeMillis() - t0)
-        val fd = full.await()
+        // the detail frame: waited for only within the budget (else planned without it)
+        val fd = kotlinx.coroutines.withTimeoutOrNull((budget - (System.currentTimeMillis() - t0)).coerceAtLeast(500)) { full.await() }
+        if (fd == null) { full.cancel(); Diag.count("analyze.detail_timeout") }
         val nz = fd?.get(0) ?: 0.0; val fl = fd?.get(1) ?: 0.0; val dt = fd?.get(2) ?: 1.0
         val fw = all.firstOrNull()?.w ?: 0; val fh = all.firstOrNull()?.h ?: 0
         var crop: Crop? = null
@@ -176,7 +183,11 @@ object Analyze {
         val motions = all.mapNotNull { s -> s.motion?.let { s.t / 1000 to it } }
         val mo = if (motions.isEmpty()) 5.0 else motions.map { it.second }.average()
         onP(1f)
-        Diag.time("analyze.quick", System.currentTimeMillis() - t0)
+        val took = System.currentTimeMillis() - t0
+        Diag.time("analyze.quick", took)
+        if (took > 5000) Diag.note("analyze.slow", String.format(Locale.US, "%d ms · %dx%d %.0f fps %s · %d s · %d of %d samples · keyframes %s",
+            took, info.dw, info.dh, info.fps, info.vMime.substringAfter("/"), info.durMs / 1000, all.size, times.size,
+            if (times.size > 1) "every ~" + ((times.zipWithNext { a, b -> b - a }.average()) / 1e6).toInt() + " s apart (sampled)" else "?"))
         Feat(mo, 0.0, nz, if (all.isNotEmpty()) all.map { it.luma }.average() else 128.0, fl, dt, crop,
             motions.sortedByDescending { it.second }.map { it.first }.ifEmpty { listOf(info.durMs / 2) }, motions.sortedBy { it.first })
     }

@@ -272,6 +272,17 @@ class SmokeTest {
             check("resumed file has the full length", kotlin.math.abs(oi.durMs - si.durMs) <= 700, "${oi.durMs} vs ${si.durMs}")
             val nf = frames(oi.path); val sf = frames(si.path)
             check("two pieces at once keep every frame", nf.substringBefore(' ') == sf.substringBefore(' '), "new $nf · source $sf · used ${Diag.get("lanes.used")}") }
+        // a piece of the wrong length is caught at once and made again the next way (2.5: a file came out 108 s too long)
+        Learn.lanesOverride = 1
+        val bad0 = Diag.get("piece.length_bad"); val tunedBefore = com.goonightza.meconverter.core.Prefs.bool("tunedOk", true)
+        Convert.testBadPiece = 1
+        val (id4, u4) = row("l2.mp4", "test_l2_badpiece.mp4")
+        val o4 = runBlocking { Convert.run(ctx, Db.get(id4)!!) }; store(id4, o4); Convert.testBadPiece = null
+        check("wrong-length piece is made again", o4.status == "done" && Diag.get("piece.length_bad") > bad0,
+            "${o4.status} ${o4.reason} · caught ${Diag.get("piece.length_bad") - bad0} · ${Diag.noteOf("piece.length")}")
+        if (o4.status == "done") { val oi = Probe.read(ctx, Uri.parse(o4.outUri)); val si = Probe.read(ctx, u4)
+            check("made-again file has the full length", kotlin.math.abs(oi.durMs - si.durMs) <= 700, "${oi.durMs} vs ${si.durMs}") }
+        com.goonightza.meconverter.core.Prefs.putBool("tunedOk", tunedBefore)
         Learn.lanesOverride = null; Learn.lanesMin = 5
         Convert.pieceMaxMs = 90_000; Convert.pieceLenMs = 60_000
     }

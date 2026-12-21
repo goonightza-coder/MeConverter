@@ -134,3 +134,9 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 
 ## Defect list
 (empty)
+
+## 2.6
+- Every piece's length is checked as soon as it is made (OnePlus 10T, 2.5: one file came out 108 s longer than the
+  original and failed only at the very end). A wrong piece counts as a failure of the encoder settings: the file is made
+  the next way (own settings → Media3's), and the phone remembers it. Notes: piece.length, verify.dur now shows picture and sound lengths.
+- Quick analysis is capped at 8 s (one file took ~35 s); slow files leave an analyze.slow note (size, fps, codec, keyframe spacing).

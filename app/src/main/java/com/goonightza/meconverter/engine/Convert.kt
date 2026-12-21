@@ -116,6 +116,31 @@ object Convert {
 
     private fun sec(us: Long) = String.format(Locale.US, "%.6f", us / 1e6)
 
+    /** Emulator test only: the length check of this piece fails once (to check the way back). */
+    @Volatile var testBadPiece: Int? = null
+
+    /** Length of a file's picture track (µs), 0 if unknown. */
+    private fun videoUs(f: File): Long = try { val ex = MediaExtractor(); try { ex.setDataSource(f.path)
+        (0 until ex.trackCount).map { ex.getTrackFormat(it) }.firstOrNull { it.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
+            ?.takeIf { it.containsKey(MediaFormat.KEY_DURATION) }?.getLong(MediaFormat.KEY_DURATION) ?: 0L } finally { ex.release() } } catch (_: Throwable) { 0L }
+
+    /**
+     * Every piece must be as long as its part of the original, checked as soon as it is made (2.5 on the OnePlus 10T:
+     * a joined file came out 108 s too long and failed only at the end). A wrong piece counts as a failure of the
+     * encoder settings used, so the file is made again the next way and that way is remembered as not working.
+     */
+    private fun checkPiece(f: File, i: Int, wantUs: Long, fps: Float, way: Fast.Way, last: Boolean) {
+        var got = videoUs(f)
+        if (testBadPiece == i) { testBadPiece = null; got = wantUs + 10_000_000 }
+        val tol = maxOf((3_000_000 / fps.coerceAtLeast(1f)).toLong(), 250_000L) + wantUs / 200
+        // the last piece may end a little early: the original's length counts its sound too, which can run longer
+        if (got <= 0 || got - wantUs > tol || wantUs - got > tol + (if (last) 1_500_000 else 0)) {
+            Diag.count("piece.length_bad")
+            Diag.note("piece.length", "part ${i + 1}: ${got / 1000} ms, expected ${wantUs / 1000} ms · ${Caps.name(way.mime)}${if (way.tuned) " own settings" else " Media3 settings"}")
+            throw IllegalStateException("piece ${i + 1} length ${got / 1000} ms, expected ${wantUs / 1000} ms")
+        }
+    }
+
     /** Cuts piece i out of the original without decoding (it starts on a keyframe): exactly its own frames. */
     private suspend fun cut(src: String, startUs: Long, frames: Int, fps: Float, seg: File): File? {
         if (seg.exists()) return seg
@@ -222,7 +247,9 @@ object Convert {
                         val input = if (n == 1) uri else Uri.fromFile(cutAsync(i).await() ?: throw IllegalStateException("cut failed"))
                         (i + 1 until n).firstOrNull { it !in j.done }?.let { cutAsync(it) }
                         Fast.piece(ctx, input, info, plan, way, kb * 1000L, part) { f -> onStage(Stage.ENCODE, pct(i, f), label) }
-                        if (!part.exists() || part.length() < 200 || !part.renameTo(fin)) throw IllegalStateException("piece not written")
+                        if (!part.exists() || part.length() < 200) throw IllegalStateException("piece not written")
+                        checkPiece(part, i, len(i), info.fps, way, i == n - 1)
+                        if (!part.renameTo(fin)) throw IllegalStateException("piece not written")
                         if (n > 1) { cuts.remove(i); File(dir, "seg_%03d.mp4".format(Locale.US, i)).delete() }
                         failedFrom?.let { ff ->
                             // remember what this phone cannot do, so the next file does not lose time on it
@@ -266,7 +293,9 @@ object Convert {
                         val input = Uri.fromFile(cutAsync(i).await() ?: throw IllegalStateException("cut failed"))
                         (0 until n).firstOrNull { it !in j.done && it != i && !cuts.containsKey(it) }?.let { cutAsync(it) }
                         Fast.piece(ctx, input, info, plan, way, kb * 1000L, part) { f -> live[i] = f; onStage(Stage.ENCODE, pctAll(), label) }
-                        if (!part.exists() || part.length() < 200 || !part.renameTo(fin)) throw IllegalStateException("piece not written")
+                        if (!part.exists() || part.length() < 200) throw IllegalStateException("piece not written")
+                        checkPiece(part, i, len(i), info.fps, way, i == n - 1)
+                        if (!part.renameTo(fin)) throw IllegalStateException("piece not written")
                         cuts.remove(i); File(dir, "seg_%03d.mp4".format(Locale.US, i)).delete()
                         lock.withLock { j = j.copy(done = j.done + i, ts = System.currentTimeMillis()); j = j.copy(pct = pctAll()); Db.saveJob(j) }
                         live.remove(i); return
@@ -462,7 +491,8 @@ object Convert {
             val probe = MediaFormat.createAudioFormat(af.getString(MediaFormat.KEY_MIME)!!, af.getInteger(MediaFormat.KEY_SAMPLE_RATE), af.getInteger(MediaFormat.KEY_CHANNEL_COUNT))
             if (list.findDecoderForFormat(probe) == null) return "no_audio"
         }
-        if (src.durMs > 0 && kotlin.math.abs(dur - src.durMs) > 1500L + src.durMs * 3 / 1000) { Diag.note("verify.dur", "$dur vs ${src.durMs}"); return "bad" }
+        if (src.durMs > 0 && kotlin.math.abs(dur - src.durMs) > 1500L + src.durMs * 3 / 1000) {
+            Diag.note("verify.dur", "$dur vs ${src.durMs} · picture ${videoUs(f) / 1000} ms · sound ${a?.takeIf { it.containsKey(MediaFormat.KEY_DURATION) }?.getLong(MediaFormat.KEY_DURATION)?.div(1000) ?: 0} ms"); return "bad" }
         val mr = MediaMetadataRetriever()
         try { mr.setDataSource(f.path); mr.getFrameAtTime(dur * 500, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.recycle() ?: return "bad" }
         catch (_: Throwable) { return "bad" } finally { try { mr.release() } catch (_: Throwable) {} }
