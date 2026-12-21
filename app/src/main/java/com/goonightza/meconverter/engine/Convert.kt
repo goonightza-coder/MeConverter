@@ -244,7 +244,7 @@ object Convert {
             val a = aud.await()
             if (plan.audio != "none" && a == null) Diag.count("audio.missing")
             onStage(Stage.VERIFY, 0f, t("รวมไฟล์", "Joining"))
-            if (!join(ctx, dir, n, a, way, uri, out)) return@coroutineScope false
+            if (!join(ctx, dir, n, b, a, way, uri, out)) return@coroutineScope false
             // learned: how far this encoder lands from the bits asked for
             val asked = (0 until n).sumOf { j.crfs.getOrElse(it) { j.crf0 }.toLong() * len(it) / 8000 }
             val got = (0 until n).sumOf { File(dir, pieceName(it)).length() }
@@ -262,7 +262,7 @@ object Convert {
                 j = j.copy(plan = Planner.enc(plan) + "|" + way.enc(), crfs = j.crfs.map { (it * f).toInt().coerceAtLeast(60) }, done = emptySet(), pct = 0f); Db.saveJob(j)
                 onStage(Stage.ENCODE, 0f, t("ปรับให้ไม่เกินขนาดที่ตั้งไว้", "Fitting the size limit"))
                 if (!encodeAll()) return@coroutineScope false
-                if (!join(ctx, dir, n, a, way, uri, out)) return@coroutineScope false
+                if (!join(ctx, dir, n, b, a, way, uri, out)) return@coroutineScope false
             }
             true
         }
@@ -344,7 +344,7 @@ object Convert {
      * tracks or tags). If the encoder wrote different set-up data into the pieces, they go through MPEG-TS so each piece
      * keeps its own (else the later pieces would decode wrongly).
      */
-    private suspend fun join(ctx: Context, dir: File, n: Int, audio: File?, way: Fast.Way, uri: Uri, out: File): Boolean {
+    private suspend fun join(ctx: Context, dir: File, n: Int, bounds: List<Long>, audio: File?, way: Fast.Way, uri: Uri, out: File): Boolean {
         val ps = (0 until n).map { File(dir, pieceName(it)) }
         val same = n == 1 || ps.map { csd(it) }.distinct().size == 1
         var tag: String? = if (way.mime == MimeTypes.VIDEO_H265) "hvc1" else null
@@ -356,7 +356,10 @@ object Convert {
                 if (!Ff.run(listOf("-hide_banner", "-nostdin", "-y", "-i", p.path, "-map", "0:v:0", "-c", "copy", "-bsf:v", bsf, "-muxdelay", "0", "-muxpreload", "0", "-f", "mpegts", ts.path), "to_ts").ok) return false } }
             if (way.mime == MimeTypes.VIDEO_H265) tag = "hev1"
         }
-        val list = File(dir, "list.txt"); list.writeText(files.joinToString("\n") { "file '" + it.name + "'" } + "\n")
+        // each piece's exact length from the original's keyframe times: the encoder's files may leave the last frame's
+        // length out, which would shift every later piece by a frame
+        val list = File(dir, "list.txt"); list.writeText(files.mapIndexed { i, f -> "file '" + f.name + "'" +
+            (bounds.getOrNull(i + 1)?.let { e -> "\nduration " + sec(e - bounds[i]) } ?: "") }.joinToString("\n") + "\n")
         val (date, loc) = meta(ctx, uri)
         val a = ArrayList<String>()
         a += listOf("-hide_banner", "-nostdin", "-y", "-f", "concat", "-safe", "0", "-i", list.path)

@@ -201,7 +201,12 @@ class SmokeTest {
         log("joined through MPEG-TS: ${Diag.get("join.via_ts") - ts0 > 0}")
         if (lo.status == "done") { val src = Probe.read(ctx, Db.recent(5).first { it.name == "test_l.mp4" }.let { Uri.parse(it.uri) }).path
             val nf = frames(Probe.read(ctx, Uri.parse(lo.outUri)).path); val sf = frames(src)
-            check("pieces keep every frame", nf.substringBefore(' ') == sf.substringBefore(' '), "new $nf · source $sf") }
+            check("pieces keep every frame", nf.substringBefore(' ') == sf.substringBefore(' '), "new $nf · source $sf")
+            // frames 150, 300, 450 (first frames of pieces 2–4 at 30 fps) must sit at 5, 10 and 15 s: pieces in step
+            val t = runBlocking { Ff.run(listOf("-hide_banner", "-nostdin", "-i", Probe.read(ctx, Uri.parse(lo.outUri)).path, "-map", "0:v:0",
+                "-vf", "select='eq(n,0)+eq(n,150)+eq(n,300)+eq(n,450)',showinfo", "-f", "null", "-"), "t_pts", keepLines = 80).tail }
+                .lines().mapNotNull { Regex("pts_time:([0-9.]+)").find(it)?.groupValues?.get(1)?.toDoubleOrNull() }
+            check("joined pieces line up in time", t.size == 4 && (1..3).all { kotlin.math.abs(t[it] - t[0] - 5.0 * it) < 0.02 }, "$t") }
         // the app's own encoder settings vs Media3's, same clip, one piece: frames and quality must match
         runBlocking {
             val u = add("l.mp4", "diag_l.mp4"); val info = Probe.read(ctx, u); val p = Planner.make(info, null)
