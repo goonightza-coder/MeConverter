@@ -398,10 +398,14 @@ object Convert {
                             Diag.note("infile", (Diag.noteOf("infile").split(" | ").filter { it.startsWith("part") }.takeLast(4) +
                                 String.format(Locale.US, "part %d: VMAF %.1f (lowest %.1f) -> broken, made again", i + 1, sc.learn, sc.low)).joinToString(" | "))
                         } else if (sc != null) {
-                            // from the weakest spot of the piece, not its average (2.9 on the OnePlus 10T: an easy piece read 99.4,
-                            // the rest got half the bits and a harder part later fell to 74.7); at most −30 % per step
-                            val gap = over0.q() + 0.5 - sc.low
-                            val f = Math.pow(2.0, if (gap < 0) gap / 4 else gap / 5).coerceIn(0.7, if (gap > 3) 1.3 else 1.15)
+                            // 3.17: halfway between the piece's average and its weakest spot, at most ±15 % a step: the same 2-hour
+                            // file came out 610.6 MB in one run and 702.5 MB in another (OnePlus 10T, 3.14/3.16), one weak spot
+                            // pushing the rest up 30 % at a time. A weakest spot more than 5 below the target still decides
+                            // alone, up to +30 % (2.9: an easy piece read 99.4, the rest got half the bits, a hard part fell to 74.7)
+                            val protect = sc.low < over0.q() - 5
+                            val v = if (protect) sc.low else (sc.learn + sc.low) / 2
+                            val gap = over0.q() + 0.5 - v
+                            val f = Math.pow(2.0, if (gap < 0) gap / 4 else gap / 5).coerceIn(0.85, if (protect) 1.3 else 1.15)
                             val m = (usedKb[i] ?: kb0[i]).toDouble() / kb0[i].coerceAtLeast(1) * f
                             Diag.count("infile.measured")
                             Diag.note("infile", (Diag.noteOf("infile").split(" | ").filter { it.startsWith("part") }.takeLast(4) +

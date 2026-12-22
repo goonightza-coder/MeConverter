@@ -332,3 +332,9 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - k3_general_720 back to 0.22 (met the target in 3.14). Test: lt.mp4 (l.mp4 trimmed with -ss 2.9 -c copy) in pieces,
   VMAF against its original.
 - From here: no new features; fixes from reports only.
+
+## 3.17
+- Compare player: dragging the time bar paused both players and nothing played them again; now it plays on from the new
+  place when it was playing before (frame steps still pause).
+- In-file control: halfway between a piece's average and its weakest spot, at most ±15 % a step; a weakest spot more
+  than 5 below the target still decides alone (up to +30 %). 3.14/3.16: the same 2 h file came out 610.6 / 702.5 MB.

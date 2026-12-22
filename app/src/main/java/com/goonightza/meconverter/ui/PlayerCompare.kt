@@ -113,6 +113,8 @@ private fun ComparePlayer(it: Item, frameMs: Long, onBack: () -> Unit) {
     var pos by remember { mutableLongStateOf(0L) }
     var dur by remember { mutableLongStateOf(1L) }
     var dragging by remember { mutableStateOf(false) }
+    // playing before the bar was dragged: plays on from the new place (3.17; it stayed paused)
+    var resume by remember { mutableStateOf(false) }
     var split by remember { mutableFloatStateOf(0.5f) }
     var scale by remember { mutableFloatStateOf(1f) }
     var off by remember { mutableStateOf(Offset.Zero) }
@@ -177,8 +179,8 @@ private fun ComparePlayer(it: Item, frameMs: Long, onBack: () -> Unit) {
             .padding(horizontal = 16.dp, vertical = if (landscape) 4.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Txt(clock(pos), 12, SUB)
-                Slider(pos.toFloat().coerceIn(0f, dur.toFloat()), { v -> dragging = true; if (playing) { a.pause(); b.pause(); playing = false }; seek(v.toLong(), false) }, Modifier.weight(1f), valueRange = 0f..dur.toFloat().coerceAtLeast(1f),
-                    onValueChangeFinished = { seek(pos, true); dragging = false; Diag.count("compare.seek") },
+                Slider(pos.toFloat().coerceIn(0f, dur.toFloat()), { v -> if (!dragging) resume = playing; dragging = true; if (playing) { a.pause(); b.pause(); playing = false }; seek(v.toLong(), false) }, Modifier.weight(1f), valueRange = 0f..dur.toFloat().coerceAtLeast(1f),
+                    onValueChangeFinished = { seek(pos, true); dragging = false; Diag.count("compare.seek"); if (resume) { resume = false; play(true); Diag.count("compare.seek_play_on") } },
                     colors = SliderDefaults.colors(thumbColor = AC, activeTrackColor = AC, inactiveTrackColor = LINE))
                 Txt(clock(dur), 12, SUB)
             }
