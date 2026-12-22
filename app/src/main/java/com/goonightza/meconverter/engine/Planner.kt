@@ -19,15 +19,17 @@ data class Opts(val res: Boolean = true, val fps: Boolean = true, val denoise: B
  * Per-video wishes stored with the queue entry: switches, "share when done", a largest file size, and what happens when
  * done (dest, -1 = as in Settings).
  */
-data class Over(val o: Opts = Opts(), val share: Boolean = false, val target: Long = 0, val dest: Int = -1, val q: Int = 0) {
-    fun enc() = "v2;${o.enc()};${if (share) 1 else 0};$target;$dest;$q"
+data class Over(val o: Opts = Opts(), val share: Boolean = false, val target: Long = 0, val dest: Int = -1, val q: Int = 0, val r: Int = 0) {
+    fun enc() = "v2;${o.enc()};${if (share) 1 else 0};$target;$dest;$q;$r"
     /** Quality target (VMAF) for this file: chosen on the analysis screen (3.9), else Settings. */
     fun q(): Int = if (q in 85..99) q else Prefs.quality
     /** What happens when done for this file: settings unless chosen here; never a replace for a picture-only file. */
-    fun dest(): Int = (if (dest >= 0) dest else Dest.fromPrefs()).let { if (o.mute && it >= Dest.REPLACE_TRASH) Dest.MC else it }
+    fun dest(): Int = if (dest >= 0) dest else Dest.fromPrefs().let { if (o.mute && it >= Dest.REPLACE_TRASH) Dest.MC else it }
+    /** Largest resolution (short side) for this file: chosen on the analysis screen (3.10), else Settings. */
+    fun r(): Int = if (r > 0) r else Prefs.maxShort
     companion object {
         fun dec(s: String): Over = if (!s.startsWith("v2;")) Over(Opts.dec(s)) else s.split(';').let { f ->
-            Over(Opts.dec(f.getOrElse(1) { "" }), f.getOrNull(2) == "1", f.getOrNull(3)?.toLongOrNull() ?: 0, f.getOrNull(4)?.toIntOrNull() ?: -1, f.getOrNull(5)?.toIntOrNull() ?: 0) }
+            Over(Opts.dec(f.getOrElse(1) { "" }), f.getOrNull(2) == "1", f.getOrNull(3)?.toLongOrNull() ?: 0, f.getOrNull(4)?.toIntOrNull() ?: -1, f.getOrNull(5)?.toIntOrNull() ?: 0, f.getOrNull(6)?.toIntOrNull() ?: 0) }
     }
 }
 
@@ -78,7 +80,7 @@ object Planner {
     /**
      * early = only the file's own numbers are known (no frames looked at yet): skips only what is clearly not worth it.
      */
-    fun make(info: Info, feat: Feat?, o: Opts = Opts(), target: Long = 0, codec: String = Caps.best(), early: Boolean = false, q: Int = Prefs.quality): Plan {
+    fun make(info: Info, feat: Feat?, o: Opts = Opts(), target: Long = 0, codec: String = Caps.best(), early: Boolean = false, q: Int = Prefs.quality, maxShort: Int = Prefs.maxShort): Plan {
         val kind = feat?.kind ?: "general"
         val hdrIn = info.hdr != 0
         val sdr = hdrIn && (Prefs.hdrSdr || codec == MimeTypes.VIDEO_H264 || !Prefs.bool("hdrEncOk", true))
@@ -90,7 +92,7 @@ object Planner {
         var eff = short
         // 720p too (2.9): forwarded and enlarged clips hold far less than their size, and fewer pixels are also faster
         if (feat != null && short >= 700) { if (feat.detail < 0.18) eff = (short * 0.5).toInt() else if (feat.detail < 0.28) eff = (short * 0.7).toInt() }
-        var tShort = if (o.res) minOf(short, Prefs.maxShort, eff.coerceAtLeast(480)) else short
+        var tShort = if (o.res) minOf(short, maxShort, eff.coerceAtLeast(480)) else short
         // frame rate: 30 is enough unless the picture moves fast; slow-motion (100+ fps) is kept as filmed
         var outFps: Float? = if (o.fps && info.fps > 32f && info.fps < 100f && kind != "action") 30f else null
         // calm videos need fewer frames: a still screen recording half its rate (30 → 15), a calm talk 24 fps. Only when

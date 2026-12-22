@@ -18,6 +18,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -163,17 +164,24 @@ private val thumbs = LruCache<String, ImageBitmap>(80)
  * What happens when a file is done (Settings, and per file on the analysis screen). [muted]: picture-only, so the two
  * "replace" choices are off (the original is the only copy of the sound).
  */
-@Composable fun DestPicker(sel: Int, muted: Boolean, onFolder: () -> Unit, onPick: (Int) -> Unit) {
+@Composable fun DestPicker(sel: Int, muted: Boolean, onFolder: () -> Unit, onPick: (Int, Boolean) -> Unit) {
     val D = com.goonightza.meconverter.engine.Dest
-    RadioRow(t("เก็บทั้งคู่ · โฟลเดอร์ MeConverter", "Keep both · MeConverter folder"), t("ไฟล์ใหม่ไปที่ Movies/MeConverter · ต้นฉบับอยู่ที่เดิม", "New file in Movies/MeConverter · the original stays"), sel == D.MC) { onPick(D.MC) }
-    RadioRow(t("เก็บทั้งคู่ · เลือกโฟลเดอร์เอง", "Keep both · a folder you choose"), t("ไฟล์ใหม่ไปโฟลเดอร์ที่เลือก (รวม SD card) · ต้นฉบับอยู่ที่เดิม", "New file in the folder you chose (SD card too) · the original stays"), sel == D.FOLDER) { onPick(D.FOLDER) }
+    // without sound the original is the only copy of it: replacing it is allowed after a plain warning (3.10)
+    var askMute by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(-1) }
+    fun pick(d: Int) { if (muted && d >= D.REPLACE_TRASH && sel != d) askMute = d else onPick(d, false) }
+    RadioRow(t("เก็บทั้งคู่ · โฟลเดอร์ MeConverter", "Keep both · MeConverter folder"), t("ไฟล์ใหม่ไปที่ Movies/MeConverter · ต้นฉบับอยู่ที่เดิม", "New file in Movies/MeConverter · the original stays"), sel == D.MC) { pick(D.MC) }
+    RadioRow(t("เก็บทั้งคู่ · เลือกโฟลเดอร์เอง", "Keep both · a folder you choose"), t("ไฟล์ใหม่ไปโฟลเดอร์ที่เลือก (รวม SD card) · ต้นฉบับอยู่ที่เดิม", "New file in the folder you chose (SD card too) · the original stays"), sel == D.FOLDER) { pick(D.FOLDER) }
     if (sel == D.FOLDER) Row(Modifier.padding(start = 34.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Ico(Ic.folder, 16.dp, AC); Txt(Prefs.treeName.ifEmpty { t("ยังไม่ได้เลือก", "not chosen yet") }, 12, ACINK, modifier = Modifier.weight(1f), maxLines = 1)
         Ghost(t("เปลี่ยน", "Change"), color = AC) { onFolder() }
     }
-    if (muted) Txt(t("ตัดเสียงอยู่ ต้นฉบับเป็นที่เดียวที่มีเสียง จึงเก็บไว้เสมอ", "Sound is left out: the original is the only copy of it, so it is always kept"), 12, WARNINK, modifier = Modifier.padding(vertical = 4.dp))
-    else {
-        RadioRow(t("แทนที่ต้นฉบับ · เก็บต้นฉบับในถังขยะ", "Replace the original · keep it in the trash"), t("ไฟล์ใหม่อยู่ที่เดิม ชื่อเดิม · กู้ต้นฉบับคืนได้ใน 30 วัน (ยังกินพื้นที่จนกว่าจะล้างถังขยะ)", "New file in the same place, same name · original restorable for 30 days (takes space until the trash is emptied)"), sel == D.REPLACE_TRASH) { onPick(D.REPLACE_TRASH) }
-        RadioRow(t("แทนที่ต้นฉบับ · ลบถาวร", "Replace the original · delete for good"), t("ไฟล์ใหม่อยู่ที่เดิม ชื่อเดิม · ได้พื้นที่คืนทันที · กู้คืนไม่ได้", "New file in the same place, same name · space back at once · no undo"), sel == D.REPLACE_DELETE, danger = true) { onPick(D.REPLACE_DELETE) }
-    }
+    val noSound = if (muted) t(" · ไฟล์ใหม่ไม่มีเสียง เสียงจะหายถาวร", " · the new file has no sound: the sound is gone for good") else ""
+    RadioRow(t("แทนที่ต้นฉบับ · เก็บต้นฉบับในถังขยะ", "Replace the original · keep it in the trash"), t("ไฟล์ใหม่อยู่ที่เดิม ชื่อเดิม · กู้ต้นฉบับคืนได้ใน 30 วัน (ยังกินพื้นที่จนกว่าจะล้างถังขยะ)", "New file in the same place, same name · original restorable for 30 days (takes space until the trash is emptied)") + noSound, sel == D.REPLACE_TRASH, danger = muted) { pick(D.REPLACE_TRASH) }
+    RadioRow(t("แทนที่ต้นฉบับ · ลบถาวร", "Replace the original · delete for good"), t("ไฟล์ใหม่อยู่ที่เดิม ชื่อเดิม · ได้พื้นที่คืนทันที · กู้คืนไม่ได้", "New file in the same place, same name · space back at once · no undo") + noSound, sel == D.REPLACE_DELETE, danger = true) { pick(D.REPLACE_DELETE) }
+    if (askMute >= 0) androidx.compose.material3.AlertDialog(onDismissRequest = { askMute = -1 }, containerColor = CARD,
+        title = { Txt(t("แทนที่ต้นฉบับทั้งที่ตัดเสียง?", "Replace the original without sound?"), 17, w = FontWeight.SemiBold) },
+        text = { Txt(t("ไฟล์ใหม่ไม่มีเสียง ต้นฉบับจะถูก" + (if (askMute == D.REPLACE_DELETE) "ลบถาวร" else "ย้ายไปถังขยะ (กู้คืนได้ 30 วัน)") + " เมื่อไฟล์ใหม่ผ่านการตรวจแล้ว · เสียงของวิดีโอนี้จะหายถาวร" + (if (askMute == D.REPLACE_DELETE) " กู้คืนไม่ได้" else " หลังล้างถังขยะ"),
+            "The new file has no sound. The original is " + (if (askMute == D.REPLACE_DELETE) "deleted for good" else "moved to the trash (restorable for 30 days)") + " once the new file passed every check · this video's sound will be gone" + (if (askMute == D.REPLACE_DELETE) " for good" else " once the trash is emptied")), 14, SUB) },
+        confirmButton = { Ghost(t("ยืนยัน · ไม่เอาเสียง", "Yes · no sound"), color = WARNINK) { val d = askMute; askMute = -1; onPick(d, true) } },
+        dismissButton = { Ghost(t("ยกเลิก", "Cancel")) { askMute = -1 } })
 }

@@ -261,13 +261,13 @@ object Convert {
             onStage(Stage.ENCODE, job.pct, t("ทำต่อจาก ${(job.pct * 100).toInt()}%", "Resuming from ${(job.pct * 100).toInt()}%"))
         } else {
             // the file's own numbers first: clearly not worth it = skipped without opening a single frame
-            val early = Planner.make(info, null, over.o, target, early = true, q = over.q())
+            val early = Planner.make(info, null, over.o, target, early = true, q = over.q(), maxShort = over.r())
             if (early.skip != null) { Diag.count("skip.early"); return Outcome("skipped", early.skip) }
             val ta = System.currentTimeMillis()
             feat = (ahead.remove(item.id) ?: aheadByMedia.remove(item.mediaId)?.takeIf { it.first == info.size }?.second)?.let { d -> try { d.await().also { if (it != null) Diag.count("analyze.ahead_used") } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } }
                 ?: try { Analyze.quick(ctx, info) { p -> onStage(Stage.ANALYZE, p, "") } } catch (e: CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "analyze"); null }
             waitAnalyze = System.currentTimeMillis() - ta
-            plan = Planner.make(info, feat, over.o, target, q = over.q())
+            plan = Planner.make(info, feat, over.o, target, q = over.q(), maxShort = over.r())
             if (plan.skip != null) return Outcome("skipped", plan.skip)
             way = Fast.ways(plan.codec).firstOrNull() ?: return Outcome("failed", t("เครื่องนี้ไม่มีชิปบีบวิดีโอ", "No video encoder on this phone"))
         }

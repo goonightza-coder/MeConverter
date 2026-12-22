@@ -91,6 +91,7 @@ fun QueueScreen(act: Act) {
         item {
             FlowChips {
                 if (Jobs.waiting == "charge") Chip(t("รอเสียบชาร์จ", "Waiting for the charger"), WARNBG, WARNINK, Color(0xFF4A3820))
+                if (Jobs.waiting == "cool") Chip(t("เครื่องอุ่น · พักให้เย็นสักครู่ (ไม่เกิน 1 นาที)", "Phone is warm · cooling down (up to a minute)"), WARNBG, WARNINK, Color(0xFF4A3820))
                 if (Jobs.waiting == "hot") Chip(t("เครื่องร้อน · พักรอ", "Phone is hot · resting"), WARNBG, WARNINK, Color(0xFF4A3820))
                 if (Jobs.waiting == "space") Chip(t("พื้นที่ใกล้เต็ม · พักรอ", "Storage almost full · waiting"), WARNBG, WARNINK, Color(0xFF4A3820))
                 if (Jobs.waiting == "battery") Chip(t("แบตต่ำกว่า ${Prefs.batLow}% · พักรอ", "Battery under ${Prefs.batLow}% · waiting"), WARNBG, WARNINK, Color(0xFF4A3820))
@@ -98,7 +99,7 @@ fun QueueScreen(act: Act) {
             }
         }
         // waiting for the charger or a fuller battery: the user can say "go now"
-        if (Jobs.waiting == "charge" || Jobs.waiting == "battery") item {
+        if (Jobs.waiting == "charge" || Jobs.waiting == "battery" || Jobs.waiting == "cool") item {
             Box(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 14.dp)) { Primary(t("บีบเลยตอนนี้", "Convert now"), Ic.bolt) { ConvertService.start(ctx, "now") } }
         }
         if (old.isNotEmpty()) item {

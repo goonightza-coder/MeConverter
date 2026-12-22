@@ -74,7 +74,7 @@ object Originals {
      * still being measured (it needs the original), and never when the measured quality is clearly below the target.
      */
     fun wanted(it: Item) = Over.dec(it.over).dest() >= Dest.REPLACE_TRASH && it.mediaId > 0 && it.origTrashed == 0 && it.status == "done" && it.vmaf != -1.0 &&
-        !(it.vmaf > 0 && it.vmaf < Over.dec(it.over).q() - 8) && !Over.dec(it.over).o.mute
+        !(it.vmaf > 0 && it.vmaf < Over.dec(it.over).q() - 8)
 
     /** 2 = to the trash, 3 = delete for good and let the new file take its place (setting). */
     fun mark(it: Item) { if (wanted(it)) Db.save(it.copy(origTrashed = if (Over.dec(it.over).dest() == Dest.REPLACE_DELETE) 3 else 2)) }

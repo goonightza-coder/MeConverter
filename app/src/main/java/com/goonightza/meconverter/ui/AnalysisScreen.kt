@@ -73,9 +73,14 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
     var dest by remember { mutableIntStateOf(Dest.fromPrefs()) }
     // quality target for this file (starts from Settings)
     var q by remember { mutableIntStateOf(Prefs.quality) }
+    // largest resolution for this file (starts from Settings), and a replace without sound confirmed for this file
+    var rs by remember { mutableIntStateOf(Prefs.maxShort) }
+    var muteOk by remember { mutableStateOf(false) }
     var askDel by remember { mutableStateOf(false) }
-    val plan: Plan? = if (i != null && f != null) Planner.make(i, f, opts, target, q = q) else null
-    fun without(o: Opts): Long = if (i != null && f != null) Planner.make(i, f, o, target, q = q).estBytes else 0
+    // without sound a replace counts only once confirmed for this file
+    val destNow = if ((opts.mute || Prefs.muteAll) && !muteOk) minOf(dest, Dest.FOLDER) else dest
+    val plan: Plan? = if (i != null && f != null) Planner.make(i, f, opts, target, q = q, maxShort = rs) else null
+    fun without(o: Opts): Long = if (i != null && f != null) Planner.make(i, f, o, target, q = q, maxShort = rs).estBytes else 0
     fun pct(o: Opts) = plan?.let { p -> val w = without(o); if (w <= 0) 0 else ((1 - p.estBytes.toDouble() / w) * 100).toInt().coerceAtLeast(0) } ?: 0
 
     Column(Modifier.fillMaxSize()) {
@@ -99,15 +104,26 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
             if (f == null && err == null) Card { Txt(t("กำลังดูภาพในวิดีโอ… ${(prog * 100).toInt()}%", "Looking at the video… ${(prog * 100).toInt()}%"), 14, SUB); Bar(prog, 6.dp) }
             if (i != null && f != null && plan != null) {
                 Card(pad = 14.dp) {
-                    val full = Planner.make(i, f, Opts(), target, q = q)
-                    if (minOf(i.dw, i.dh) > minOf(full.w, full.h) || !opts.res) SwitchRow(t("ลด ${res(i.dw, i.dh)} → ${res(full.w, full.h)}", "Lower ${res(i.dw, i.dh)} → ${res(full.w, full.h)}"),
-                        if (full.effShort < minOf(i.dw, i.dh) && f.detail < 0.28) t("ภาพจริงมีรายละเอียดน้อยกว่าขนาดไฟล์", "The picture holds less detail than its size") else t("ดูบนมือถือแทบไม่ต่าง", "Looks the same on a phone"),
-                        opts.res, "−${pct(opts.copy(res = false))}%") { opts = opts.copy(res = it) }
+                    val src = minOf(i.dw, i.dh).coerceAtLeast(1)
+                    Txt(t("ความละเอียด", "Resolution"), 14, w = FontWeight.SemiBold)
+                    Txt(t("ค่าเริ่มต้นมาจากหน้าตั้งค่า เปลี่ยนเฉพาะไฟล์นี้ได้ · ต้นฉบับ ${res(i.dw, i.dh)}", "Starts from Settings; this file only · original ${res(i.dw, i.dh)}"), 12, MUT)
+                    // never larger than the original: "keep" stands for its own size
+                    val sel = if (rs >= src) 4320 else rs
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        (listOf(480, 720, 1080, 1440).filter { it < src } + 4320).forEach { v -> val on = sel == v
+                            val est = Planner.make(i, f, opts, target, q = q, maxShort = v).estBytes
+                            Column(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(if (on) ACBG else CARD).border(1.dp, if (on) AC else LINE, RoundedCornerShape(10.dp))
+                                .clickable { rs = v }.padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Txt(if (v == 4320) t("คงเดิม", "Keep") else "${v}p", 13, if (on) AC else INK, FontWeight.SemiBold, maxLines = 1); Txt("~${mb(est)}", 11, if (on) ACINK else MUT, maxLines = 1) } }
+                    }
+                    if (minOf(plan.w, plan.h) < minOf(sel, src)) Txt(t("ภาพจริงมีรายละเอียดน้อยกว่าขนาดไฟล์ AI จึงลดเหลือ ${res(plan.w, plan.h)}", "The picture holds less detail than its size, so the AI goes down to ${res(plan.w, plan.h)}"), 12, SUB)
+                }
+                Card(pad = 14.dp) {
                     if (f.crop != null) SwitchRow(t("ตัดขอบดำ", "Cut black bars"), "", opts.crop, "−${pct(opts.copy(crop = false))}%") { opts = opts.copy(crop = it) }
                     if (i.fps > 32 && i.fps < 100 && f.kind != "action") SwitchRow(t("ลดเป็น 30fps", "Lower to 30 fps"), t("ภาพไม่ได้เคลื่อนไหวเร็ว", "Motion isn't fast"), opts.fps, "−${pct(opts.copy(fps = false))}%") { opts = opts.copy(fps = it) }
                     if (f.noise >= 2.5 && i.hdr == 0) SwitchRow(t("ลด noise ด้วย GPU", "GPU noise filter"), t("ทำในรอบเดียวกับการย่อภาพ แทบไม่เพิ่มเวลา", "Done in the same pass as resizing: almost no extra time"), opts.denoise, "−${pct(opts.copy(denoise = false))}%") { opts = opts.copy(denoise = it) }
                     if (i.aMime != null) {
-                        val withSound = Planner.make(i, f, opts.copy(mute = false), target, q = q).estBytes; val noSound = Planner.make(i, f, opts.copy(mute = true), target, q = q).estBytes
+                        val withSound = Planner.make(i, f, opts.copy(mute = false), target, q = q, maxShort = rs).estBytes; val noSound = Planner.make(i, f, opts.copy(mute = true), target, q = q, maxShort = rs).estBytes
                         SwitchRow(t("ตัดเสียงออก", "Leave the sound out"), t("เหลือแค่ภาพ · ต้นฉบับจะไม่ถูกลบ", "Picture only · the original is never deleted"), opts.mute || Prefs.muteAll,
                             "−${((1 - noSound.toDouble() / withSound.coerceAtLeast(1)) * 100).toInt().coerceAtLeast(0)}%") { opts = opts.copy(mute = it) }
                     }
@@ -127,7 +143,7 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
                     Txt(t("ค่าเริ่มต้นมาจากหน้าตั้งค่า เปลี่ยนเฉพาะไฟล์นี้ได้", "Starts from Settings; this file only"), 12, MUT)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(95 to t("สูง", "High"), 93 to t("สมดุล", "Balanced"), 90 to t("ประหยัด", "Saver")).forEach { (v, n) -> val on = q == v
-                            val est = Planner.make(i, f, opts, target, q = v).estBytes
+                            val est = Planner.make(i, f, opts, target, q = v, maxShort = rs).estBytes
                             Column(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(if (on) ACBG else CARD).border(1.dp, if (on) AC else LINE, RoundedCornerShape(10.dp))
                                 .clickable { q = v }.padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                 Txt("$n · $v", 13, if (on) AC else INK, FontWeight.SemiBold); Txt("~${mb(est)}", 12, if (on) ACINK else MUT) } }
@@ -137,8 +153,9 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
                 Card(pad = 14.dp) {
                     Txt(t("เมื่อบีบเสร็จ", "When it is done"), 14, w = FontWeight.SemiBold)
                     Txt(t("ค่าเริ่มต้นมาจากหน้าตั้งค่า เปลี่ยนเฉพาะไฟล์นี้ได้", "Starts from Settings; this file only"), 12, MUT)
-                    DestPicker(if (opts.mute || Prefs.muteAll) minOf(dest, Dest.FOLDER) else dest, muted = opts.mute || Prefs.muteAll, onFolder = { act.pickFolder() }) { d ->
-                        if (d == Dest.REPLACE_DELETE && dest != d) askDel = true else { dest = d; if (d == Dest.FOLDER && Prefs.tree.isEmpty()) act.pickFolder() } }
+                    DestPicker(destNow, muted = opts.mute || Prefs.muteAll, onFolder = { act.pickFolder() }) { d, ok ->
+                        if (ok) { muteOk = true; dest = d }
+                        else if (d == Dest.REPLACE_DELETE && dest != d) askDel = true else { dest = d; if (d == Dest.FOLDER && Prefs.tree.isEmpty()) act.pickFolder() } }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Ico(Ic.check, 16.dp, AC)
                         Txt(t("ต้นฉบับถูกแตะหลังไฟล์ใหม่ผ่านการตรวจและวัดคุณภาพแล้วเท่านั้น", "The original is touched only after the new file passed every check and its quality was measured"), 12, MUT, modifier = Modifier.weight(1f)) }
@@ -149,14 +166,6 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
                         "This file's original is deleted for good once the new file passed every check and its quality was measured; the new file takes its name and place · no undo"), 14, SUB) },
                     confirmButton = { Ghost(t("ลบถาวร", "Delete for good"), color = WARNINK) { askDel = false; dest = Dest.REPLACE_DELETE } },
                     dismissButton = { Ghost(t("ยกเลิก", "Cancel")) { askDel = false } })
-                Card(pad = 14.dp) {
-                    Txt(t("ขนาดไฟล์สูงสุด", "Largest file"), 14, w = FontWeight.SemiBold)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(0L, 10_000_000L, 25_000_000L, 50_000_000L).forEach { v -> val on = target == v
-                            Chip(if (v == 0L) t("ไม่กำหนด", "No limit") else "${v / 1_000_000} MB", if (on) ACBG else CARD, if (on) AC else SUB, if (on) AC else LINE) { target = v } }
-                    }
-                    if (target > 0) Txt(t("แอปคำนวณ bitrate ให้พอดี ถ้าจำเป็นจะลดความละเอียดให้ภาพยังดูดี", "The app fits the bitrate to the size, lowering the resolution if needed so it still looks good"), 12, MUT)
-                }
                 before?.let { b -> Card(bg = ACBG, line = ACLINE) { Txt(t("เคยบีบไฟล์นี้แล้ว (${mb(b.outSize)}) · กดบีบจะบีบใหม่อีกครั้ง ไฟล์เดิมยังอยู่จนกว่าจะเลือกลบ",
                     "Converted before (${mb(b.outSize)}) · converting makes it again; the earlier file stays until you delete it"), 13, ACINK) } }
                 plan.skip?.let { Card(bg = WARNBG, line = Color(0xFF4A3820)) { Txt(t("ไม่แนะนำให้บีบ: ", "Not worth converting: ") + it, 14, WARNINK) } }
@@ -171,13 +180,13 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
                     }
                 }
                 Primary(t("บีบวิดีโอนี้", "Convert this video"), Ic.bolt, enabled = plan.skip == null) {
-                    val ov = Over(opts, false, target, dest, if (q == Prefs.quality) 0 else q).enc()
+                    val ov = Over(opts, false, target, destNow, if (q == Prefs.quality) 0 else q, if (rs == Prefs.maxShort) 0 else rs).enc()
                     appScope.launchSafe("enqueue1") { again(); Library.enqueueUri(ctx, uri, ov); Jobs.tick++; withContext(Dispatchers.Main) { act.startQueue() } }
                     act.go(Scr.Queue)
                 }
                 Ghost(t("บีบแล้วส่งต่อ", "Convert and share"), Ic.share, modifier = Modifier.fillMaxWidth()) {
                     if (plan.skip != null) { act.share(uri); return@Ghost }
-                    val ov = Over(opts, true, target, dest, if (q == Prefs.quality) 0 else q).enc()
+                    val ov = Over(opts, true, target, destNow, if (q == Prefs.quality) 0 else q, if (rs == Prefs.maxShort) 0 else rs).enc()
                     appScope.launchSafe("enqueue1s") { again(); Library.enqueueUri(ctx, uri, ov, prio = Long.MAX_VALUE / 2); Jobs.tick++; withContext(Dispatchers.Main) { act.startQueue() } }
                     act.go(Scr.Queue)
                 }

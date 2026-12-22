@@ -255,3 +255,12 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - Removing entries (History, the queue's recent list): hide, forget, or delete on the phone too: the new file / the
   original / both, to the trash or for good (Android asks). Originals that are the only full copy are kept; deleting
   the last copy of a video is said plainly. A new file deleted with its original kept: the video can be converted again.
+
+## 3.10
+- Queue: a file queued while the last file's quality was still being measured waited for it, then the loop ended and the
+  file sat in the queue. Now it starts at once (the measuring goes on beside it) and the loop looks at the queue again
+  before it stops. The cool-down between files (warm phone, up to a minute) is shown, with "Convert now".
+- Without sound, a replace chosen for a file (analysis screen) is allowed after a plain warning; Settings' replace still
+  keeps a picture-only file's original. The delete dialog can delete a picture-only file's original, with the same warning.
+- Analysis: resolution per file (480p–1440p / keep, never above the original, each with its estimated size; Over field 7);
+  the "lower resolution" switch and the "largest file" card are gone (share still uses Settings' size).

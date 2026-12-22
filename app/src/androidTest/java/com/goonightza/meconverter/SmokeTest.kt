@@ -364,8 +364,13 @@ class SmokeTest {
             } else log("decode check skipped: no joined file")
             // "when done" per file: stored with the queue entry; picture-only never replaces
             val o1 = com.goonightza.meconverter.engine.Over.dec(com.goonightza.meconverter.engine.Over(com.goonightza.meconverter.engine.Opts(), false, 0, 3).enc())
+            // 3.10: without sound a replace chosen (and confirmed) for the file stands; Settings' replace never drops sound
             val o2 = com.goonightza.meconverter.engine.Over(com.goonightza.meconverter.engine.Opts(mute = true), false, 0, 3)
-            check("when-done choice kept per file, never a replace without sound", o1.dest() == 3 && o2.dest() == 0, "${o1.dest()} · muted ${o2.dest()}")
+            val keepDest = com.goonightza.meconverter.engine.Dest.fromPrefs()
+            com.goonightza.meconverter.engine.Dest.setPrefs(com.goonightza.meconverter.engine.Dest.REPLACE_TRASH)
+            val o3 = com.goonightza.meconverter.engine.Over(com.goonightza.meconverter.engine.Opts(mute = true))
+            val d3 = o3.dest(); com.goonightza.meconverter.engine.Dest.setPrefs(keepDest)
+            check("when-done choice kept per file; Settings' replace keeps a picture-only file's original", o1.dest() == 3 && o2.dest() == 3 && d3 == 0, "${o1.dest()} · muted chosen ${o2.dest()} · muted by Settings $d3")
             // quality target per file (3.9): stored with the entry, old entries fall back to Settings, and it changes the plan
             val q1 = com.goonightza.meconverter.engine.Over.dec(com.goonightza.meconverter.engine.Over(q = 95).enc())
             val q0 = com.goonightza.meconverter.engine.Over.dec("v2;1101100;0;0;-1")
@@ -373,6 +378,10 @@ class SmokeTest {
             val inf = if (lu.isNotEmpty()) Probe.read(ctx, Uri.parse(lu)) else null
             val e90 = inf?.let { com.goonightza.meconverter.engine.Planner.make(it, null, q = 90).estBytes } ?: 0L
             val e95 = inf?.let { com.goonightza.meconverter.engine.Planner.make(it, null, q = 95).estBytes } ?: 1L
+            val r1 = com.goonightza.meconverter.engine.Over.dec(com.goonightza.meconverter.engine.Over(r = 480).enc())
+            val w480 = inf?.let { com.goonightza.meconverter.engine.Planner.make(it, null, maxShort = 480) }
+            check("resolution kept per file and used by the plan", r1.r() == 480 && q0.r() == Prefs.maxShort && (w480 == null || minOf(w480.w, w480.h) <= 480),
+                "r ${r1.r()} · old ${q0.r()} · plan ${w480?.w}x${w480?.h}")
             check("quality target kept per file and used by the plan", q1.q() == 95 && q0.q() == Prefs.quality && e95 > e90, "q ${q1.q()} · old ${q0.q()} · est 90: ${e90 / 1000} KB 95: ${e95 / 1000} KB")
         }
         // a 50 s clip with the real settings: two halves, made two at once, every frame kept

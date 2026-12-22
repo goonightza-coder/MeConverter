@@ -206,8 +206,10 @@ fun RemoveDialog(items: List<Item>, act: Act, onDismiss: () -> Unit, onDone: () 
     var device by remember { mutableStateOf(false) }
     var what by remember { mutableIntStateOf(0) }      // 0 new file, 1 original, 2 both
     var bin by remember { mutableStateOf(true) }        // to the trash (true) or for good
+    // 3.10: a picture-only file's original can go too (said plainly below); one whose new file came out low stays
     fun origOk(i: Item) = i.mediaId > 0 && i.origTrashed == 0 && i.uri.isNotEmpty() && (i.status != "done" ||
-        (!com.goonightza.meconverter.engine.Over.dec(i.over).o.mute && !(i.vmaf > 0 && i.vmaf < com.goonightza.meconverter.engine.Over.dec(i.over).q() - 8)))
+        !(i.vmaf > 0 && i.vmaf < com.goonightza.meconverter.engine.Over.dec(i.over).q() - 8))
+    fun soundless(i: Item) = i.status == "done" && com.goonightza.meconverter.engine.Over.dec(i.over).o.mute
     val outs = items.filter { it.outUri.isNotEmpty() && (what == 0 || what == 2) }
     val origs = items.filter { origOk(it) && (what == 1 || what == 2) }
     val kept = if (what == 0) 0 else items.count { !origOk(it) && it.origTrashed == 0 && it.mediaId > 0 }
@@ -231,8 +233,9 @@ fun RemoveDialog(items: List<Item>, act: Act, onDismiss: () -> Unit, onDone: () 
                 Txt(t("ลบอย่างไร", "How"), 13, SUB, FontWeight.SemiBold)
                 RadioRow(t("ย้ายไปถังขยะ", "To the trash"), t("กู้คืนได้ภายใน 30 วัน", "Can be restored for 30 days"), bin) { bin = true }
                 RadioRow(t("ลบถาวร", "Delete for good"), t("ได้พื้นที่คืนทันที · กู้คืนไม่ได้", "Space back now · no undo"), !bin, danger = true) { bin = false }
-                if (kept > 0) Txt(t("ต้นฉบับ $kept ไฟล์จะไม่ถูกลบ: ไฟล์ใหม่ไม่มีเสียงหรือคุณภาพต่ำ ต้นฉบับเป็นที่เดียวที่ยังครบ",
-                    "$kept originals are kept: their new file has no sound or came out low, so the original is the only full copy"), 12, MUT)
+                if (kept > 0) Txt(t("ต้นฉบับ $kept ไฟล์จะไม่ถูกลบ: ไฟล์ใหม่คุณภาพต่ำ ต้นฉบับเป็นที่เดียวที่ยังครบ",
+                    "$kept originals are kept: their new file came out low, so the original is the only full copy"), 12, MUT)
+                origs.count { soundless(it) }.let { n -> if (n > 0) Txt(t("⚠ ต้นฉบับ $n ไฟล์เป็นที่เดียวที่มีเสียง เสียงจะหายถาวร", "⚠ $n originals are the only copy of their sound: it will be gone for good"), 13, WARNINK, FontWeight.SemiBold) }
                 if (lost > 0) Txt(t("⚠ วิดีโอ $lost ไฟล์จะไม่เหลือในเครื่องเลย", "⚠ $lost videos will be gone from the phone completely"), 13, WARNINK, FontWeight.SemiBold)
                 if (outs.isEmpty() && origs.isEmpty()) Txt(t("ไม่มีไฟล์ที่ลบได้ในรายการที่เลือก", "Nothing in the selection can be deleted this way"), 12, MUT)
             }

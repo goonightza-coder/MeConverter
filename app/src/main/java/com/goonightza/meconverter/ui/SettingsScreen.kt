@@ -85,7 +85,7 @@ fun SettingsScreen(act: Act) {
                     Column(Modifier.weight(1f)) { Txt(t("เมื่อบีบเสร็จ", "When a file is done"), 15, w = FontWeight.SemiBold)
                         Txt(t("ต้นฉบับถูกแตะเฉพาะไฟล์ที่ผ่านการตรวจครบแล้ว · เปลี่ยนเฉพาะบางไฟล์ได้ในหน้าวิเคราะห์", "Originals are touched only after every check passed · can differ per file on the analysis screen"), 12, MUT) }
                 }
-                DestPicker(Dest.fromPrefs(), muted = false, onFolder = { act.pickFolder() }) { d ->
+                DestPicker(Dest.fromPrefs(), muted = false, onFolder = { act.pickFolder() }) { d, _ ->
                     when (d) {
                         Dest.REPLACE_DELETE -> if (Dest.fromPrefs() != d) askReplace = true
                         Dest.FOLDER -> { Dest.setPrefs(d); if (Prefs.tree.isEmpty()) act.pickFolder() }

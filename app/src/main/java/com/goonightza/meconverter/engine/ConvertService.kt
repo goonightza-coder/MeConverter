@@ -210,20 +210,27 @@ class ConvertService : Service() {
                         if (s == 1 && busy[0]?.isActive != true) continue
                         // a warm phone gets up to a minute to cool down between files: the chip then runs at full speed again
                         // instead of slowing for the whole next file (only when something is waiting)
-                        if (thermal() >= PowerManager.THERMAL_STATUS_LIGHT && Db.nextQueued() != null) {
-                            Diag.count("cool.wait"); var c = 0
-                            while (c < 12 && thermal() >= PowerManager.THERMAL_STATUS_LIGHT && !Jobs.paused) { delay(5_000); c++ } }
+                        if (thermal() >= PowerManager.THERMAL_STATUS_LIGHT && Db.nextQueued() != null && !Jobs.override) {
+                            Diag.count("cool.wait"); var c = 0; Jobs.waiting = "cool"
+                            while (c < 24 && thermal() >= PowerManager.THERMAL_STATUS_LIGHT && !Jobs.paused && !Jobs.override) { delay(2_500); c++ }
+                            Jobs.waiting = "" }
                         val item = Db.claimNext() ?: break
                         busy[s] = launch { try { one(s, item) { busy.count { it?.isActive == true } == 2 } } finally { files.remove(item.id) } }.also { files[item.id] = it }
                         prepareNext()
                     }
-                    if (busy.none { it?.isActive == true } && Db.nextQueued() == null) break
+                    if (busy.none { it?.isActive == true } && Db.nextQueued() == null) {
+                        // last files' quality; a file queued meanwhile starts at once (3.10: it waited for the measuring,
+                        // then the loop ended and the file sat in the queue)
+                        startQa()
+                        while (qa?.isActive == true && Db.nextQueued() == null) delay(400)
+                        if (Db.nextQueued() != null) { Diag.count("queue.joined_late"); continue }
+                        // the phone's one-time keyframe test, only now that nothing waits (never delays a file)
+                        try { Experiment.runIfReady() } catch (e: CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "exp") }
+                        if (Db.nextQueued() != null) { Diag.count("queue.joined_late"); continue }
+                        break
+                    }
                     delay(400)
                 }
-                // last files' quality, then done
-                startQa(); qa?.join()
-                // the phone's one-time keyframe test, only now that nothing waits (never delays a file)
-                if (Db.nextQueued() == null) try { Experiment.runIfReady() } catch (e: CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "exp") }
             }
             Prefs.putBool("queueActive", false)
             notifyDone()
