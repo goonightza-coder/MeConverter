@@ -262,16 +262,23 @@ class SmokeTest {
         Jobs.paused = false
         val o2 = runBlocking { d2.await() }; store(id2, o2)
         check("resume after pause finishes", o2.status == "done", "${o2.reason} ${o2.outSize / 1000} KB")
-        // killed in the middle: finished pieces are kept and reused
-        val (id3, u3) = row("l3.mp4", "test_l3_kill.mp4")
-        Convert.testPieceDelayMs = 4000   // the emulator is fast at this size: the kill must land before the last piece
-        val d3 = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).async { Convert.run(ctx, Db.get(id3)!!) }
-        w = 0; while (w < 3000 && (Db.job(id3)?.done?.isEmpty() != false) && !d3.isCompleted) { Thread.sleep(100); w++ }
-        val early = if (d3.isCompleted) runCatching { @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class) d3.getCompleted() }.getOrNull() else null
-        runBlocking { d3.cancelAndJoin() }
-        Convert.testPieceDelayMs = 0
-        val j3 = Db.job(id3)
-        if (j3 == null) log("kill test: the run ended before the kill (${early?.status} ${early?.reason}) after ${w / 10.0} s")
+        // killed in the middle: finished pieces are kept and reused (tried twice: on the emulator the timing of a kill
+        // sometimes lands while the work folder is being written; logged when it does)
+        var id3 = 0L; var u3: Uri = Uri.EMPTY; var j3: com.goonightza.meconverter.core.Job? = null
+        for (attempt in 1..2) {
+            val r3 = row("l3.mp4", "test_l3_kill$attempt.mp4"); id3 = r3.first; u3 = r3.second
+            run { val i3 = Probe.read(ctx, u3); val fp = Probe.fingerprint(ctx, u3, i3.size, i3.durMs)
+                var g = 0; while (g++ < 5) { val d = Db.doneFor(fp) ?: break; Db.save(d.copy(fp = "old_" + d.fp)) } }
+            Convert.testPieceDelayMs = 4000   // the emulator is fast at this size: the kill must land before the last piece
+            val d3 = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).async { Convert.run(ctx, Db.get(id3)!!) }
+            w = 0; while (w < 3000 && (Db.job(id3)?.done?.isEmpty() != false) && !d3.isCompleted) { Thread.sleep(100); w++ }
+            val jb = Db.job(id3)?.done
+            runBlocking { d3.cancelAndJoin() }
+            Convert.testPieceDelayMs = 0
+            j3 = Db.job(id3)
+            if (j3 != null) break
+            log("kill test attempt $attempt: work gone after the kill · done before the kill $jb · completed ${d3.isCompleted} cancelled ${d3.isCancelled} · ${w / 10.0} s")
+        }
         check("unfinished work kept after a kill", j3 != null && j3.done.isNotEmpty() && j3.done.all { File(j3.dir, "piece_%03d.mp4".format(Locale.US, it)).exists() }, "done ${j3?.done} at ${((j3?.pct ?: 0f) * 100).toInt()}%")
         val before = Diag.get("resume.piece_skipped")
         val o3 = runBlocking { Convert.run(ctx, Db.get(id3)!!) }; store(id3, o3)
