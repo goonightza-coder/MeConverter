@@ -244,6 +244,16 @@ class SmokeTest {
         log("joined through MPEG-TS: ${Diag.get("join.via_ts") - ts0 > 0} · two pieces at once: ${Diag.noteOf("lanes")}")
         check("two-at-once trial ran on the long clip", Diag.noteOf("lanes").isNotEmpty())
         Prefs.putBool("lanesOn", false)
+        // 3.16: a trimmed original (hidden start): the picture must match the original all the way (OnePlus 10T: a 2-hour
+        // file read VMAF 0 in places, the cuts landed seconds away)
+        run { val sm0 = Diag.get("pieces.seek_mismatch")
+            val (lt, _) = convert("lt.mp4", "done", name = "test_lt.mp4")
+            if (lt.status == "done") { val srcP = Probe.read(ctx, Uri.parse(Db.recent(5).first { it.name == "test_lt.mp4" }.uri)).path
+                val outP = Probe.read(ctx, Uri.parse(lt.outUri)).path
+                val vm = runBlocking { com.goonightza.meconverter.engine.Ff.run(listOf("-hide_banner", "-nostdin", "-i", outP, "-i", srcP, "-lavfi",
+                    "[0:v]scale=320:180,setpts=PTS-STARTPTS[a];[1:v]scale=320:180,setpts=PTS-STARTPTS[b];[a][b]libvmaf", "-f", "null", "-"), "test") }.vmaf
+                check("trimmed original: picture matches all the way", (vm ?: 0.0) > 60, "VMAF $vm · seek mismatch ${Diag.get("pieces.seek_mismatch") - sm0} · ${Diag.noteOf("pieces.seek")} · frames new ${frames(outP)} source ${frames(srcP)}") }
+        }
         if (lo.status == "done") { val src = Probe.read(ctx, Db.recent(5).first { it.name == "test_l.mp4" }.let { Uri.parse(it.uri) }).path
             val nf = frames(Probe.read(ctx, Uri.parse(lo.outUri)).path); val sf = frames(src)
             check("pieces keep every frame", nf.substringBefore(' ') == sf.substringBefore(' '), "new $nf · source $sf")

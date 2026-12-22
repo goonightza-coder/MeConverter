@@ -319,3 +319,16 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
   busy parts, with 8 odd VMAF readings; 3.14 shares bits by the original's bytes. Not proven.
 - The check card is gone (it said "no faulty files" for files that flash). Old long files: Home › Done › Convert again.
 - The joined file is not read again when every piece read clean (29 s on 2 h); cleanPs still runs otherwise.
+
+## 3.16
+- 3.15 report: a 2 h 1 min file (frames past its end: trimmed by an app without making it again) read VMAF 0.0 and 3.3
+  in places while piece starts read 97.7: picture off its original (and off its sound) in places. Likely: Android's
+  reading and FFmpeg's count time differently in a file with a hidden start (edit list), so the cuts landed seconds away.
+  It was saved as done; the original stayed (low quality keeps originals). Learning took it in and k went 0.22 → 0.25:
+  the next 2 h file came out 709.5 MB instead of 610.6 MB.
+- Before any piece is made: one-frame cuts at three bounds, the first frame's size compared with Android's (no decoding).
+  Different = no pieces, one pass. After measuring: a place under VMAF 30 = not learned from; the new file is deleted and
+  the video made again in one pass once (original kept meanwhile); still under 30 = kept with a warning in History.
+- k3_general_720 back to 0.22 (met the target in 3.14). Test: lt.mp4 (l.mp4 trimmed with -ss 2.9 -c copy) in pieces,
+  VMAF against its original.
+- From here: no new features; fixes from reports only.

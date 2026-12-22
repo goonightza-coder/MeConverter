@@ -3,6 +3,7 @@ package com.goonightza.meconverter.engine
 import android.net.Uri
 import com.goonightza.meconverter.core.Db
 import com.goonightza.meconverter.core.Diag
+import com.goonightza.meconverter.core.t
 import com.goonightza.meconverter.core.Prefs
 import com.goonightza.meconverter.core.appCtx
 import java.io.File
@@ -171,9 +172,21 @@ object Quality {
             Db.deleteQa(q.itemId)
             if (item != null) {
                 val now = Db.get(item.id) ?: item
-                Db.save(now.copy(vmaf = v ?: -2.0))
+                // 3.16: places under 30 mean the new picture does not match the original there (a cut in the wrong place),
+                // not low quality: nothing learned from it; made again in one pass once (the original is kept meanwhile)
+                val broken = sc != null && sc.min < 30
+                val key = "onePass_" + item.uri.hashCode()
+                if (broken && now.origTrashed == 0 && now.outUri.isNotEmpty() && !Prefs.bool(key, false)) {
+                    Diag.count("vmaf.broken_redo"); Prefs.putBool(key, true)
+                    try { com.goonightza.meconverter.core.appCtx.contentResolver.delete(android.net.Uri.parse(now.outUri), null, null) } catch (_: Throwable) {}
+                    Db.save(now.copy(vmaf = v ?: -2.0, status = "failed", outUri = "", reason = t("ภาพไม่ตรงต้นฉบับบางช่วง · บีบใหม่แบบรอบเดียว", "Picture off its original in places · made again in one pass")))
+                    Library.enqueueUri(com.goonightza.meconverter.core.appCtx, android.net.Uri.parse(item.uri), item.over)
+                } else if (broken) { Diag.count("vmaf.broken_kept")
+                    Db.save(now.copy(vmaf = v ?: -2.0, reason = t("⚠ ภาพไม่ตรงต้นฉบับบางช่วง · เก็บต้นฉบับไว้", "⚠ Picture off its original in places · original kept")))
+                } else Db.save(now.copy(vmaf = v ?: -2.0))
                 if (sc != null && p != null) {
-                    Learn.update(p.kind, minOf(p.w, p.h), p.k, sc.learn, Over.dec(item.over).q().toDouble())
+                    if (broken) Diag.count("learn.skipped_broken")
+                    else Learn.update(p.kind, minOf(p.w, p.h), p.k, sc.learn, Over.dec(item.over).q().toDouble())
                     val line = String.format(Locale.US, "%dp %s lowest %.1f average %.1f (%s)", minOf(p.w, p.h), p.kind, sc.min, sc.mean, lastSpots)
                     Diag.note("vmaf.files", (listOf(line) + Diag.noteOf("vmaf.files").split(" | ").filter { it.isNotBlank() }).take(5).joinToString(" | "))
                 }

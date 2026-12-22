@@ -98,6 +98,28 @@ object Convert {
      */
     /** The original's bytes in each piece (from the same pass): how busy each part is, when the analysis had no samples. */
     @Volatile private var lastBytes: List<Long> = emptyList()
+    /** Size of the keyframe each piece starts on, as Android reads the original (same pass). */
+    @Volatile private var lastKeySize: List<Int> = emptyList()
+
+    /**
+     * 3.16: does FFmpeg's cut land on the same keyframe Android's reading put each piece on? A file trimmed by a gallery
+     * or editor app without making it again keeps a hidden start (an edit list): Android and FFmpeg then count time
+     * differently, every cut lands seconds away, and the picture no longer matches the sound (OnePlus 10T: a 2-hour file
+     * read VMAF 0 in places). A one-frame cut at three places, its first frame's size compared (no decoding).
+     */
+    private suspend fun seekMatches(src: String, b: List<Long>, fps: Float, dir: File): Boolean {
+        val keys = lastKeySize; if (keys.size != b.size) return true
+        for (k in listOf(1, b.size / 2, b.size - 1).distinct().filter { it in 1 until b.size }) {
+            val seg = File(dir, "seek_%03d.mp4".format(Locale.US, k)); seg.delete()
+            try {
+                val f = cut(src, b[k], 1, fps, seg) ?: return false
+                val ex = MediaExtractor()
+                val size = try { ex.setDataSource(f.path); ex.selectTrack(0); ex.sampleSize.toInt() } finally { ex.release() }
+                if (size != keys[k]) { Diag.note("pieces.seek", "piece ${k + 1} at ${b[k] / 1000} ms: FFmpeg's frame $size bytes, Android's ${keys[k]} bytes"); return false }
+            } finally { seg.delete() }
+        }
+        return true
+    }
     private fun pieces(ctx: Context, info: Info): Pair<List<Long>, List<Int>> {
         lastBytes = emptyList()
         if (info.durMs <= pieceMaxMs) return listOf(0L) to emptyList()
@@ -117,14 +139,14 @@ object Convert {
             // Only frames inside the length the original plays are counted: a file cut short by a gallery or editor app
             // (without making it again) can keep the cut-off frames (OnePlus 10T, 2.5/2.6: 108 s extra at the end).
             val b = arrayListOf(0L); val counts = arrayListOf(0); var syncN = 0; var beyond = 0; var maxT = 0L
-            val bytes = arrayListOf(0L)
+            val bytes = arrayListOf(0L); val keySize = arrayListOf(-1)
             while (ex.sampleTime >= 0) {
                 val st = ex.sampleTime
                 val sync = ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
                 if (st >= d) { beyond++; maxT = maxOf(maxT, st) }
                 else {
                     if (sync) { syncN++
-                        if (b.size < n && st >= d * b.size / n - 1000 && st > b.last() + 2_000_000 && st < d - 2_000_000) { b.add(st); counts.add(0); bytes.add(0L) } }
+                        if (b.size < n && st >= d * b.size / n - 1000 && st > b.last() + 2_000_000 && st < d - 2_000_000) { b.add(st); counts.add(0); bytes.add(0L); keySize.add(ex.sampleSize.toInt()) } }
                     counts[counts.size - 1]++; bytes[bytes.size - 1] += ex.sampleSize.coerceAtLeast(0)
                 }
                 if (!ex.advance()) break
@@ -132,7 +154,7 @@ object Convert {
             if (b.size == 1) return listOf(0L) to emptyList()
             if (beyond > 0) { Diag.count("source.beyond_end"); Diag.note("source.beyond_end", "$beyond frames up to ${maxT / 1000} ms past the end (${d / 1000} ms) left out") }
             Diag.note("source.keyframes", "$syncN keyframes in ${d / 1_000_000} s (every ~${String.format(Locale.US, "%.1f", d / 1e6 / syncN.coerceAtLeast(1))} s)")
-            lastBytes = bytes.toList()
+            lastBytes = bytes.toList(); lastKeySize = keySize.toList()
             return b.toList() to counts.toList()
         } catch (e: Throwable) { CrashLog.record(e, "pieces"); return listOf(0L) to emptyList() } finally { ex.release() }
     }
@@ -305,7 +327,11 @@ object Convert {
             if (!f.exists()) { val p = File(dir, "src.part"); ctx.contentResolver.openInputStream(uri)?.use { i -> p.outputStream().use { o -> i.copyTo(o, 1 shl 20) } }; p.renameTo(f) }
             src = f.path
         }
-        val b = b0; val counts = c0
+        // 3.16: cuts that would not land where Android's reading says (a trimmed original), or a file whose last result
+        // did not match its original: made in one pass, no pieces
+        val onePass = job == null && b0.size > 1 && (Prefs.bool("onePass_" + item.uri.hashCode(), false).also { if (it) Diag.count("pieces.one_pass_asked") } ||
+            (src.isNotEmpty() && !seekMatches(src, b0, info.fps, dir).also { if (!it) Diag.count("pieces.seek_mismatch") }))
+        val b = if (onePass) listOf(0L) else b0; val counts = if (onePass) emptyList() else c0
         val baseFps = plan.fps ?: info.fps
         val pf: List<Float?> = testStaticPieces?.let { t -> b.indices.map { if (it in t) 10f else null } } ?: if (Planner.calmFps && plan.kind == "screen" && over.o.fps && plan.hdr == "") staticFps(src, b, info.durMs * 1000, baseFps).map { f -> f?.takeIf { it < baseFps } } else List(b.size) { null }
         if (pf.any { it != null }) Diag.count("static.pieces")
