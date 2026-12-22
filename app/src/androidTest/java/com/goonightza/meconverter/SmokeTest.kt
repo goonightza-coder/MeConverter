@@ -15,6 +15,8 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -491,7 +493,9 @@ class SmokeTest {
         Prefs.set("autoTrash", false)
         // only the service's files in History, so the one to open is on screen (the list grew with the piece tests)
         Db.hide(Db.history().filter { !it.name.startsWith("svc_") }.map { it.id }); Jobs.tick++; rule.waitForIdle(); Thread.sleep(800)
-        try { rule.onAllNodesWithText("svc_c.mp4", substring = true).onLast().performClick(); rule.waitForIdle(); Thread.sleep(2500); shot("08_compare")
+        try { runCatching { rule.onAllNodes(androidx.compose.ui.test.hasScrollAction()).onFirst()
+                .performScrollToNode(androidx.compose.ui.test.hasText("svc_c.mp4", substring = true)) }; rule.waitForIdle()
+            rule.onAllNodesWithText("svc_c.mp4", substring = true).onLast().performClick(); rule.waitForIdle(); Thread.sleep(2500); shot("08_compare")
             // full screen: both play in step, one frame forward, close
             val pl0 = Diag.get("compare.playing"); val st0 = Diag.get("compare.step")
             tap("Play and compare full screen"); Thread.sleep(2500); shot("08b_full_compare")
