@@ -242,7 +242,7 @@ object Convert {
         if (Db.isOutput(item.fp)) return Outcome("skipped", t("เป็นไฟล์ที่แอปบีบแล้ว", "Already made by this app"))
         Db.doneFor(item.fp)?.let { d -> if (d.id != item.id) return Outcome("skipped", t("เคยบีบแล้ว", "Converted before")) }
         gate(0)
-        val over = Over.dec(item.over)
+        val over = Over.dec(item.over); val over0 = over
         val target = if (over.target > 0) over.target else if (over.share) Prefs.shareMax else 0L
         var job = Db.job(item.id)?.takeIf { j -> j.mode == "v2" && j.fp == item.fp && File(j.dir).isDirectory && Planner.dec(j.plan.substringBefore('|')) != null }
         if (job == null) Work.drop(ctx, item.id)
@@ -261,13 +261,13 @@ object Convert {
             onStage(Stage.ENCODE, job.pct, t("ทำต่อจาก ${(job.pct * 100).toInt()}%", "Resuming from ${(job.pct * 100).toInt()}%"))
         } else {
             // the file's own numbers first: clearly not worth it = skipped without opening a single frame
-            val early = Planner.make(info, null, over.o, target, early = true)
+            val early = Planner.make(info, null, over.o, target, early = true, q = over.q())
             if (early.skip != null) { Diag.count("skip.early"); return Outcome("skipped", early.skip) }
             val ta = System.currentTimeMillis()
             feat = (ahead.remove(item.id) ?: aheadByMedia.remove(item.mediaId)?.takeIf { it.first == info.size }?.second)?.let { d -> try { d.await().also { if (it != null) Diag.count("analyze.ahead_used") } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } }
                 ?: try { Analyze.quick(ctx, info) { p -> onStage(Stage.ANALYZE, p, "") } } catch (e: CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "analyze"); null }
             waitAnalyze = System.currentTimeMillis() - ta
-            plan = Planner.make(info, feat, over.o, target)
+            plan = Planner.make(info, feat, over.o, target, q = over.q())
             if (plan.skip != null) return Outcome("skipped", plan.skip)
             way = Fast.ways(plan.codec).firstOrNull() ?: return Outcome("failed", t("เครื่องนี้ไม่มีชิปบีบวิดีโอ", "No video encoder on this phone"))
         }
@@ -333,7 +333,7 @@ object Convert {
                         if (sc != null) {
                             // from the weakest spot of the piece, not its average (2.9 on the OnePlus 10T: an easy piece read 99.4,
                             // the rest got half the bits and a harder part later fell to 74.7); at most −30 % per step
-                            val gap = Prefs.quality + 0.5 - sc.low
+                            val gap = over0.q() + 0.5 - sc.low
                             val f = Math.pow(2.0, if (gap < 0) gap / 4 else gap / 5).coerceIn(0.7, if (gap > 3) 1.3 else 1.15)
                             val m = (usedKb[i] ?: kb0[i]).toDouble() / kb0[i].coerceAtLeast(1) * f
                             Diag.count("infile.measured")
@@ -344,7 +344,7 @@ object Convert {
                             val askKbps = (usedKb[i] ?: kb0[i]).toDouble()
                             val over = gotKbps > askKbps * 1.15
                             val b0 = qpBoost.get()
-                            val b1 = when { Prefs.bool("qpBoostOff", false) -> 0; sc.low >= Prefs.quality + 4 && over -> (b0 + 2).coerceAtMost(6); sc.low < Prefs.quality + 1 -> (b0 - 2).coerceAtLeast(0); else -> b0 }
+                            val b1 = when { Prefs.bool("qpBoostOff", false) -> 0; sc.low >= over0.q() + 4 && over -> (b0 + 2).coerceAtMost(6); sc.low < over0.q() + 1 -> (b0 - 2).coerceAtLeast(0); else -> b0 }
                             if (b1 != b0) { qpBoost.set(b1); Diag.count("qp.boost_$b1") }
                         }
                     } catch (e: CancellationException) { throw e } catch (_: Throwable) {} finally { ref.delete() }
@@ -579,7 +579,7 @@ object Convert {
         if (saved == null || saved.size != out.length()) { Diag.note("save.readback", "${saved?.size} vs ${out.length()}"); return Outcome("failed", t("บันทึกไฟล์ใหม่ไม่สำเร็จ", "Saving the new file failed")) }
         // quality is measured later by the CPU (no waiting): the new file by path, or a private copy when it has none
         var vm = -2.0
-        val skipQa = Learn.skipVmaf(plan.kind, minOf(plan.w, plan.h), over.dest()).also { if (it) Diag.count("vmaf.skipped_settled") }
+        val skipQa = Learn.skipVmaf(plan.kind, minOf(plan.w, plan.h), over.dest(), over.q()).also { if (it) Diag.count("vmaf.skipped_settled") }
         if (srcReadable && plan.hdr == "" && !skipQa) {
             val outPath = saved.path.takeIf { it.isNotEmpty() && File(it).canRead() }
             val keep = if (outPath == null) File(File(ctx.filesDir, "qa").apply { mkdirs() }, "${item.id}.mp4").takeIf { out.renameTo(it) || out.copyTo(it, true).exists() } else null

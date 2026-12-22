@@ -2,6 +2,8 @@ package com.goonightza.meconverter.ui
 
 import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -69,9 +71,11 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
     val i = info; val f = feat
     // what happens when done, for this file (starts from Settings)
     var dest by remember { mutableIntStateOf(Dest.fromPrefs()) }
+    // quality target for this file (starts from Settings)
+    var q by remember { mutableIntStateOf(Prefs.quality) }
     var askDel by remember { mutableStateOf(false) }
-    val plan: Plan? = if (i != null && f != null) Planner.make(i, f, opts, target) else null
-    fun without(o: Opts): Long = if (i != null && f != null) Planner.make(i, f, o, target).estBytes else 0
+    val plan: Plan? = if (i != null && f != null) Planner.make(i, f, opts, target, q = q) else null
+    fun without(o: Opts): Long = if (i != null && f != null) Planner.make(i, f, o, target, q = q).estBytes else 0
     fun pct(o: Opts) = plan?.let { p -> val w = without(o); if (w <= 0) 0 else ((1 - p.estBytes.toDouble() / w) * 100).toInt().coerceAtLeast(0) } ?: 0
 
     Column(Modifier.fillMaxSize()) {
@@ -95,7 +99,7 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
             if (f == null && err == null) Card { Txt(t("กำลังดูภาพในวิดีโอ… ${(prog * 100).toInt()}%", "Looking at the video… ${(prog * 100).toInt()}%"), 14, SUB); Bar(prog, 6.dp) }
             if (i != null && f != null && plan != null) {
                 Card(pad = 14.dp) {
-                    val full = Planner.make(i, f, Opts(), target)
+                    val full = Planner.make(i, f, Opts(), target, q = q)
                     if (minOf(i.dw, i.dh) > minOf(full.w, full.h) || !opts.res) SwitchRow(t("ลด ${res(i.dw, i.dh)} → ${res(full.w, full.h)}", "Lower ${res(i.dw, i.dh)} → ${res(full.w, full.h)}"),
                         if (full.effShort < minOf(i.dw, i.dh) && f.detail < 0.28) t("ภาพจริงมีรายละเอียดน้อยกว่าขนาดไฟล์", "The picture holds less detail than its size") else t("ดูบนมือถือแทบไม่ต่าง", "Looks the same on a phone"),
                         opts.res, "−${pct(opts.copy(res = false))}%") { opts = opts.copy(res = it) }
@@ -103,7 +107,7 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
                     if (i.fps > 32 && i.fps < 100 && f.kind != "action") SwitchRow(t("ลดเป็น 30fps", "Lower to 30 fps"), t("ภาพไม่ได้เคลื่อนไหวเร็ว", "Motion isn't fast"), opts.fps, "−${pct(opts.copy(fps = false))}%") { opts = opts.copy(fps = it) }
                     if (f.noise >= 2.5 && i.hdr == 0) SwitchRow(t("ลด noise ด้วย GPU", "GPU noise filter"), t("ทำในรอบเดียวกับการย่อภาพ แทบไม่เพิ่มเวลา", "Done in the same pass as resizing: almost no extra time"), opts.denoise, "−${pct(opts.copy(denoise = false))}%") { opts = opts.copy(denoise = it) }
                     if (i.aMime != null) {
-                        val withSound = Planner.make(i, f, opts.copy(mute = false), target).estBytes; val noSound = Planner.make(i, f, opts.copy(mute = true), target).estBytes
+                        val withSound = Planner.make(i, f, opts.copy(mute = false), target, q = q).estBytes; val noSound = Planner.make(i, f, opts.copy(mute = true), target, q = q).estBytes
                         SwitchRow(t("ตัดเสียงออก", "Leave the sound out"), t("เหลือแค่ภาพ · ต้นฉบับจะไม่ถูกลบ", "Picture only · the original is never deleted"), opts.mute || Prefs.muteAll,
                             "−${((1 - noSound.toDouble() / withSound.coerceAtLeast(1)) * 100).toInt().coerceAtLeast(0)}%") { opts = opts.copy(mute = it) }
                     }
@@ -117,6 +121,18 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
                             if (plan.hdr == "keep") append(t(" · คง HDR", " · HDR kept")) else if (plan.hdr == "sdr") append(t(" · HDR → ภาพปกติ", " · HDR → normal"))
                         }, 12, SUB, modifier = Modifier.weight(1f))
                     }
+                }
+                Card(pad = 14.dp) {
+                    Txt(t("คุณภาพเป้าหมาย", "Quality target"), 14, w = FontWeight.SemiBold)
+                    Txt(t("ค่าเริ่มต้นมาจากหน้าตั้งค่า เปลี่ยนเฉพาะไฟล์นี้ได้", "Starts from Settings; this file only"), 12, MUT)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(95 to t("สูง", "High"), 93 to t("สมดุล", "Balanced"), 90 to t("ประหยัด", "Saver")).forEach { (v, n) -> val on = q == v
+                            val est = Planner.make(i, f, opts, target, q = v).estBytes
+                            Column(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(if (on) ACBG else CARD).border(1.dp, if (on) AC else LINE, RoundedCornerShape(10.dp))
+                                .clickable { q = v }.padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Txt("$n · $v", 13, if (on) AC else INK, FontWeight.SemiBold); Txt("~${mb(est)}", 12, if (on) ACINK else MUT) } }
+                    }
+                    Txt(when (q) { 95 -> t("แทบแยกไม่ออกจากต้นฉบับ", "Hard to tell from the original"); 90 -> t("ไฟล์เล็กที่สุด · บางฉากนุ่มลงเล็กน้อย", "Smallest file · some scenes a little softer"); else -> t("แนะนำ · บนจอโทรศัพท์ดูไม่ออก", "Recommended · looks the same on a phone screen") }, 12, SUB)
                 }
                 Card(pad = 14.dp) {
                     Txt(t("เมื่อบีบเสร็จ", "When it is done"), 14, w = FontWeight.SemiBold)
@@ -151,17 +167,17 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Txt("−${((1 - plan.estBytes.toDouble() / i.size.coerceAtLeast(1)) * 100).toInt().coerceAtLeast(0)}%", 22, AC, FontWeight.Bold)
-                        Txt(t("เป้าหมาย VMAF ${Prefs.quality}", "Target VMAF ${Prefs.quality}"), 12, MUT)
+                        Txt(t("เป้าหมาย VMAF $q", "Target VMAF $q"), 12, MUT)
                     }
                 }
                 Primary(t("บีบวิดีโอนี้", "Convert this video"), Ic.bolt, enabled = plan.skip == null) {
-                    val ov = Over(opts, false, target, dest).enc()
+                    val ov = Over(opts, false, target, dest, if (q == Prefs.quality) 0 else q).enc()
                     appScope.launchSafe("enqueue1") { again(); Library.enqueueUri(ctx, uri, ov); Jobs.tick++; withContext(Dispatchers.Main) { act.startQueue() } }
                     act.go(Scr.Queue)
                 }
                 Ghost(t("บีบแล้วส่งต่อ", "Convert and share"), Ic.share, modifier = Modifier.fillMaxWidth()) {
                     if (plan.skip != null) { act.share(uri); return@Ghost }
-                    val ov = Over(opts, true, target, dest).enc()
+                    val ov = Over(opts, true, target, dest, if (q == Prefs.quality) 0 else q).enc()
                     appScope.launchSafe("enqueue1s") { again(); Library.enqueueUri(ctx, uri, ov, prio = Long.MAX_VALUE / 2); Jobs.tick++; withContext(Dispatchers.Main) { act.startQueue() } }
                     act.go(Scr.Queue)
                 }

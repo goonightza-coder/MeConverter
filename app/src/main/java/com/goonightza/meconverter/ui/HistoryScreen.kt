@@ -58,13 +58,12 @@ fun HistoryScreen(act: Act) {
     val origs = done.filter { it.origTrashed == 0 && it.mediaId > 0 }
     val measuring = origs.filter { it.vmaf == -1.0 }
     // picture-only files keep their originals (the only place their sound is), and so do files whose quality came out low
-    val canTrash = (origs - measuring.toSet()).filter { i -> !com.goonightza.meconverter.engine.Over.dec(i.over).o.mute && !(i.vmaf > 0 && i.vmaf < Prefs.quality - 8) }
+    val canTrash = (origs - measuring.toSet()).filter { i -> !com.goonightza.meconverter.engine.Over.dec(i.over).o.mute && !(i.vmaf > 0 && i.vmaf < com.goonightza.meconverter.engine.Over.dec(i.over).q() - 8) }
     // entries still at work (quality being measured, original waiting to be trashed or replaced) stay until that is done
     fun busy(i: Item) = i.vmaf == -1.0 || i.origTrashed == 2 || i.origTrashed == 3
     var sel by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var askClear by remember { mutableStateOf(false) }
     var askRemove by remember { mutableStateOf(false) }
-    fun forget(ids: Collection<Long>) { com.goonightza.meconverter.core.appScope.launchSafe("history.forget") { Db.forgetIds(ids); com.goonightza.meconverter.core.Diag.count("history.forget"); sel = emptySet(); refresh++; Jobs.tick++ } }
     fun hide(ids: Collection<Long>) { com.goonightza.meconverter.core.appScope.launchSafe("history.hide") { Db.hide(ids); sel = emptySet(); refresh++; Jobs.tick++ } }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
         item {
@@ -105,15 +104,7 @@ fun HistoryScreen(act: Act) {
                     onLongClick = { if (!busy(item)) sel = sel + item.id })) { ItemRow(item, null) }
         }
     }
-    if (askRemove) androidx.compose.material3.AlertDialog(onDismissRequest = { askRemove = false }, containerColor = CARD,
-        title = { Txt(t("ลบ ${sel.size} รายการ", "Remove ${sel.size} entries"), 18, w = FontWeight.Bold) },
-        text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Txt(t("วิดีโอทุกไฟล์ยังอยู่ที่เดิม", "All videos stay where they are"), 14, SUB)
-            RadioRow(t("ซ่อนจากประวัติ", "Hide from History"), t("แอปยังจำ ไม่บีบไฟล์เหล่านี้ซ้ำ", "The app still remembers them and won't convert them again"), false) { askRemove = false; hide(sel) }
-            RadioRow(t("ลบและลืมไฟล์นี้", "Remove and forget"), t("กลับไปอยู่ในรายการบีบได้ บีบใหม่ได้ (เช่น เพื่อทดสอบ)", "They go back to the list to convert and can be converted again (e.g. to test)"), false) { askRemove = false; forget(sel) }
-        } },
-        confirmButton = {},
-        dismissButton = { androidx.compose.material3.TextButton(onClick = { askRemove = false }) { Txt(t("ยกเลิก", "Cancel"), 14, SUB) } })
+    if (askRemove) RemoveDialog(done.filter { it.id in sel }, act, { askRemove = false }) { sel = emptySet(); refresh++ }
     if (askClear) androidx.compose.material3.AlertDialog(onDismissRequest = { askClear = false }, containerColor = CARD,
         title = { Txt(t("ล้างประวัติ", "Clear history"), 18, w = FontWeight.Bold) },
         text = { Txt(t("ลบรายการออกจากประวัติทั้งหมด วิดีโอทุกไฟล์ยังอยู่ที่เดิม และแอปยังจำไว้ว่าบีบไฟล์ไหนไปแล้ว" +
@@ -202,3 +193,61 @@ fun CompareScreen(id: Long, act: Act, onBack: () -> Unit) {
     Column(m.clip(RoundedCornerShape(14.dp)).background(CARD).padding(horizontal = 14.dp, vertical = 12.dp)) { Txt(label, 12, MUT, maxLines = 1); Txt(v, 16, INK, FontWeight.Bold, maxLines = 1) }
 
 private fun appCtx() = com.goonightza.meconverter.core.appCtx
+
+/**
+ * Removing entries (History, the queue's recent list), 3.9: hide them, forget them (they can be converted again), or
+ * delete files on the phone too: the new file, the original or both, to the trash or for good (Android asks first).
+ * An original that is the only copy of something (the sound of a picture-only file, a file whose quality came out low)
+ * is not offered; deleting the last copy of a video is said plainly.
+ */
+@Composable
+fun RemoveDialog(items: List<Item>, act: Act, onDismiss: () -> Unit, onDone: () -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var device by remember { mutableStateOf(false) }
+    var what by remember { mutableIntStateOf(0) }      // 0 new file, 1 original, 2 both
+    var bin by remember { mutableStateOf(true) }        // to the trash (true) or for good
+    fun origOk(i: Item) = i.mediaId > 0 && i.origTrashed == 0 && i.uri.isNotEmpty() && (i.status != "done" ||
+        (!com.goonightza.meconverter.engine.Over.dec(i.over).o.mute && !(i.vmaf > 0 && i.vmaf < com.goonightza.meconverter.engine.Over.dec(i.over).q() - 8)))
+    val outs = items.filter { it.outUri.isNotEmpty() && (what == 0 || what == 2) }
+    val origs = items.filter { origOk(it) && (what == 1 || what == 2) }
+    val kept = if (what == 0) 0 else items.count { !origOk(it) && it.origTrashed == 0 && it.mediaId > 0 }
+    // after this, no copy of the video is left on the phone
+    val lost = items.count { i -> val outGone = i.outUri.isEmpty() || i in outs; val origGone = i.origTrashed != 0 || i.mediaId <= 0 || i in origs
+        outGone && origGone && (i in outs || i in origs) }
+    fun close(ok: Boolean, apply: () -> Unit) { if (ok) com.goonightza.meconverter.core.appScope.launchSafe("remove.device") { apply(); Jobs.tick++ }; onDone(); onDismiss() }
+    androidx.compose.material3.AlertDialog(onDismissRequest = onDismiss, containerColor = CARD,
+        title = { Txt(t("ลบ ${items.size} รายการ", "Remove ${items.size} entries"), 18, w = FontWeight.Bold) },
+        text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            RadioRow(t("ซ่อนจากประวัติ", "Hide from History"), t("ไฟล์ไม่ถูกลบ · แอปยังจำ ไม่บีบซ้ำ", "No file is deleted · the app won't convert them again"), false) {
+                com.goonightza.meconverter.core.appScope.launchSafe("remove.hide") { Db.hide(items.map { it.id }); Jobs.tick++ }; onDone(); onDismiss() }
+            RadioRow(t("ลบและลืมไฟล์นี้", "Remove and forget"), t("ไฟล์ไม่ถูกลบ · บีบใหม่ได้", "No file is deleted · they can be converted again"), false) {
+                com.goonightza.meconverter.core.appScope.launchSafe("remove.forget") { Db.forgetIds(items.map { it.id }); com.goonightza.meconverter.core.Diag.count("history.forget"); Jobs.tick++ }; onDone(); onDismiss() }
+            if (android.os.Build.VERSION.SDK_INT >= 30) RadioRow(t("ลบในเครื่องด้วย", "Delete on the phone too"), t("เลือกไฟล์และวิธีลบ", "Choose the files and how"), device, danger = true) { device = !device }
+            if (device) Column(Modifier.padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Txt(t("ลบไฟล์ไหน", "Which files"), 13, SUB, FontWeight.SemiBold)
+                RadioRow(t("ไฟล์ที่บีบแล้ว", "The new files"), "", what == 0) { what = 0 }
+                RadioRow(t("ต้นฉบับ", "The originals"), "", what == 1) { what = 1 }
+                RadioRow(t("ทั้งสองไฟล์", "Both"), "", what == 2) { what = 2 }
+                Txt(t("ลบอย่างไร", "How"), 13, SUB, FontWeight.SemiBold)
+                RadioRow(t("ย้ายไปถังขยะ", "To the trash"), t("กู้คืนได้ภายใน 30 วัน", "Can be restored for 30 days"), bin) { bin = true }
+                RadioRow(t("ลบถาวร", "Delete for good"), t("ได้พื้นที่คืนทันที · กู้คืนไม่ได้", "Space back now · no undo"), !bin, danger = true) { bin = false }
+                if (kept > 0) Txt(t("ต้นฉบับ $kept ไฟล์จะไม่ถูกลบ: ไฟล์ใหม่ไม่มีเสียงหรือคุณภาพต่ำ ต้นฉบับเป็นที่เดียวที่ยังครบ",
+                    "$kept originals are kept: their new file has no sound or came out low, so the original is the only full copy"), 12, MUT)
+                if (lost > 0) Txt(t("⚠ วิดีโอ $lost ไฟล์จะไม่เหลือในเครื่องเลย", "⚠ $lost videos will be gone from the phone completely"), 13, WARNINK, FontWeight.SemiBold)
+                if (outs.isEmpty() && origs.isEmpty()) Txt(t("ไม่มีไฟล์ที่ลบได้ในรายการที่เลือก", "Nothing in the selection can be deleted this way"), 12, MUT)
+            }
+        } },
+        confirmButton = { if (device && (outs.isNotEmpty() || origs.isNotEmpty())) androidx.compose.material3.TextButton(onClick = {
+            val o = outs; val g = origs; val uris = o.map { Uri.parse(it.outUri) } + g.map { Uri.parse(it.uri) }; val toBin = bin
+            val apply = {
+                items.forEach { i -> val now = Db.get(i.id) ?: i
+                    Db.save(now.copy(outUri = if (i in o) "" else now.outUri, origTrashed = if (i in g) (if (toBin) 1 else 5) else now.origTrashed))
+                    // the new file gone, the original still here: the video can be converted again
+                    if (i in o && i !in g && i.origTrashed == 0 && i.mediaId > 0) Db.forget(i.fp) }
+                Db.hide(items.map { it.id }); com.goonightza.meconverter.core.Diag.count(if (toBin) "remove.trash" else "remove.delete")
+            }
+            if (toBin) act.trash(uris) { ok -> close(ok, apply) }
+            else { val pi = com.goonightza.meconverter.engine.Library.deleteRequest(ctx, uris); if (pi != null) act.ask(pi) { ok -> close(ok, apply) } else onDismiss() }
+        }) { Txt(t("ลบ", "Delete"), 14, WARNINK, FontWeight.SemiBold) } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Txt(t("ยกเลิก", "Cancel"), 14, SUB) } })
+}

@@ -54,6 +54,7 @@ fun QueueScreen(act: Act) {
     val etaMs = (left.sumOf { it.durMs } * Library.speed()).toLong()
     // entries still at work (quality being measured, original waiting to be trashed or replaced) stay until that is done
     fun busy(i: Item) = i.vmaf == -1.0 || i.origTrashed == 2 || i.origTrashed == 3
+    var removing by remember { mutableStateOf<List<Item>>(emptyList()) }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
         if (sel.isNotEmpty()) item {
@@ -62,8 +63,9 @@ fun QueueScreen(act: Act) {
                 Primary(t("ลบ", "Remove"), Ic.trash, modifier = Modifier.width(104.dp)) {
                     val ids = sel; val q = left.filter { it.id in ids }; val r = recent.filter { it.id in ids }
                     sel = emptySet()
-                    com.goonightza.meconverter.core.appScope.launchSafe("queue.remove") {
-                        q.forEach { Work.drop(ctx, it.id); Db.delete(it.id) }; Db.hide(r.map { it.id }); Jobs.tick++ }
+                    com.goonightza.meconverter.core.appScope.launchSafe("queue.remove") { q.forEach { Work.drop(ctx, it.id); Db.delete(it.id) }; Jobs.tick++ }
+                    // finished entries: hide, forget or delete files too
+                    if (r.isNotEmpty()) removing = r
                 }
             }
         } else item {
@@ -146,6 +148,7 @@ fun QueueScreen(act: Act) {
             ItemRow(item, null, if (sel.isEmpty() && Library.convertedBefore(item)) ({
                 com.goonightza.meconverter.core.appScope.launchSafe("again") { Library.again(item); Jobs.tick++; withContext(Dispatchers.Main) { act.startQueue() } } }) else null) } }
     }
+    if (removing.isNotEmpty()) RemoveDialog(removing, act, { removing = emptyList() }) {}
     // clearing the queue: unfinished work is only deleted when the user says so
     if (askClear) androidx.compose.material3.AlertDialog(onDismissRequest = { askClear = false }, containerColor = CARD,
         title = { Txt(t("ล้างคิว", "Clear the queue"), 18, w = FontWeight.Bold) },

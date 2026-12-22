@@ -245,3 +245,13 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
   asks: hide (the app still remembers) or remove and forget (the video goes back to the list to convert).
   Forgetting keeps the row and its out_fp (the app's own files stay known) and puts "old:" before its fingerprint.
 - Home: files from an earlier run of a video converted again are offered for deletion (Android asks); totals stop counting them.
+
+## 3.9
+- Home: "Videos on this phone" with New / Done / All on one row and a sort menu (biggest saving, largest, newest,
+  oldest, longest; remembered). Done rows show size before → after and VMAF, open the comparison, and have "Convert again".
+- Analysis: quality target per file (High 95 / Balanced 93 / Saver 90, each with its estimated size). Over v2 field 6 (q);
+  the plan, the in-file control, learning (k is independent of the target factor) and the low-quality guard use the
+  file's target; a file with its own target is always measured.
+- Removing entries (History, the queue's recent list): hide, forget, or delete on the phone too: the new file / the
+  original / both, to the trash or for good (Android asks). Originals that are the only full copy are kept; deleting
+  the last copy of a video is said plainly. A new file deleted with its original kept: the video can be converted again.

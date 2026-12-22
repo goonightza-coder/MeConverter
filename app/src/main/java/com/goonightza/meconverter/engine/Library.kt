@@ -46,6 +46,9 @@ object Library {
     var scanning by mutableStateOf(false); private set
     var progress by mutableFloatStateOf(0f); private set
     var scannedAt by mutableStateOf(0L); private set
+    /** Videos queued again from Home since the last scan (left out of Home's list until then). */
+    var redo by mutableStateOf<Set<Long>>(emptySet()); private set
+    fun markRedo(id: Long) { redo = redo + id }
     /** Worth-converting videos added since the app last asked about new ones. */
     var fresh by mutableStateOf<List<Vid>>(emptyList()); private set
     /** "Not now" / "convert": new videos up to now are no longer offered as new. */
@@ -118,7 +121,7 @@ object Library {
             if (Prefs.long("lastAdded", -1) < 0) Prefs.putLong("lastAdded", list.maxOfOrNull { it.added } ?: 0L)
             val last = Prefs.long("lastAdded", 0); val queued = Db.queued().map { it.mediaId }.toSet()
             fresh = cand.filter { it.added > last && it.id !in queued }
-            scannedAt = System.currentTimeMillis()
+            scannedAt = System.currentTimeMillis(); redo = emptySet()
             Diag.time("scan", scannedAt - t0); Diag.note("scan", "videos ${list.size} · candidates ${cand.size} · skip ${sk.size} · done ${dn.size} · dup groups ${dg.size}")
         } finally { scanning = false; progress = 1f }
     }

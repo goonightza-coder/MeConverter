@@ -47,12 +47,23 @@ fun HomeScreen(act: Act) {
     var keepers by remember { mutableStateOf<List<com.goonightza.meconverter.core.Item>>(emptyList()) }
     // originals this app put in the trash: still taking space until Android empties the trash (30 days)
     var inTrash by remember { mutableStateOf<List<com.goonightza.meconverter.core.Item>>(emptyList()) }
+    var tab by remember { mutableStateOf(0) }; var more by remember { mutableStateOf(false) }; var sortOpen by remember { mutableStateOf(false) }
+    var sort by remember { mutableStateOf(Prefs.string("homeSort", "save")) }
+    var doneRows by remember { mutableStateOf<Map<Long, com.goonightza.meconverter.core.Item>>(emptyMap()) }
+    LaunchedEffect(tick, Library.scannedAt) { doneRows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        Db.done().filter { it.mediaId > 0 && !it.fp.startsWith("old:") }.groupBy { it.mediaId }.mapValues { it.value.first() } } }
+    val candIds = cand.map { it.id }.toSet()
+    val all = (cand + Library.done + Library.skipped + Library.dups.flatMap { it.drop(1) }).distinctBy { it.id }
+    val base = when (tab) { 1 -> Library.done; 2 -> all; else -> cand }.filter { it.id !in Library.redo }
+    fun saveOf(v: com.goonightza.meconverter.engine.Vid) = doneRows[v.id]?.let { it.size - it.outSize } ?: if (v.id in candIds) v.estSave() else 0L
+    val shown = when (sort) { "size" -> base.sortedByDescending { it.size }; "new" -> base.sortedByDescending { if (it.added > 0) it.added else it.taken / 1000 }
+        "old" -> base.sortedBy { if (it.added > 0) it.added else it.taken / 1000 }; "long" -> base.sortedByDescending { it.durMs }; else -> base.sortedByDescending { saveOf(it) } }
     var older by remember { mutableStateOf<List<com.goonightza.meconverter.core.Item>>(emptyList()) }
     LaunchedEffect(tick) { older = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Db.superseded().filter { o ->
         try { ctx.contentResolver.openFileDescriptor(android.net.Uri.parse(o.outUri), "r")?.use { true } ?: false } catch (_: Throwable) { Db.save(o.copy(outUri = "")); false } } } }
     LaunchedEffect(tick) { inTrash = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Db.history().filter { it.origTrashed == 1 && it.mediaId > 0 } } }
     LaunchedEffect(tick) { keepers = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Db.history().filter { i ->
-        i.mediaId > 0 && i.origTrashed == 0 && i.vmaf != -1.0 && !(i.vmaf > 0 && i.vmaf < Prefs.quality - 8) && !com.goonightza.meconverter.engine.Over.dec(i.over).o.mute } } }
+        i.mediaId > 0 && i.origTrashed == 0 && i.vmaf != -1.0 && !(i.vmaf > 0 && i.vmaf < com.goonightza.meconverter.engine.Over.dec(i.over).q() - 8) && !com.goonightza.meconverter.engine.Over.dec(i.over).o.mute } } }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
         item {
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -145,30 +156,67 @@ fun HomeScreen(act: Act) {
                 }
             }
         }
+        // the phone's videos (3.9): never converted / converted before / all, sorted as the user last chose
         item {
             Row(Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Txt(t("คุ้มที่สุด", "Biggest wins"), 14, w = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Txt(t("วิดีโอในเครื่อง", "Videos on this phone"), 14, w = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 Txt(t("เลือกวิดีโอเอง", "Pick a video"), 13, AC, modifier = Modifier.clickable(role = Role.Button) { act.pickVideo() }.padding(vertical = 10.dp))
             }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                MiniChip(t("ไม่เคยบีบ ${cand.size}", "New ${cand.size}"), tab == 0) { tab = 0; more = false }
+                MiniChip(t("เคยบีบ ${Library.done.size}", "Done ${Library.done.size}"), tab == 1) { tab = 1; more = false }
+                MiniChip(t("ทั้งหมด ${all.size}", "All ${all.size}"), tab == 2) { tab = 2; more = false }
+                Spacer(Modifier.weight(1f))
+                Row(Modifier.clip(RoundedCornerShape(8.dp)).border(1.dp, if (sortOpen) AC else LINE, RoundedCornerShape(8.dp)).clickable(role = Role.Button) { sortOpen = !sortOpen }
+                    .padding(horizontal = 7.dp, vertical = 5.dp)) { Txt("⇅ " + sortName(sort, true), 12, if (sortOpen) AC else INK, maxLines = 1) }
+            }
+            if (sortOpen) Column(Modifier.fillMaxWidth().padding(start = 120.dp, end = 16.dp, top = 6.dp).clip(RoundedCornerShape(10.dp)).background(CARD).border(1.dp, LINE, RoundedCornerShape(10.dp))) {
+                listOf("save", "size", "new", "old", "long").forEach { k ->
+                    Txt((if (k == sort) "✓ " else "   ") + sortName(k, false), 13, if (k == sort) AC else SUB,
+                        modifier = Modifier.fillMaxWidth().clickable { sort = k; Prefs.putString("homeSort", k); sortOpen = false }.padding(horizontal = 12.dp, vertical = 9.dp)) }
+            }
         }
-        if (cand.isEmpty() && !Library.scanning) item {
-            Txt(if (Library.all.isEmpty()) t("ไม่พบวิดีโอในเครื่อง", "No videos found") else t("ไม่มีวิดีโอที่บีบแล้วคุ้ม", "Nothing worth shrinking right now"), 14, MUT, modifier = Modifier.padding(20.dp))
+        if (shown.isEmpty() && !Library.scanning) item {
+            Txt(when { Library.all.isEmpty() -> t("ไม่พบวิดีโอในเครื่อง", "No videos found"); tab == 1 -> t("ยังไม่มีวิดีโอที่บีบแล้ว", "Nothing converted yet")
+                else -> t("ไม่มีวิดีโอที่บีบแล้วคุ้ม", "Nothing worth shrinking right now") }, 14, MUT, modifier = Modifier.padding(20.dp))
         }
-        items(cand.take(8), key = { it.id }) { v ->
-            Row(Modifier.fillMaxWidth().clickable { act.go(Scr.Analysis(v.uri)) }.padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        items(if (more) shown else shown.take(8), key = { "v${it.id}" }) { v ->
+            val row = doneRows[v.id]; val isCand = v.id in candIds
+            Row(Modifier.fillMaxWidth().clickable { if (row != null) act.go(Scr.Compare(row.id)) else act.go(Scr.Analysis(v.uri)) }.padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Thumb(v.uri, Modifier.size(64.dp, 48.dp))
                 Column(Modifier.weight(1f)) {
                     Txt(v.name, 14, w = FontWeight.Medium, maxLines = 1)
-                    Txt(listOfNotNull(res(v.w, v.h), dur(v.durMs)).joinToString(" · "), 12, MUT, maxLines = 1)
+                    Txt(if (row != null) "${mb(row.size)} → ${mb(row.outSize)}" + (if (row.vmaf > 0) String.format(Locale.US, " · VMAF %.1f", row.vmaf) else "")
+                        else listOfNotNull(res(v.w, v.h), dur(v.durMs), if (!isCand) mb(v.size) else null).joinToString(" · "), 12, MUT, maxLines = 1)
                 }
-                Column(horizontalAlignment = Alignment.End) {
-                    Txt("−${(v.estSave() * 100 / v.size.coerceAtLeast(1))}%", 14, AC, FontWeight.SemiBold)
-                    Txt("${mb(v.size)} → ~${mb(v.estNew())}", 12, MUT)
+                when {
+                    row != null -> Txt(t("บีบอีกครั้ง", "Convert again"), 12, AC, modifier = Modifier.clip(RoundedCornerShape(8.dp)).border(1.dp, ACLINE, RoundedCornerShape(8.dp))
+                        .clickable(role = Role.Button) { appScope.launchSafe("home.again") { Db.forget(row.fp); Library.enqueue(listOf(v), prio = Long.MAX_VALUE / 4); Library.markRedo(v.id)
+                            com.goonightza.meconverter.core.Diag.count("again"); Jobs.tick++; kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { act.startQueue() } }; act.go(Scr.Queue) }
+                        .padding(horizontal = 8.dp, vertical = 5.dp))
+                    isCand -> Column(horizontalAlignment = Alignment.End) {
+                        Txt("−${(v.estSave() * 100 / v.size.coerceAtLeast(1))}%", 14, AC, FontWeight.SemiBold)
+                        Txt("${mb(v.size)} → ~${mb(v.estNew())}", 12, MUT)
+                    }
+                    else -> Txt(t("ข้าม", "Skip"), 13, MUT)
                 }
             }
         }
+        if (!more && shown.size > 8) item {
+            Txt(t("ดูทั้งหมด ${shown.size} ไฟล์", "Show all ${shown.size}"), 13, AC, modifier = Modifier.fillMaxWidth().clickable { more = true }.padding(horizontal = 20.dp, vertical = 14.dp))
+        }
     }
 }
+
+private fun sortName(k: String, short: Boolean) = when (k) {
+    "size" -> t("ใหญ่สุด", "Largest"); "new" -> t("ใหม่สุด", "Newest"); "old" -> t("เก่าสุด", "Oldest"); "long" -> t("ยาวสุด", "Longest")
+    else -> if (short) t("คุ้มสุด", "Best") else t("คุ้มที่สุด (ได้คืนมากสุด)", "Biggest saving")
+}
+
+@Composable private fun MiniChip(text: String, on: Boolean, onClick: () -> Unit) =
+    Txt(text, 12, if (on) AC else SUB, if (on) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(if (on) ACBG else Color.Transparent)
+        .border(1.dp, if (on) AC else LINE, RoundedCornerShape(16.dp)).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 8.dp, vertical = 5.dp))
 
 fun res(w: Int, h: Int): String? { val s = minOf(w, h); return when { s <= 0 -> null; s >= 2000 -> "4K"; s >= 1400 -> "1440p"; s >= 1000 -> "1080p"; s >= 700 -> "720p"; else -> "${s}p" } }
 

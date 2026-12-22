@@ -173,7 +173,7 @@ object Quality {
                 val now = Db.get(item.id) ?: item
                 Db.save(now.copy(vmaf = v ?: -2.0))
                 if (sc != null && p != null) {
-                    Learn.update(p.kind, minOf(p.w, p.h), p.k, sc.learn, Prefs.quality.toDouble())
+                    Learn.update(p.kind, minOf(p.w, p.h), p.k, sc.learn, Over.dec(item.over).q().toDouble())
                     val line = String.format(Locale.US, "%dp %s lowest %.1f average %.1f (%s)", minOf(p.w, p.h), p.kind, sc.min, sc.mean, lastSpots)
                     Diag.note("vmaf.files", (listOf(line) + Diag.noteOf("vmaf.files").split(" | ").filter { it.isNotBlank() }).take(5).joinToString(" | "))
                 }

@@ -366,6 +366,14 @@ class SmokeTest {
             val o1 = com.goonightza.meconverter.engine.Over.dec(com.goonightza.meconverter.engine.Over(com.goonightza.meconverter.engine.Opts(), false, 0, 3).enc())
             val o2 = com.goonightza.meconverter.engine.Over(com.goonightza.meconverter.engine.Opts(mute = true), false, 0, 3)
             check("when-done choice kept per file, never a replace without sound", o1.dest() == 3 && o2.dest() == 0, "${o1.dest()} · muted ${o2.dest()}")
+            // quality target per file (3.9): stored with the entry, old entries fall back to Settings, and it changes the plan
+            val q1 = com.goonightza.meconverter.engine.Over.dec(com.goonightza.meconverter.engine.Over(q = 95).enc())
+            val q0 = com.goonightza.meconverter.engine.Over.dec("v2;1101100;0;0;-1")
+            val lu = Db.history().firstOrNull { it.name == "test_l.mp4" }?.outUri.orEmpty()
+            val inf = if (lu.isNotEmpty()) Probe.read(ctx, Uri.parse(lu)) else null
+            val e90 = inf?.let { com.goonightza.meconverter.engine.Planner.make(it, null, q = 90).estBytes } ?: 0L
+            val e95 = inf?.let { com.goonightza.meconverter.engine.Planner.make(it, null, q = 95).estBytes } ?: 1L
+            check("quality target kept per file and used by the plan", q1.q() == 95 && q0.q() == Prefs.quality && e95 > e90, "q ${q1.q()} · old ${q0.q()} · est 90: ${e90 / 1000} KB 95: ${e95 / 1000} KB")
         }
         // a 50 s clip with the real settings: two halves, made two at once, every frame kept
         run {

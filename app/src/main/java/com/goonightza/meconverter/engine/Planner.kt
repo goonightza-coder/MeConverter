@@ -19,13 +19,15 @@ data class Opts(val res: Boolean = true, val fps: Boolean = true, val denoise: B
  * Per-video wishes stored with the queue entry: switches, "share when done", a largest file size, and what happens when
  * done (dest, -1 = as in Settings).
  */
-data class Over(val o: Opts = Opts(), val share: Boolean = false, val target: Long = 0, val dest: Int = -1) {
-    fun enc() = "v2;${o.enc()};${if (share) 1 else 0};$target;$dest"
+data class Over(val o: Opts = Opts(), val share: Boolean = false, val target: Long = 0, val dest: Int = -1, val q: Int = 0) {
+    fun enc() = "v2;${o.enc()};${if (share) 1 else 0};$target;$dest;$q"
+    /** Quality target (VMAF) for this file: chosen on the analysis screen (3.9), else Settings. */
+    fun q(): Int = if (q in 85..99) q else Prefs.quality
     /** What happens when done for this file: settings unless chosen here; never a replace for a picture-only file. */
     fun dest(): Int = (if (dest >= 0) dest else Dest.fromPrefs()).let { if (o.mute && it >= Dest.REPLACE_TRASH) Dest.MC else it }
     companion object {
         fun dec(s: String): Over = if (!s.startsWith("v2;")) Over(Opts.dec(s)) else s.split(';').let { f ->
-            Over(Opts.dec(f.getOrElse(1) { "" }), f.getOrNull(2) == "1", f.getOrNull(3)?.toLongOrNull() ?: 0, f.getOrNull(4)?.toIntOrNull() ?: -1) }
+            Over(Opts.dec(f.getOrElse(1) { "" }), f.getOrNull(2) == "1", f.getOrNull(3)?.toLongOrNull() ?: 0, f.getOrNull(4)?.toIntOrNull() ?: -1, f.getOrNull(5)?.toIntOrNull() ?: 0) }
     }
 }
 
@@ -76,7 +78,7 @@ object Planner {
     /**
      * early = only the file's own numbers are known (no frames looked at yet): skips only what is clearly not worth it.
      */
-    fun make(info: Info, feat: Feat?, o: Opts = Opts(), target: Long = 0, codec: String = Caps.best(), early: Boolean = false): Plan {
+    fun make(info: Info, feat: Feat?, o: Opts = Opts(), target: Long = 0, codec: String = Caps.best(), early: Boolean = false, q: Int = Prefs.quality): Plan {
         val kind = feat?.kind ?: "general"
         val hdrIn = info.hdr != 0
         val sdr = hdrIn && (Prefs.hdrSdr || codec == MimeTypes.VIDEO_H264 || !Prefs.bool("hdrEncOk", true))
@@ -98,7 +100,7 @@ object Planner {
             if (kind == "screen" && mx < 1.5 && fr >= 24f) outFps = fr / 2
             else if (kind == "talk" && mx < 2.0 && fr in 28f..31f) outFps = 24f
         }
-        val target0 = Prefs.quality.toDouble()
+        val target0 = q.toDouble()
         val qf = when { target0 >= 95 -> 1.35; target0 <= 90 -> 0.75; else -> 1.0 }
         // sound
         val audio: String; val ak: Int
