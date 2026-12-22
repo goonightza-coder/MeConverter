@@ -107,7 +107,9 @@ object Library {
                 byFp.values.filter { it.size >= 2 }.forEach { dg.add(it.sortedBy { v -> if (v.taken > 0) v.taken else Long.MAX_VALUE }) }
             }
             val dupExtra = dg.flatMap { it.drop(1) }.map { it.id }.toSet()
-            all = list; cand = cd.filter { it.id !in dupExtra }.sortedByDescending { it.estSave() }; skipped = sk; done = dn; dups = dg
+            // the lists the screens draw are swapped on the main thread (3.18)
+            val cand1 = cd.filter { it.id !in dupExtra }.sortedByDescending { it.estSave() }
+            withContext(Dispatchers.Main) { all = list; cand = cand1; skipped = sk; done = dn; dups = dg }
             // the biggest candidates are looked at now (CPU, while nothing converts), so pressing "convert" starts the
             // encoder at once instead of after the analysis
             // (a file that took long once is not looked at again at every start)
@@ -120,8 +122,8 @@ object Library {
             // first scan ever: nothing counts as new yet
             if (Prefs.long("lastAdded", -1) < 0) Prefs.putLong("lastAdded", list.maxOfOrNull { it.added } ?: 0L)
             val last = Prefs.long("lastAdded", 0); val queued = Db.queued().map { it.mediaId }.toSet()
-            fresh = cand.filter { it.added > last && it.id !in queued }
-            scannedAt = System.currentTimeMillis(); redo = emptySet()
+            val fresh1 = cand1.filter { it.added > last && it.id !in queued }; val now = System.currentTimeMillis()
+            withContext(Dispatchers.Main) { fresh = fresh1; scannedAt = now; redo = emptySet() }
             Diag.time("scan", scannedAt - t0); Diag.note("scan", "videos ${list.size} · candidates ${cand.size} · skip ${sk.size} · done ${dn.size} · dup groups ${dg.size}")
         } finally { scanning = false; progress = 1f }
     }

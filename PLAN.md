@@ -338,3 +338,15 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
   place when it was playing before (frame steps still pause).
 - In-file control: halfway between a piece's average and its weakest spot, at most ±15 % a step; a weakest spot more
   than 5 below the target still decides alone (up to +30 %). 3.14/3.16: the same 2 h file came out 610.6 / 702.5 MB.
+
+## 3.18
+- 3.17 report: part 43 read VMAF < 30 twice and 98.1 once made again: the chip does make a broken piece now and then
+  (likely the green flashes all along), and only one piece in three was measured. Every other piece is now compared with
+  its own part of the original at a few moments (each at a keyframe of the piece; 160×90; PSNR); under 18 dB = made
+  again. More than a third on the first pass = the check (noted). Off when the picture is cropped, has fewer frames or
+  is HDR made SDR.
+- Crash "Index 3, size 3" (R8 map now kept on the ci-log branch: LazyList measuring): lists written from a background
+  thread while drawn. History, Queue and the library scan now hand them over on the main thread.
+- Deleting new files: the app deletes (or trashes) its own files itself; Android's "Deleting videos…" window hung.
+  Originals still go through Android.
+- An original with frames past its end is always measured as a whole (3.16's safety net had been skipped as "settled").

@@ -426,8 +426,8 @@ class SmokeTest {
             val w480 = inf?.let { com.goonightza.meconverter.engine.Planner.make(it, null, maxShort = 480) }
             check("resolution kept per file and used by the plan", r1.r() == 480 && q0.r() == Prefs.maxShort && (w480 == null || minOf(w480.w, w480.h) <= 480),
                 "r ${r1.r()} · old ${q0.r()} · plan ${w480?.w}x${w480?.h}")
-            check("no normal piece flagged by the piece check", Diag.get("piece.bad") == 0 && Diag.get("piece.check_systematic") == 0,
-                "bad ${Diag.get("piece.bad")} · systematic ${Diag.get("piece.check_systematic")} · ${Diag.noteOf("piece.bad")}")
+            check("no normal piece flagged by the piece checks", Diag.get("piece.bad") == 0 && Diag.get("piece.check_systematic") == 0 && Diag.get("piece.match_low") == 0 && Diag.get("piece.match_systematic") == 0,
+                "bad ${Diag.get("piece.bad")} · systematic ${Diag.get("piece.check_systematic")} · far ${Diag.get("piece.match_low")}/${Diag.get("piece.match_systematic")} · ${Diag.noteOf("piece.bad")} ${Diag.noteOf("piece.match")}")
             check("quality target kept per file and used by the plan", q1.q() == 95 && q0.q() == Prefs.quality && e95 > e90, "q ${q1.q()} · old ${q0.q()} · est 90: ${e90 / 1000} KB 95: ${e95 / 1000} KB")
         }
         // a 50 s clip with the real settings: two halves, made two at once, every frame kept

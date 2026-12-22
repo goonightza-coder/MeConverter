@@ -43,7 +43,8 @@ fun QueueScreen(act: Act) {
     // long-press selection: waiting files (taken out of the queue) and recent entries (taken out of the list)
     var sel by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var askCancel by remember { mutableStateOf<Pair<Long, String>?>(null) }
-    LaunchedEffect(tick, Jobs.running, Jobs.paused) { withContext(Dispatchers.IO) { queued = Db.queued(); doneAll = Db.count("done"); saved = Db.savedBytes(); work = Db.jobs() } }
+    LaunchedEffect(tick, Jobs.running, Jobs.paused) { val q = withContext(Dispatchers.IO) { listOf(Db.queued(), Db.count("done"), Db.savedBytes(), Db.jobs()) }
+        @Suppress("UNCHECKED_CAST") run { queued = q[0] as List<Item>; doneAll = q[1] as Int; saved = q[2] as Long; work = q[3] as List<com.goonightza.meconverter.core.Job> } }
     // unfinished work while nothing runs (paused, stopped, or closed by the phone): one tap carries on
     val old = if (!Jobs.running || Jobs.paused) work else emptyList()
     val stale = old.any { System.currentTimeMillis() - it.ts > 7 * 86_400_000L }

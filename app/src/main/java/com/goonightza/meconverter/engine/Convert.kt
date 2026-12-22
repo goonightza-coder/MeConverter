@@ -96,6 +96,25 @@ object Convert {
      * minute each, starting on a keyframe of the original, so a piece can be cut out without decoding and holds exactly
      * its own frames.
      */
+    /**
+     * 3.18: how far a piece is from its own part of the original: frames at a few moments (each at a keyframe of the
+     * piece, so little is decoded), made small, compared (PSNR). Returns the lowest, or null when it could not be read.
+     */
+    private suspend fun matches(seg: File, piece: File, lenS: Double): Double? {
+        val ts = if (lenS >= 40) (0 until 4).map { k -> Math.floor(lenS * k / 4 / 10) * 10 }.distinct() else listOf(0.0, Math.floor(lenS / 2)).distinct()
+        var low: Double? = null
+        for (t in ts) {
+            val ss = String.format(Locale.US, "%.3f", t)
+            val r = Ff.run(listOf("-hide_banner", "-nostdin", "-nostats", "-v", "info", "-ss", ss, "-i", piece.path, "-ss", ss, "-i", seg.path, "-lavfi",
+                "[0:v]setpts=PTS-STARTPTS,scale=160:90,format=yuv420p,trim=end_frame=4[a];[1:v]setpts=PTS-STARTPTS,scale=160:90,format=yuv420p,trim=end_frame=4[b];[a][b]psnr",
+                "-f", "null", "-"), "match", keepLines = 20)
+            val line = r.tail.lines().lastOrNull { it.contains("PSNR y:") } ?: continue
+            val v = Regex("average:(inf|[0-9.]+)").find(line)?.groupValues?.get(1)?.let { if (it == "inf") 99.0 else it.toDoubleOrNull() } ?: continue
+            low = if (low == null) v else minOf(low, v)
+        }
+        return low
+    }
+
     /** The original's bytes in each piece (from the same pass): how busy each part is, when the analysis had no samples. */
     @Volatile private var lastBytes: List<Long> = emptyList()
     /** Size of the keyframe each piece starts on, as Android reads the original (same pass). */
@@ -120,8 +139,10 @@ object Convert {
         }
         return true
     }
+    /** The original had frames past its end (trimmed by an app): the whole new file is measured, never skipped (3.18). */
+    @Volatile private var lastOdd = false
     private fun pieces(ctx: Context, info: Info): Pair<List<Long>, List<Int>> {
-        lastBytes = emptyList()
+        lastBytes = emptyList(); lastOdd = false
         if (info.durMs <= pieceMaxMs) return listOf(0L) to emptyList()
         // videos of 12 minutes and more: pieces of 2 minutes (each piece costs about half a second to start the chip;
         // shorter videos keep 1-minute pieces so they still have enough pieces for 2 or 3 at once)
@@ -152,6 +173,7 @@ object Convert {
                 if (!ex.advance()) break
             }
             if (b.size == 1) return listOf(0L) to emptyList()
+            lastOdd = beyond > 0
             if (beyond > 0) { Diag.count("source.beyond_end"); Diag.note("source.beyond_end", "$beyond frames up to ${maxT / 1000} ms past the end (${d / 1000} ms) left out") }
             Diag.note("source.keyframes", "$syncN keyframes in ${d / 1_000_000} s (every ~${String.format(Locale.US, "%.1f", d / 1e6 / syncN.coerceAtLeast(1))} s)")
             lastBytes = bytes.toList(); lastKeySize = keySize.toList()
@@ -332,6 +354,7 @@ object Convert {
         val onePass = job == null && b0.size > 1 && (Prefs.bool("onePass_" + item.uri.hashCode(), false).also { if (it) Diag.count("pieces.one_pass_asked") } ||
             (src.isNotEmpty() && !seekMatches(src, b0, info.fps, dir).also { if (!it) Diag.count("pieces.seek_mismatch") }))
         val b = if (onePass) listOf(0L) else b0; val counts = if (onePass) emptyList() else c0
+        if (job == null && lastOdd) { anyLow = true; Diag.count("vmaf.forced_odd_source") }
         val baseFps = plan.fps ?: info.fps
         val pf: List<Float?> = testStaticPieces?.let { t -> b.indices.map { if (it in t) 10f else null } } ?: if (Planner.calmFps && plan.kind == "screen" && over.o.fps && plan.hdr == "") staticFps(src, b, info.durMs * 1000, baseFps).map { f -> f?.takeIf { it < baseFps } } else List(b.size) { null }
         if (pf.any { it != null }) Diag.count("static.pieces")
@@ -383,6 +406,9 @@ object Convert {
                 try { val t0 = System.currentTimeMillis(); Nal.scan(fin)?.let { pieceNal[i] = it }; Diag.time("nal.piece", System.currentTimeMillis() - t0); 0 }
                 catch (e: CancellationException) { throw e } catch (_: Throwable) { 0 } } } }
             var systematic = false
+            // pictures not changed in a way that would read as a mismatch (cropping, fewer frames, HDR made SDR)
+            val matchOn = n > 1 && plan.crop == null && plan.hdr == "" && pf.all { it == null } && (plan.fps == null || plan.fps >= info.fps - 0.5f)
+            val matchChecks = ConcurrentHashMap<Int, Deferred<Double?>>()
             val inFileOn = n >= 4 && plan.target == 0L && plan.hdr == "" && srcReadable
             fun measure(i: Int, ref: File, piece: File) {
                 inFileJob = launch(Dispatchers.Default) {
@@ -430,6 +456,13 @@ object Convert {
                 val ref = File(dir, "ref_%03d.mp4".format(Locale.US, i))
                 if (inFileOn && i % 3 == 0 && i < n - 1 && pf.getOrNull(i) == null && inFileJob?.isActive != true)
                     segs.firstOrNull { it.exists() }?.let { if (it.renameTo(ref)) { Experiment.offer(ref, pp(i), usedKb[i] ?: kb0[i]); measure(i, ref, fin) } }
+                // 3.18: the other pieces compared with their part of the original at a few moments (3.17 on the OnePlus 10T:
+                // part 43 read VMAF < 30 twice and 98 once made again; only one piece in three was measured)
+                val seg = segs.firstOrNull { it.exists() }
+                if (seg != null && matchOn) { val keep = File(dir, "chk_%03d.mp4".format(Locale.US, i)); keep.delete()
+                    if (seg.renameTo(keep)) matchChecks[i] = async(Dispatchers.IO) { checkSlots.withPermit {
+                        try { val t0 = System.currentTimeMillis(); matches(keep, fin, len(i) / 1000.0).also { Diag.time("match.piece", System.currentTimeMillis() - t0) } }
+                        catch (e: CancellationException) { throw e } catch (_: Throwable) { null } finally { keep.delete() } } } }
                 segs.forEach { it.delete() }
             }
             // speed of each piece (seconds of video per second): fastest vs slowest shows a phone that got hot
@@ -580,6 +613,15 @@ object Convert {
             run { var fixes = 0; var viaMedia3 = false
                 while (true) {
                     val res = pieceChecks.entries.associate { (k, d) -> k to d.await() }
+                    // a piece far from its part of the original (lowest PSNR of the moments under 18 dB; a good piece reads 30+)
+                    val far = matchChecks.entries.mapNotNull { (k, d) -> d.await()?.let { v -> if (v < 18.0) k to v else null } }.toMap()
+                    if (far.isNotEmpty()) {
+                        if (fixes == 0 && !viaMedia3 && far.size > maxOf(3, n / 3)) { Diag.count("piece.match_systematic")
+                            Diag.note("piece.match", "${far.size} of $n parts read far from the original on the first pass: the check, not the pieces") }
+                        else { Diag.count("piece.match_low", far.size); suspect.addAll(far.keys)
+                            Diag.note("piece.match", far.entries.joinToString(", ") { (k, v) -> String.format(Locale.US, "part %d %.1f dB", k + 1, v) }) }
+                        far.keys.forEach { matchChecks.remove(it) }
+                    }
                     var green = res.filter { it.value > 0 }.keys
                     // flashes in most pieces on the first pass: the detector misreads this video, not broken pieces
                     if (fixes == 0 && !viaMedia3 && green.size > maxOf(3, n / 3)) { Diag.count("piece.flash_systematic")

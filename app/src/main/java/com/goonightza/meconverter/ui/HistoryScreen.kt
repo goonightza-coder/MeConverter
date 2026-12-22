@@ -4,6 +4,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.provider.MediaStore
 import android.os.Build
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -56,7 +57,10 @@ fun HistoryScreen(act: Act) {
     var refresh by remember { mutableIntStateOf(0) }
     // totals of everything ever converted: they stay when entries are taken out of History
     var savedAll by remember { mutableLongStateOf(0L) }; var countAll by remember { mutableIntStateOf(0) }
-    LaunchedEffect(tick, refresh) { withContext(Dispatchers.IO) { all = Db.finished(); savedAll = Db.savedBytes(); countAll = Db.count("done") } }
+    // read in the background, handed to the screen on the main thread (3.18: written from the background while the list
+    // was being drawn, it crashed with "Index 3, size 3" after two entries were deleted)
+    LaunchedEffect(tick, refresh) { val r = withContext(Dispatchers.IO) { Triple(Db.finished(), Db.savedBytes(), Db.count("done")) }
+        all = r.first; savedAll = r.second; countAll = r.third }
     val origs = done.filter { it.origTrashed == 0 && it.mediaId > 0 }
     val measuring = origs.filter { it.vmaf == -1.0 }
     // picture-only files keep their originals (the only place their sound is), and so do files whose quality came out low
@@ -152,11 +156,10 @@ fun CompareScreen(id: Long, act: Act, onBack: () -> Unit) {
     var pos by remember { mutableFloatStateOf(0.5f) }
     LaunchedEffect(id) {
         val it = withContext(Dispatchers.IO) { Db.get(id) } ?: return@LaunchedEffect; item = it
-        withContext(Dispatchers.IO) {
-            val at = it.durMs / 2
-            if (it.origTrashed == 0) a = frame(ctx, Uri.parse(it.uri), at)
-            if (it.outUri.isNotEmpty()) b = frame(ctx, Uri.parse(it.outUri), at)
-        }
+        val at = it.durMs / 2
+        val fa = withContext(Dispatchers.IO) { if (it.origTrashed == 0) frame(ctx, Uri.parse(it.uri), at) else null }
+        val fb = withContext(Dispatchers.IO) { if (it.outUri.isNotEmpty()) frame(ctx, Uri.parse(it.outUri), at) else null }
+        if (fa != null) a = fa; if (fb != null) b = fb
     }
     val it = item
     Column(Modifier.fillMaxSize()) {
@@ -263,16 +266,33 @@ fun RemoveDialog(items: List<Item>, act: Act, onDismiss: () -> Unit, onDone: () 
             }
         } },
         confirmButton = { if (device && (outs.isNotEmpty() || origs.isNotEmpty())) androidx.compose.material3.TextButton(onClick = {
-            val o = outs; val g = origs; val uris = o.map { Uri.parse(it.outUri) } + g.map { Uri.parse(it.uri) }; val toBin = bin
-            val apply = {
-                items.forEach { i -> val now = Db.get(i.id) ?: i
-                    Db.save(now.copy(outUri = if (i in o) "" else now.outUri, origTrashed = if (i in g) (if (toBin) 1 else 5) else now.origTrashed))
-                    // the new file gone, the original still here: the video can be converted again
-                    if (i in o && i !in g && i.origTrashed == 0 && i.mediaId > 0) Db.forget(i.fp) }
-                Db.hide(items.map { it.id }); com.goonightza.meconverter.core.Diag.count(if (toBin) "remove.trash" else "remove.delete")
+            val o = outs; val g = origs; val toBin = bin
+            // 3.18: the app's own files go straight away (no system window: it hung on "Deleting videos…" on the
+            // OnePlus 10T); originals still go through Android's window
+            com.goonightza.meconverter.core.appScope.launchSafe("remove.own") {
+                val gone = o.filter { i -> try { val u = Uri.parse(i.outUri)
+                    if (u.authority == MediaStore.AUTHORITY) { if (toBin && android.os.Build.VERSION.SDK_INT >= 30)
+                        ctx.contentResolver.update(u, android.content.ContentValues().apply { put(MediaStore.MediaColumns.IS_TRASHED, 1) }, null, null) > 0
+                        else ctx.contentResolver.delete(u, null, null) > 0 }
+                    else !toBin && android.provider.DocumentsContract.deleteDocument(ctx.contentResolver, u)
+                } catch (e: Throwable) { com.goonightza.meconverter.core.CrashLog.record(e, "remove.own"); false } }.toSet()
+                com.goonightza.meconverter.core.Diag.count("remove.own", gone.size)
+                fun apply(origsGone: Boolean) {
+                    items.forEach { i -> val now = Db.get(i.id) ?: i
+                        val og = origsGone && i in g
+                        Db.save(now.copy(outUri = if (i in gone) "" else now.outUri, origTrashed = if (og) (if (toBin) 1 else 5) else now.origTrashed))
+                        // the new file gone, the original still here: the video can be converted again
+                        if (i in gone && !og && i.origTrashed == 0 && i.mediaId > 0) Db.forget(i.fp) }
+                    Db.hide(items.map { it.id }); com.goonightza.meconverter.core.Diag.count(if (toBin) "remove.trash" else "remove.delete"); Jobs.tick++
+                }
+                if (g.isEmpty()) { apply(false); withContext(Dispatchers.Main) { onDone(); onDismiss() } }
+                else withContext(Dispatchers.Main) {
+                    val uris = g.map { Uri.parse(it.uri) }
+                    val done: (Boolean) -> Unit = { ok -> com.goonightza.meconverter.core.appScope.launchSafe("remove.apply") { apply(ok) }; onDone(); onDismiss() }
+                    if (toBin) act.trash(uris, done)
+                    else { val pi = com.goonightza.meconverter.engine.Library.deleteRequest(ctx, uris); if (pi != null) act.ask(pi, done) else done(false) }
+                }
             }
-            if (toBin) act.trash(uris) { ok -> close(ok, apply) }
-            else { val pi = com.goonightza.meconverter.engine.Library.deleteRequest(ctx, uris); if (pi != null) act.ask(pi) { ok -> close(ok, apply) } else onDismiss() }
         }) { Txt(t("ลบ", "Delete"), 14, WARNINK, FontWeight.SemiBold) } },
         dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Txt(t("ยกเลิก", "Cancel"), 14, SUB) } })
 }
