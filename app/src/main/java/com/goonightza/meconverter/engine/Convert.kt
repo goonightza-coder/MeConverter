@@ -325,12 +325,23 @@ object Convert {
             // down as soon as a measured piece comes close to the target. Long videos only (they are measured as they go).
             val qpBoost = java.util.concurrent.atomic.AtomicInteger(0)
             var inFileJob: kotlinx.coroutines.Job? = null
+            // ---- every piece checked as soon as it is made (CPU, while the chip makes the next): its first 1.5 s decoded
+            // in full and its keyframes, for decoder faults and green frames. A piece measured at VMAF under 30 counts too.
+            val pieceChecks = ConcurrentHashMap<Int, Deferred<Int>>()
+            val suspect: MutableSet<Int> = ConcurrentHashMap.newKeySet()
+            fun checkPiece(i: Int, fin: File) { pieceChecks[i] = async(Dispatchers.IO) {
+                try { val a = frameCheck(fin, null, 1.5, step = "piece_check"); if (a != 0) a else frameCheck(fin, keyOnly = true, step = "piece_check") }
+                catch (e: CancellationException) { throw e } catch (_: Throwable) { 0 } } }
             val inFileOn = n >= 4 && plan.target == 0L && plan.hdr == "" && srcReadable
             fun measure(i: Int, ref: File, piece: File) {
                 inFileJob = launch(Dispatchers.Default) {
                     try {
                         val sc = Quality.score(ref.path, piece.path, pp(i), len(i) / 1000, emptyList())
-                        if (sc != null) {
+                        // nothing like its original: a broken piece (made again before the join), not a reason to change the bits
+                        if (sc != null && sc.low < 30) { suspect.add(i); Diag.count("infile.broken")
+                            Diag.note("infile", (Diag.noteOf("infile").split(" | ").filter { it.startsWith("part") }.takeLast(4) +
+                                String.format(Locale.US, "part %d: VMAF %.1f (lowest %.1f) -> broken, made again", i + 1, sc.learn, sc.low)).joinToString(" | "))
+                        } else if (sc != null) {
                             // from the weakest spot of the piece, not its average (2.9 on the OnePlus 10T: an easy piece read 99.4,
                             // the rest got half the bits and a harder part later fell to 74.7); at most −30 % per step
                             val gap = over0.q() + 0.5 - sc.low
@@ -354,7 +365,7 @@ object Convert {
                 j = j.copy(crfs = j.crfs.mapIndexed { idx, c -> if (idx in j.done || idx in started) c else (kb0[idx] * m).toInt().coerceAtLeast(60) }); Db.saveJob(j); Diag.count("infile.adjusted") }
             /** After a piece is made: its cut part is deleted, except one kept to measure against (every third piece). */
             fun afterPiece(i: Int, fin: File) {
-                cuts.remove(i)
+                cuts.remove(i); checkPiece(i, fin)
                 val segs = listOf(File(dir, "seg_%03d.mp4".format(Locale.US, i)), File(dir, "seg_%03d_t.mp4".format(Locale.US, i)))
                 val ref = File(dir, "ref_%03d.mp4".format(Locale.US, i))
                 if (inFileOn && i % 3 == 0 && i < n - 1 && pf.getOrNull(i) == null && inFileJob?.isActive != true)
@@ -474,7 +485,7 @@ object Convert {
                 repeat(k) { launch { while (true) { val i = synchronized(q) { q.removeFirstOrNull() } ?: break; one(i) } } }
             }
             val pending = (0 until n).filter { !(it in j.done && File(dir, pieceName(it)).exists()) }
-            if (n >= 2 && pending.size >= 2 && active.get() <= 1 && plan.hdr != "keep") {
+            if (n >= 2 && pending.size >= 2 && active.get() <= 1 && plan.hdr != "keep" && Prefs.int("lanesFail", 0) < 3) {
                 try {
                     var k = Learn.pieceLanes()
                     var rest = pending
@@ -498,12 +509,31 @@ object Convert {
                         } }
                     if (k >= 2 && rest.isNotEmpty()) { Diag.count("lanes.used_$k"); lanesUsed = true; lanesK = k; lanes(rest, k) }
                 } catch (e: CancellationException) { throw e }
-                catch (e: Throwable) { CrashLog.record(e, "lanes"); Diag.count("lanes.fail") }   // the one-at-a-time pass below finishes (and handles failures)
+                catch (e: Throwable) { CrashLog.record(e, "lanes"); Diag.count("lanes.fail"); Prefs.putInt("lanesFail", Prefs.int("lanesFail", 0) + 1) }   // the one-at-a-time pass below finishes (and handles failures)
             }
             val okAll = encodeAll()
             // never waited for: if the first piece is still being measured, that is simply dropped
             inFileJob?.cancel(); dir.listFiles()?.filter { it.name.startsWith("ref_") }?.forEach { it.delete() }
             if (!okAll) { aud.cancel(); return@coroutineScope false }
+            // faulty pieces made again (twice at most), then the whole picture with Media3's own settings, then given up
+            run { var fixes = 0; var viaMedia3 = false
+                while (true) {
+                    val bp = (suspect + pieceChecks.entries.filter { (_, d) -> d.await() != 0 }.map { it.key }).filter { it < n }.toSortedSet()
+                    if (bp.isEmpty()) { if (viaMedia3) { Prefs.putBool("tunedOk", false); Diag.count("learn.tuned_off_green") }; break }
+                    Diag.count("piece.bad", bp.size)
+                    Diag.note("piece.bad", "parts ${bp.joinToString(",") { "${it + 1}" }} · ${if (way.tuned) "own" else "Media3"} settings · try ${fixes + 1} · $lastFault")
+                    suspect.clear(); bp.forEach { pieceChecks.remove(it) }
+                    if (fixes >= 2) {
+                        if (!way.tuned) { Diag.count("check.failed"); aud.cancel(); return@coroutineScope false }
+                        Diag.count("piece.redo_media3"); viaMedia3 = true; fixes = 0
+                        way = way.copy(tuned = false); pieceChecks.clear()
+                        j.done.forEach { File(dir, pieceName(it)).delete() }
+                        j = j.copy(plan = Planner.enc(plan) + "|" + way.enc(), done = emptySet(), pct = 0f); Db.saveJob(j)
+                    } else { bp.forEach { File(dir, pieceName(it)).delete() }; j = j.copy(done = j.done - bp); Db.saveJob(j) }
+                    fixes++
+                    if (!encodeAll()) { aud.cancel(); return@coroutineScope false }
+                }
+            }
             kRatio = (0 until n).sumOf { len(it).toDouble() * j.crfs.getOrElse(it) { j.crf0 } } / (0 until n).sumOf { len(it).toDouble() * kb0.getOrElse(it) { j.crf0 } }.coerceAtLeast(1.0)
             encMs = System.currentTimeMillis() - te
             val tw = System.currentTimeMillis()
@@ -719,27 +749,42 @@ object Convert {
     }
 
     /**
-     * Decodes the new file around every join (1 s before to 1.5 s after) and right after a few keyframes inside pieces,
-     * two at a time; returns the times (s) where the decoder reported a fault. A few seconds for a long video.
+     * Decodes the new file at every join, from the join's own keyframe for [after] seconds (3.11: no run-up from the
+     * keyframe before, which cost ~10 s a place on a 10-second keyframe spacing), four places at a time; a decoder
+     * fault or a green frame counts. Returns the times (s) of faulty places.
      */
     suspend fun decodeCheck(out: File, bounds: List<Long>, durMs: Long, after: Double = 1.5, quiet: Boolean = false): List<Double> = coroutineScope {
         val t0 = System.currentTimeMillis()
-        val joins = bounds.drop(1).map { it / 1e6 }
-        val inner = (if (bounds.size > 1) bounds.indices.toList().let { ix -> listOf(0, ix.size / 3, ix.size * 2 / 3, ix.size - 1).distinct() }
-            .mapNotNull { k -> val st = bounds[k] / 1e6 + 10; val end = (bounds.getOrNull(k + 1)?.div(1e6) ?: durMs / 1000.0) - 1.5; if (st < end) st else null }
-            else listOf(10.0, durMs / 2000.0).filter { it + 1.5 < durMs / 1000.0 })
-        val wins = joins.map { (it - 1.0).coerceAtLeast(0.0) to (1.0 + after) } + inner.map { (it - 0.3).coerceAtLeast(0.0) to 1.5 }
-        val bad = java.util.Collections.synchronizedList(ArrayList<Double>()); var firstErr = ""
-        for (chunk in wins.chunked(2)) chunk.map { (st, len) -> async(Dispatchers.IO) {
-            val r = Ff.run(listOf("-hide_banner", "-nostdin", "-nostats", "-v", "error", "-ss", String.format(Locale.US, "%.3f", st), "-i", out.path,
-                "-t", String.format(Locale.US, "%.3f", len), "-map", "0:v:0", "-f", "null", "-"), "check", keepLines = 20)
-            val errs = r.tail.lines().filter { it.isNotBlank() }
-            if (errs.isNotEmpty() || !r.ok) { bad.add(st + 1.0); synchronized(bad) { if (firstErr.isEmpty()) firstErr = errs.firstOrNull()?.take(120) ?: "exit ${r.code}" } }
-        } }.awaitAll()
+        val starts = if (bounds.size > 1) bounds.drop(1).map { it / 1e6 + 0.05 } else listOf(0.0, durMs / 2000.0)
+        val wins = starts.filter { it + 0.5 < durMs / 1000.0 }.map { it to after }
+        val bad = java.util.Collections.synchronizedList(ArrayList<Double>())
+        for (chunk in wins.chunked(4)) chunk.map { (st, len) -> async(Dispatchers.IO) { if (frameCheck(out, st, len) != 0) bad.add(st) } }.awaitAll()
         if (!quiet) Diag.time("check.decode", System.currentTimeMillis() - t0)
         if (bad.isNotEmpty() && !quiet) { Diag.count("check.bad_file")
-            Diag.note("check.decode", "${bad.size} of ${wins.size} places faulty, at " + bad.sorted().take(8).joinToString(", ") { String.format(Locale.US, "%.0fs", it) } + " · $firstErr") }
+            Diag.note("check.decode", "${bad.size} of ${wins.size} places faulty, at " + bad.sorted().take(8).joinToString(", ") { String.format(Locale.US, "%.0fs", it) } + " · $lastFault") }
         bad.toList()
+    }
+
+    @Volatile private var lastFault = ""
+    /** A frame whose colour channels are both near zero: what a hardware encoder's broken output looks like (bright green). */
+    private const val GREEN = "scale=64:36,format=yuv420p,signalstats,metadata=select:key=lavfi.signalstats.UAVG:value=64:function=less," +
+        "metadata=select:key=lavfi.signalstats.VAVG:value=64:function=less,metadata=print:key=lavfi.signalstats.YAVG"
+    /**
+     * Decodes part of a file (or its keyframes only) and returns -1 for a decoder fault, else the number of green frames
+     * (3.11 on the OnePlus 10T: a 2-minute part of a long video read VMAF 0 against its original; it decoded without an error).
+     */
+    suspend fun frameCheck(f: File, ss: Double? = null, len: Double? = null, keyOnly: Boolean = false, step: String = "check"): Int {
+        val a = arrayListOf("-hide_banner", "-nostdin", "-nostats", "-v", "level+info")
+        if (keyOnly) a += listOf("-skip_frame", "nokey")
+        if (ss != null) a += listOf("-ss", String.format(Locale.US, "%.3f", ss))
+        a += listOf("-i", f.path)
+        if (len != null) a += listOf("-t", String.format(Locale.US, "%.3f", len))
+        a += listOf("-map", "0:v:0", "-vf", GREEN, "-f", "null", "-")
+        val r = Ff.run(a, step, keepLines = 40)
+        val lines = r.tail.lines()
+        val err = lines.firstOrNull { it.contains("[error]") || it.contains("[fatal]") }
+        if (!r.ok || err != null) { lastFault = (err ?: "exit ${r.code}").substringAfter("] ").take(120); return -1 }
+        return lines.count { it.contains("] frame:") || it.contains("[info] frame:") }.also { if (it > 0) lastFault = "$it green frames" }
     }
 
     /** The new file must open, be as long as the original, keep its sound, and be decodable by this phone. */

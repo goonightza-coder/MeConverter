@@ -361,6 +361,14 @@ class SmokeTest {
                 val found = runBlocking { Convert.decodeCheck(bad, b, 20_021, quiet = true) }
                 check("decode check: good file passes, damaged copy caught", ok.isEmpty() && found.isNotEmpty(), "good ${ok.size} faults · damaged ${found.size} faults · ${Diag.noteOf("check.decode")}")
                 bad.delete()
+                // green frames (3.11): a normal file has none; a copy painted green is caught
+                val gm = File(ctx.cacheDir, "green.mkv")
+                runBlocking { com.goonightza.meconverter.engine.Ff.run(listOf("-hide_banner", "-nostdin", "-y", "-i", good, "-t", "1", "-an", "-vf", "scale=160:-2,drawbox=c=0x00FF00:t=fill",
+                    "-c:v", "rawvideo", "-f", "matroska", gm.path), "test") }
+                val g0 = runBlocking { Convert.frameCheck(File(good), null, 1.5) }; val gk = runBlocking { Convert.frameCheck(File(good), keyOnly = true) }
+                val g1 = if (gm.length() > 0) runBlocking { Convert.frameCheck(gm) } else -9
+                check("green frames: none in a good file, found in a green copy", g0 == 0 && gk == 0 && g1 > 0, "good $g0 / keyframes $gk · green copy $g1")
+                gm.delete()
             } else log("decode check skipped: no joined file")
             // "when done" per file: stored with the queue entry; picture-only never replaces
             val o1 = com.goonightza.meconverter.engine.Over.dec(com.goonightza.meconverter.engine.Over(com.goonightza.meconverter.engine.Opts(), false, 0, 3).enc())

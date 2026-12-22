@@ -35,7 +35,8 @@ object Recheck {
                         val d = it.durMs * 1000
                         // every minute covers the piece lengths of every version (1 and 2 minutes); 40–90 s clips: the middle
                         val b = if (it.durMs <= 90_000) listOf(0L, d / 2) else (0L until d step 60_000_000L).toList()
-                        if (Convert.decodeCheck(File(path), b, it.durMs, after = 4.0, quiet = true).isNotEmpty()) bad.add(it)
+                        if (Convert.decodeCheck(File(path), b, it.durMs, after = 4.0, quiet = true).isNotEmpty() ||
+                            Convert.frameCheck(File(path), keyOnly = true, step = "recheck") != 0) bad.add(it)
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "recheck") }
                 progress = (k + 1f) / all.size.coerceAtLeast(1)

@@ -264,3 +264,14 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
   keeps a picture-only file's original. The delete dialog can delete a picture-only file's original, with the same warning.
 - Analysis: resolution per file (480p–1440p / keep, never above the original, each with its estimated size; Over field 7);
   the "lower resolution" switch and the "largest file" card are gone (share still uses Settings' size).
+
+## 3.11
+- 3.10 report (OnePlus 10T, 2 h 20 min file): part 64 read VMAF 1.0 (lowest 0.0) against its original, decoded without
+  an error, and the bits of the rest were changed by it: very likely the green flashes. Every piece is now checked as
+  it is made (CPU, beside the chip): its first 1.5 s decoded in full and its keyframes, for decoder faults and green
+  frames (both colour channels near zero, signalstats). A piece measured under VMAF 30 counts too and changes no bits.
+  Faulty pieces are made again (twice at most), then the whole picture with Media3's settings, then the file fails.
+- The join check took 394 s (10 s a place: each started 1 s before the join and so decoded from the keyframe 10 s
+  earlier). Now from the join's own keyframe, joins only, 4 at a time, green frames counted too.
+- "Check converted files" also scans every keyframe for green frames.
+- Two pieces at once: an encoder released while in use (3.8) is counted; after 3 such failures one at a time.
