@@ -284,3 +284,16 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - The set-up is no longer repeated (MP4 has it in the header). The window limit is on the input. Two checks at a time.
   A decoder message in more than a third of the pieces is the check's: no piece is made again for it (noted; the join
   check of the whole file decides). Green frames and VMAF < 30 still make a piece again. The lanes failure count is reset.
+
+## 3.13
+- 3.12 on the OnePlus 10T: the 2 h file still flashed green. Every piece measured on the first pass (made two at once)
+  read VMAF < 30; made again one at a time they read 88–98. Green flashes only ever came in long videos, the only ones
+  made two at once. Two at once is now off (Prefs lanesOn; tests turn it on to keep its trial tested): ~20–25 % slower.
+- Pieces: every frame decoded small (no deblocking) and its U/V averages compared with the 8 frames before and frames
+  4–12 after; far below both (towards green) = a flash; both near zero = always. The same flashes at the same frames after
+  a re-make = the video itself. Flashes in more than a third of the pieces on the first pass = the detector misreads
+  this video (noted, nothing made again). Keyframe-only checks count green frames only (their decoder messages came
+  from the skipping: many slices a picture).
+- A piece read under VMAF 30 is measured once more before it counts as broken; the whole file is then always measured.
+- Bits per piece from the original's bytes in each piece when the analysis has no samples (3.12: all 531 kbps).
+- "Check converted files": every frame of every file for flashes; times noted (recheck.found).

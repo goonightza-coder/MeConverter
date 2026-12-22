@@ -237,11 +237,13 @@ class SmokeTest {
         Convert.pieceMaxMs = 8_000; Convert.pieceLenMs = 6_000
         Planner.calmFps = false   // frame counts are compared below
         Learn.lanesMin = 4   // l.mp4 (4 pieces): 2 alone, then 2 together, then decide
+        Prefs.putBool("lanesOn", true)   // two at once is off by default since 3.13; its trial is still tested here
         val ts0 = Diag.get("join.via_ts")
         val (lo, _) = convert("l.mp4", "done")
         check("made in pieces", lastLabels.any { it.contains("Part 4/4") }, lastLabels.filter { it.startsWith("Part") }.distinct().joinToString(" | "))
         log("joined through MPEG-TS: ${Diag.get("join.via_ts") - ts0 > 0} · two pieces at once: ${Diag.noteOf("lanes")}")
         check("two-at-once trial ran on the long clip", Diag.noteOf("lanes").isNotEmpty())
+        Prefs.putBool("lanesOn", false)
         if (lo.status == "done") { val src = Probe.read(ctx, Db.recent(5).first { it.name == "test_l.mp4" }.let { Uri.parse(it.uri) }).path
             val nf = frames(Probe.read(ctx, Uri.parse(lo.outUri)).path); val sf = frames(src)
             check("pieces keep every frame", nf.substringBefore(' ') == sf.substringBefore(' '), "new $nf · source $sf")
@@ -377,6 +379,14 @@ class SmokeTest {
                 val w0 = runBlocking { Convert.frameCheck(gl, null, 1.5) }; val tw = System.currentTimeMillis() - t0
                 val w15 = runBlocking { Convert.frameCheck(gl, 15.5, 1.5) }
                 check("check window reads only its own seconds", w0 == 0 && w15 > 0, "first 1.5 s: $w0 green in $tw ms · from 15.5 s: $w15 green")
+                // 3.13: flashes in the middle of a piece, found frame by frame; a normal file has none
+                val gf = File(ctx.cacheDir, "flash.mkv")
+                runBlocking { com.goonightza.meconverter.engine.Ff.run(listOf("-hide_banner", "-nostdin", "-y", "-i", good, "-an", "-vf", "scale=160:-2,drawbox=c=0x20C020:t=fill:enable='between(t,10,10.05)'",
+                    "-c:v", "rawvideo", "-f", "matroska", gf.path), "test") }
+                val fGood = runBlocking { Convert.flashes(File(good)) }; val fBad = runBlocking { Convert.flashes(gf) }
+                check("green flashes found frame by frame, none in a good file", fGood?.isEmpty() == true && fBad != null && fBad.isNotEmpty() && fBad.all { it in 9.9..10.2 },
+                    "good ${fGood?.size} · flashed copy $fBad")
+                gf.delete()
                 gl.delete()
             } else log("decode check skipped: no joined file")
             // "when done" per file: stored with the queue entry; picture-only never replaces

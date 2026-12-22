@@ -17,6 +17,7 @@ import com.goonightza.meconverter.BuildConfig
 import com.goonightza.meconverter.core.CrashLog
 import com.goonightza.meconverter.core.Db
 import com.goonightza.meconverter.core.Diag
+import com.goonightza.meconverter.core.appCtx
 import com.goonightza.meconverter.core.Item
 import com.goonightza.meconverter.core.Job
 import com.goonightza.meconverter.core.Prefs
@@ -95,7 +96,10 @@ object Convert {
      * minute each, starting on a keyframe of the original, so a piece can be cut out without decoding and holds exactly
      * its own frames.
      */
+    /** The original's bytes in each piece (from the same pass): how busy each part is, when the analysis had no samples. */
+    @Volatile private var lastBytes: List<Long> = emptyList()
     private fun pieces(ctx: Context, info: Info): Pair<List<Long>, List<Int>> {
+        lastBytes = emptyList()
         if (info.durMs <= pieceMaxMs) return listOf(0L) to emptyList()
         // videos of 12 minutes and more: pieces of 2 minutes (each piece costs about half a second to start the chip;
         // shorter videos keep 1-minute pieces so they still have enough pieces for 2 or 3 at once)
@@ -113,20 +117,22 @@ object Convert {
             // Only frames inside the length the original plays are counted: a file cut short by a gallery or editor app
             // (without making it again) can keep the cut-off frames (OnePlus 10T, 2.5/2.6: 108 s extra at the end).
             val b = arrayListOf(0L); val counts = arrayListOf(0); var syncN = 0; var beyond = 0; var maxT = 0L
+            val bytes = arrayListOf(0L)
             while (ex.sampleTime >= 0) {
                 val st = ex.sampleTime
                 val sync = ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
                 if (st >= d) { beyond++; maxT = maxOf(maxT, st) }
                 else {
                     if (sync) { syncN++
-                        if (b.size < n && st >= d * b.size / n - 1000 && st > b.last() + 2_000_000 && st < d - 2_000_000) { b.add(st); counts.add(0) } }
-                    counts[counts.size - 1]++
+                        if (b.size < n && st >= d * b.size / n - 1000 && st > b.last() + 2_000_000 && st < d - 2_000_000) { b.add(st); counts.add(0); bytes.add(0L) } }
+                    counts[counts.size - 1]++; bytes[bytes.size - 1] += ex.sampleSize.coerceAtLeast(0)
                 }
                 if (!ex.advance()) break
             }
             if (b.size == 1) return listOf(0L) to emptyList()
             if (beyond > 0) { Diag.count("source.beyond_end"); Diag.note("source.beyond_end", "$beyond frames up to ${maxT / 1000} ms past the end (${d / 1000} ms) left out") }
             Diag.note("source.keyframes", "$syncN keyframes in ${d / 1_000_000} s (every ~${String.format(Locale.US, "%.1f", d / 1e6 / syncN.coerceAtLeast(1))} s)")
+            lastBytes = bytes.toList()
             return b.toList() to counts.toList()
         } catch (e: Throwable) { CrashLog.record(e, "pieces"); return listOf(0L) to emptyList() } finally { ex.release() }
     }
@@ -219,7 +225,17 @@ object Convert {
 
     /** Bits for each piece (kbps): calm parts get less, busy parts more, the same total as one bitrate for the whole video. */
     private fun pieceKbps(p: Plan, feat: Feat?, b: List<Long>, durMs: Long): List<Int> {
-        val n = b.size; if (n == 1 || feat == null || feat.samples.size < 2) return List(n) { (p.vBps / 1000).toInt() }
+        val n = b.size
+        val lens0 = (0 until n).map { ((b.getOrNull(it + 1) ?: (durMs * 1000)) - b[it]).toDouble() }
+        if (n > 1 && (feat == null || feat.samples.size < 2) && lastBytes.size == n) {
+            // 3.13: the analysis timed out on a 2-hour file and every piece got the same bits (busy parts then went far over)
+            val rate = (0 until n).map { lastBytes[it] / lens0[it].coerceAtLeast(1.0) }; val avg = rate.average()
+            val f = rate.map { kotlin.math.sqrt(it / avg.coerceAtLeast(1e-9)).coerceIn(0.8, 1.2) }
+            val mean = f.indices.sumOf { f[it] * lens0[it] } / lens0.sum()
+            Diag.count("kbps.by_source_bytes")
+            return f.map { (p.vBps * it / mean / 1000).toInt() }
+        }
+        if (n == 1 || feat == null || feat.samples.size < 2) return List(n) { (p.vBps / 1000).toInt() }
         val avg = feat.samples.map { it.second }.average()
         val f = (0 until n).map { i ->
             val a = b[i] / 1000; val e = (b.getOrNull(i + 1) ?: (durMs * 1000)) / 1000
@@ -256,6 +272,7 @@ object Convert {
         val pstat = java.util.concurrent.ConcurrentHashMap<Int, Triple<Int, Int, Int>>()
         // bits actually used / bits planned (the first piece's quality can change the rest of a long video)
         var kRatio = 1.0
+        var anyLow = false
         var plan: Plan; var way: Fast.Way
         if (job != null) {
             plan = Planner.dec(job.plan.substringBefore('|'))!!; way = Fast.Way.dec(job.plan.substringAfter('|')); Diag.count("resume.job")
@@ -331,16 +348,23 @@ object Convert {
             val pieceChecks = ConcurrentHashMap<Int, Deferred<Int>>()
             val suspect: MutableSet<Int> = ConcurrentHashMap.newKeySet()
             val checkSlots = kotlinx.coroutines.sync.Semaphore(2)
+            // flashes found last time in each piece: found again at the same frames after a re-make = the video itself
+            val flashSeen = ConcurrentHashMap<Int, List<Double>>()
             fun checkPiece(i: Int, fin: File) { pieceChecks[i] = async(Dispatchers.IO) { checkSlots.withPermit {
-                try { val a = frameCheck(fin, null, 1.5, step = "piece_check"); if (a != 0) a else frameCheck(fin, keyOnly = true, step = "piece_check") }
+                try { val fl = flashes(fin, "piece_check") ?: return@withPermit 0
+                    if (fl.isEmpty()) 0 else { val prev = flashSeen.put(i, fl)
+                        if (prev != null && prev.size == fl.size && prev.zip(fl).all { (a, c) -> kotlin.math.abs(a - c) < 0.1 }) { Diag.count("piece.flash_is_video"); 0 } else fl.size } }
                 catch (e: CancellationException) { throw e } catch (_: Throwable) { 0 } } } }
             var systematic = false
             val inFileOn = n >= 4 && plan.target == 0L && plan.hdr == "" && srcReadable
             fun measure(i: Int, ref: File, piece: File) {
                 inFileJob = launch(Dispatchers.Default) {
                     try {
-                        val sc = Quality.score(ref.path, piece.path, pp(i), len(i) / 1000, emptyList())
+                        val sc0 = Quality.score(ref.path, piece.path, pp(i), len(i) / 1000, emptyList())
                         // nothing like its original: a broken piece (made again before the join), not a reason to change the bits
+                        val sc = if (sc0 != null && sc0.low < 30) { anyLow = true
+                            Quality.score(ref.path, piece.path, pp(i), len(i) / 1000, emptyList()).also { s2 -> Diag.count(if (s2 != null && s2.low >= 30) "infile.remeasured_ok" else "infile.remeasured_low") } ?: sc0
+                        } else sc0
                         if (sc != null && sc.low < 30) { suspect.add(i); Diag.count("infile.broken")
                             Diag.note("infile", (Diag.noteOf("infile").split(" | ").filter { it.startsWith("part") }.takeLast(4) +
                                 String.format(Locale.US, "part %d: VMAF %.1f (lowest %.1f) -> broken, made again", i + 1, sc.learn, sc.low)).joinToString(" | "))
@@ -488,7 +512,8 @@ object Convert {
                 repeat(k) { launch { while (true) { val i = synchronized(q) { q.removeFirstOrNull() } ?: break; one(i) } } }
             }
             val pending = (0 until n).filter { !(it in j.done && File(dir, pieceName(it)).exists()) }
-            if (n >= 2 && pending.size >= 2 && active.get() <= 1 && plan.hdr != "keep" && Prefs.int("lanesFail", 0) < 3) {
+            if (n >= 2 && pending.size >= 2 && active.get() <= 1 && plan.hdr != "keep" && Prefs.int("lanesFail", 0) < 3 &&
+                (Learn.lanesOverride != null || Prefs.bool("lanesOn", false))) {
                 try {
                     var k = Learn.pieceLanes()
                     var rest = pending
@@ -522,7 +547,10 @@ object Convert {
             run { var fixes = 0; var viaMedia3 = false
                 while (true) {
                     val res = pieceChecks.entries.associate { (k, d) -> k to d.await() }
-                    val green = res.filter { it.value > 0 }.keys
+                    var green = res.filter { it.value > 0 }.keys
+                    // flashes in most pieces on the first pass: the detector misreads this video, not broken pieces
+                    if (fixes == 0 && !viaMedia3 && green.size > maxOf(3, n / 3)) { Diag.count("piece.flash_systematic")
+                        Diag.note("piece.flash_systematic", "${green.size} of ${res.size} parts · $lastFault"); green = emptySet(); pieceChecks.clear() }
                     var errs = res.filter { it.value < 0 }.keys
                     // the same decoder message in most pieces: the check's, not broken pieces (the join check still decides)
                     if (systematic || errs.size > maxOf(3, n / 3)) { if (!systematic && errs.isNotEmpty()) { Diag.count("piece.check_systematic")
@@ -618,7 +646,7 @@ object Convert {
         if (saved == null || saved.size != out.length()) { Diag.note("save.readback", "${saved?.size} vs ${out.length()}"); return Outcome("failed", t("บันทึกไฟล์ใหม่ไม่สำเร็จ", "Saving the new file failed")) }
         // quality is measured later by the CPU (no waiting): the new file by path, or a private copy when it has none
         var vm = -2.0
-        val skipQa = Learn.skipVmaf(plan.kind, minOf(plan.w, plan.h), over.dest(), over.q()).also { if (it) Diag.count("vmaf.skipped_settled") }
+        val skipQa = !anyLow && Learn.skipVmaf(plan.kind, minOf(plan.w, plan.h), over.dest(), over.q()).also { if (it) Diag.count("vmaf.skipped_settled") }
         if (srcReadable && plan.hdr == "" && !skipQa) {
             val outPath = saved.path.takeIf { it.isNotEmpty() && File(it).canRead() }
             val keep = if (outPath == null) File(File(ctx.filesDir, "qa").apply { mkdirs() }, "${item.id}.mp4").takeIf { out.renameTo(it) || out.copyTo(it, true).exists() } else null
@@ -774,6 +802,43 @@ object Convert {
         bad.toList()
     }
 
+    /**
+     * Green flashes (3.13): every frame decoded small (no deblocking, it only needs the colours) and its colour averages
+     * compared with the frames just before and a little after. A frame far below both in U and V (towards green) is a
+     * flash; a cut to a green scene stays low afterwards and is not. A frame with both near zero is always one.
+     * Returns the flash times (s), or null when the file could not be read.
+     */
+    suspend fun flashes(f: File, step: String = "flash", ss: Double? = null, len: Double? = null): List<Double>? {
+        val dir = File(appCtx.cacheDir, "flash").apply { mkdirs() }
+        val tag = "${System.nanoTime()}"; val uf = File(dir, "$tag.u"); val vf = File(dir, "$tag.v")
+        try {
+            val a = arrayListOf("-hide_banner", "-nostdin", "-nostats", "-v", "error", "-skip_loop_filter", "all", "-flags2", "+fast")
+            if (ss != null) a += listOf("-ss", String.format(Locale.US, "%.3f", ss))
+            if (len != null) a += listOf("-t", String.format(Locale.US, "%.3f", len))
+            a += listOf("-i", f.path, "-map", "0:v:0", "-vf", "scale=64:36,format=yuv420p,signalstats," +
+                "metadata=print:key=lavfi.signalstats.UAVG:file=${uf.path},metadata=print:key=lavfi.signalstats.VAVG:file=${vf.path}", "-f", "null", "-")
+            val r = Ff.run(a, step, keepLines = 10)
+            if (!r.ok) return null
+            fun read(x: File): List<Pair<Double, Double>> { val out = ArrayList<Pair<Double, Double>>(); var t = 0.0
+                x.forEachLine { l -> if (l.startsWith("frame:")) t = l.substringAfter("pts_time:").trim().toDoubleOrNull() ?: t
+                    else if (l.contains("AVG=")) l.substringAfter('=').toDoubleOrNull()?.let { out.add(t to it) } }
+                return out }
+            val u = read(uf); val v = read(vf); val n = minOf(u.size, v.size)
+            fun med(l: List<Double>) = l.sorted().let { if (it.isEmpty()) 0.0 else it[it.size / 2] }
+            val hits = ArrayList<Double>()
+            for (k in 0 until n) {
+                val uk = u[k].second; val vk = v[k].second
+                if (uk < 64 && vk < 64) { hits.add(u[k].first); continue }
+                if (k < 8 || k + 12 >= n) continue
+                val ub = med((k - 8 until k).map { u[it].second }); val ua = med((k + 4..k + 12).map { u[it].second })
+                val vb = med((k - 8 until k).map { v[it].second }); val va = med((k + 4..k + 12).map { v[it].second })
+                if (ub - uk > 18 && ua - uk > 18 && vb - vk > 18 && va - vk > 18) hits.add(u[k].first)
+            }
+            if (hits.isNotEmpty()) lastFault = "${hits.size} flashes, at " + hits.take(5).joinToString(", ") { String.format(Locale.US, "%.1fs", it + (ss ?: 0.0)) }
+            return hits.map { it + (ss ?: 0.0) }
+        } finally { uf.delete(); vf.delete() }
+    }
+
     @Volatile private var lastFault = ""
     /** A frame whose colour channels are both near zero: what a hardware encoder's broken output looks like (bright green). */
     private const val GREEN = "scale=64:36,format=yuv420p,signalstats,metadata=select:key=lavfi.signalstats.UAVG:value=64:function=less," +
@@ -793,8 +858,8 @@ object Convert {
         a += listOf("-map", "0:v:0", "-vf", GREEN, "-f", "null", "-")
         val r = Ff.run(a, step, keepLines = 40)
         val lines = r.tail.lines()
-        val err = lines.firstOrNull { it.contains("[error]") || it.contains("[fatal]") }
-        if (!r.ok || err != null) { lastFault = (err ?: "exit ${r.code}").substringAfter("] ").take(120); return -1 }
+        val err = if (keyOnly) null else lines.firstOrNull { it.contains("[error]") || it.contains("[fatal]") }
+        if ((!r.ok && !keyOnly) || err != null) { lastFault = (err ?: "exit ${r.code}").substringAfter("] ").take(120); return -1 }
         return lines.count { it.contains("] frame:") || it.contains("[info] frame:") }.also { if (it > 0) lastFault = "$it green frames" }
     }
 

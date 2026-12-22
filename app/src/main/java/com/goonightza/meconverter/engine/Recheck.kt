@@ -35,8 +35,13 @@ object Recheck {
                         val d = it.durMs * 1000
                         // every minute covers the piece lengths of every version (1 and 2 minutes); 40–90 s clips: the middle
                         val b = if (it.durMs <= 90_000) listOf(0L, d / 2) else (0L until d step 60_000_000L).toList()
-                        if (Convert.decodeCheck(File(path), b, it.durMs, after = 4.0, quiet = true).isNotEmpty() ||
-                            Convert.frameCheck(File(path), keyOnly = true, step = "recheck") != 0) bad.add(it)
+                        // every frame for green flashes (3.13: the joins and keyframes alone missed them), and the joins decoded
+                        val fl = Convert.flashes(File(path), "recheck")
+                        val dec = Convert.decodeCheck(File(path), b, it.durMs, after = 4.0, quiet = true)
+                        if (dec.isNotEmpty() || !fl.isNullOrEmpty()) { bad.add(it)
+                            Diag.note("recheck.found", (Diag.noteOf("recheck.found").split(" | ").filter { x -> x.isNotBlank() }.takeLast(3) +
+                                "${it.name}: ${fl?.size ?: 0} flashes" + (fl?.take(6)?.joinToString(", ", " at ") { s -> "${(s / 60).toInt()}:${"%02d".format((s % 60).toInt())}" } ?: "") +
+                                (if (dec.isNotEmpty()) " · ${dec.size} faulty joins" else "")).joinToString(" | ")) }
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "recheck") }
                 progress = (k + 1f) / all.size.coerceAtLeast(1)
