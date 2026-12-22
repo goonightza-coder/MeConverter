@@ -311,3 +311,11 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - "Check converted files" reads every file's structure (seconds a file) in CheckService (survives a swipe), repairs
   repairable files in place (written back over the app's own file; size and fingerprint follow), the rest can be made again.
 - Queue shows only the work in hand; History shows done, skipped and failed (filter chips) with Convert again / Try again.
+
+## 3.15
+- 3.14 on the OnePlus 10T: the 2 h file did not flash (11.7x, 610.6 MB, VMAF avg 93.5 / low 89.9) and read clean, but
+  "Check converted files" also read the flashing 3.12 file clean: the parameter-set theory did not explain it. The
+  likeliest change: 3.12 gave every piece the same bits (analysis without samples) and the chip overshot to 1441 kbps in
+  busy parts, with 8 odd VMAF readings; 3.14 shares bits by the original's bytes. Not proven.
+- The check card is gone (it said "no faulty files" for files that flash). Old long files: Home › Done › Convert again.
+- The joined file is not read again when every piece read clean (29 s on 2 h); cleanPs still runs otherwise.

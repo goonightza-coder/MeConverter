@@ -273,6 +273,8 @@ object Convert {
         // bits actually used / bits planned (the first piece's quality can change the rest of a long video)
         var kRatio = 1.0
         var anyLow = false
+        // every piece read clean and joined as it is: the joined file need not be read again (29 s for 2 h in 3.14)
+        var piecesClean = false
         var plan: Plan; var way: Fast.Way
         if (job != null) {
             plan = Planner.dec(job.plan.substringBefore('|'))!!; way = Fast.Way.dec(job.plan.substringAfter('|')); Diag.count("resume.job")
@@ -574,6 +576,7 @@ object Convert {
                     if (!encodeAll()) { aud.cancel(); return@coroutineScope false }
                 }
             }
+            piecesClean = n > 1 && (0 until n).all { pieceNal[it]?.clean == true }
             kRatio = (0 until n).sumOf { len(it).toDouble() * j.crfs.getOrElse(it) { j.crf0 } } / (0 until n).sumOf { len(it).toDouble() * kb0.getOrElse(it) { j.crf0 } }.coerceAtLeast(1.0)
             encMs = System.currentTimeMillis() - te
             val tw = System.currentTimeMillis()
@@ -627,7 +630,7 @@ object Convert {
             true
         }
         if (!r) return Outcome("failed", t("ชิปเครื่องบีบไฟล์นี้ไม่ได้", "The phone's encoder could not make this file"))
-        cleanPs(out, onStage)
+        if (piecesClean) Diag.count("nal.pieces_clean") else cleanPs(out, onStage)
         onStage(Stage.VERIFY, 0.5f, "")
         val wantAudio = plan.audio != "none"
         when (verify(out, info, wantAudio)) {
