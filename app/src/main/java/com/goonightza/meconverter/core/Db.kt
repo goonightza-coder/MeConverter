@@ -48,6 +48,17 @@ object Db : SQLiteOpenHelper(appCtxOrNull(), "mc.db", null, 4) {
     @Synchronized fun hide(ids: Collection<Long>) { if (ids.isEmpty()) return
         writableDatabase.execSQL("UPDATE files SET hidden=1 WHERE id IN (${ids.joinToString(",")})") }
     fun history(): List<Item> = q("status='done' AND hidden=0", order = "ts DESC")
+    /**
+     * Lets a video be converted again: its earlier entries keep their rows (and out_fp, so the app's own files are still
+     * known) but lose the fingerprint match ("old:" in front). keep: an entry that keeps its fingerprint (the one queued again).
+     */
+    @Synchronized fun forget(fp: String, keep: Long = -1) { if (fp.isEmpty() || fp.startsWith("old:")) return
+        writableDatabase.execSQL("UPDATE files SET fp='old:'||fp WHERE fp=? AND id<>? AND status IN ('done','skipped','dup')", arrayOf<Any>(fp, keep)) }
+    @Synchronized fun forgetIds(ids: Collection<Long>) { if (ids.isEmpty()) return
+        q("id IN (${ids.joinToString(",")})").map { it.fp }.filter { it.isNotEmpty() && !it.startsWith("old:") }.distinct().forEach { forget(it) }
+        hide(ids) }
+    /** Files made by an earlier run of a video that has since been converted again (the older copy can go). */
+    fun superseded(): List<Item> = q("status='done' AND fp LIKE 'old:%' AND out_uri!='' AND EXISTS (SELECT 1 FROM files f2 WHERE f2.status='done' AND f2.fp=substr(files.fp,5))", order = "ts ASC")
 
     // ---- quality measured after the file is done (by the CPU while the encoder chip works on the next file)
     data class Qa(val itemId: Long, val plan: String, val src: String, val out: String, val tmp: Boolean)
@@ -114,8 +125,10 @@ object Db : SQLiteOpenHelper(appCtxOrNull(), "mc.db", null, 4) {
     fun queued(): List<Item> = q("status IN ('queued','running')", order = "prio DESC, id ASC")
     fun recent(n: Int = 30): List<Item> = q("status IN ('done','skipped','failed','dup') AND hidden=0", order = "ts DESC", limit = "$n")
     fun done(): List<Item> = q("status='done'", order = "ts DESC")
-    fun count(status: String): Int = readableDatabase.rawQuery("SELECT COUNT(*) FROM files WHERE status=?", arrayOf(status)).use { it.moveToFirst(); it.getInt(0) }
-    fun savedBytes(): Long = readableDatabase.rawQuery("SELECT SUM(size-out_size) FROM files WHERE status='done'", null).use { it.moveToFirst(); it.getLong(0) }
+    // an older copy deleted after the video was converted again no longer counts (the new entry does)
+    private const val GONE = "NOT (fp LIKE 'old:%' AND out_uri='')"
+    fun count(status: String): Int = readableDatabase.rawQuery("SELECT COUNT(*) FROM files WHERE status=? AND $GONE", arrayOf(status)).use { it.moveToFirst(); it.getInt(0) }
+    fun savedBytes(): Long = readableDatabase.rawQuery("SELECT SUM(size-out_size) FROM files WHERE status='done' AND $GONE", null).use { it.moveToFirst(); it.getLong(0) }
     /** Running entries left by a killed run go back into the queue. */
     @Synchronized fun requeueRunning() { writableDatabase.execSQL("UPDATE files SET status='queued' WHERE status='running'") }
     /** Removes waiting entries; entries with unfinished work are kept unless dropWork. */

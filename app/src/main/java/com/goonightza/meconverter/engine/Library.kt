@@ -87,8 +87,8 @@ object Library {
                 if (v.id in mine) continue
                 val row = Db.byMedia(v.id)
                 when {
-                    row != null && row.status == "done" && row.size == v.size -> dn.add(v)
-                    row != null && row.status in listOf("skipped", "dup") && row.size == v.size -> sk.add(v)
+                    row != null && row.status == "done" && row.size == v.size && !row.fp.startsWith("old:") -> dn.add(v)
+                    row != null && row.status in listOf("skipped", "dup") && row.size == v.size && !row.fp.startsWith("old:") -> sk.add(v)
                     v.durMs < 1500 || v.size < 3_000_000 -> sk.add(v)
                     v.bppQuick < 0.045 && v.short <= Prefs.maxShort -> sk.add(v)
                     v.estSave() < v.size * 0.15 -> sk.add(v)
@@ -138,12 +138,16 @@ object Library {
         for (v in vs) {
             val row = Db.byMedia(v.id)
             if (row != null && row.status in listOf("queued", "running") ) continue
-            if (row != null && row.status in listOf("done", "skipped", "dup") && row.size == v.size && over.isEmpty()) continue
+            if (row != null && row.status in listOf("done", "skipped", "dup") && row.size == v.size && over.isEmpty() && !row.fp.startsWith("old:")) continue
             Db.save(Item(id = if (row != null && row.status in listOf("failed", "skipped")) row.id else 0, mediaId = v.id, uri = v.uri.toString(), name = v.name, relPath = v.rel,
                 size = v.size, durMs = v.durMs, dateTaken = v.taken, status = "queued", mode = mode, over = over, estSave = v.estSave(),
                 ts = System.currentTimeMillis(), prio = prio ?: (v.estSave() / 1_000_000)))
         }
     }
+    /** True for a queue entry skipped only because the video was converted before. */
+    fun convertedBefore(i: Item) = i.status == "skipped" && i.fp.isNotEmpty() && (i.reason == "เคยบีบแล้ว" || i.reason == "Converted before")
+    /** Converts a video again that was converted before: the earlier entry stops matching, this one goes first in the queue. */
+    fun again(i: Item) { Db.forget(i.fp, keep = i.id); Db.save(i.copy(status = "queued", reason = "", ts = System.currentTimeMillis(), prio = Long.MAX_VALUE / 4)); Diag.count("again") }
     /** A video picked from another app (not in the media list). */
     fun enqueueUri(ctx: Context, uri: Uri, over: String, prio: Long = 1_000_000) {
         val i = Probe.read(ctx, uri)

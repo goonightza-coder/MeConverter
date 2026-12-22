@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.goonightza.meconverter.core.CrashLog
+import com.goonightza.meconverter.core.Db
 import com.goonightza.meconverter.core.Prefs
 import com.goonightza.meconverter.core.appScope
 import com.goonightza.meconverter.core.dur
@@ -52,6 +53,13 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
     var prog by remember { mutableFloatStateOf(0f) }
     var opts by remember { mutableStateOf(Opts()) }
     var target by remember { mutableLongStateOf(0L) }
+    var before by remember { mutableStateOf<com.goonightza.meconverter.core.Item?>(null) }
+    LaunchedEffect(uri) { before = withContext(Dispatchers.IO) { try {
+        val r = Probe.read(ctx, uri).let { i -> (if (i.mediaId > 0) Db.byMedia(i.mediaId) else null) ?: Db.byUri(uri.toString()) }
+        r?.fp?.takeIf { it.isNotEmpty() && !it.startsWith("old:") }?.let { Db.doneFor(it) }?.takeIf { it.status == "done" }
+    } catch (_: Throwable) { null } } }
+    // a video converted before is converted again only from here, on purpose: the earlier run stops counting as done
+    fun again() { before?.let { b -> Db.forget(b.fp) } }
     LaunchedEffect(uri) {
         try {
             val i = withContext(Dispatchers.IO) { Probe.read(ctx, uri) }; info = i
@@ -133,6 +141,8 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
                     }
                     if (target > 0) Txt(t("แอปคำนวณ bitrate ให้พอดี ถ้าจำเป็นจะลดความละเอียดให้ภาพยังดูดี", "The app fits the bitrate to the size, lowering the resolution if needed so it still looks good"), 12, MUT)
                 }
+                before?.let { b -> Card(bg = ACBG, line = ACLINE) { Txt(t("เคยบีบไฟล์นี้แล้ว (${mb(b.outSize)}) · กดบีบจะบีบใหม่อีกครั้ง ไฟล์เดิมยังอยู่จนกว่าจะเลือกลบ",
+                    "Converted before (${mb(b.outSize)}) · converting makes it again; the earlier file stays until you delete it"), 13, ACINK) } }
                 plan.skip?.let { Card(bg = WARNBG, line = Color(0xFF4A3820)) { Txt(t("ไม่แนะนำให้บีบ: ", "Not worth converting: ") + it, 14, WARNINK) } }
                 Row(verticalAlignment = Alignment.Bottom) {
                     Column(Modifier.weight(1f)) {
@@ -146,13 +156,13 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
                 }
                 Primary(t("บีบวิดีโอนี้", "Convert this video"), Ic.bolt, enabled = plan.skip == null) {
                     val ov = Over(opts, false, target, dest).enc()
-                    appScope.launchSafe("enqueue1") { Library.enqueueUri(ctx, uri, ov); Jobs.tick++; withContext(Dispatchers.Main) { act.startQueue() } }
+                    appScope.launchSafe("enqueue1") { again(); Library.enqueueUri(ctx, uri, ov); Jobs.tick++; withContext(Dispatchers.Main) { act.startQueue() } }
                     act.go(Scr.Queue)
                 }
                 Ghost(t("บีบแล้วส่งต่อ", "Convert and share"), Ic.share, modifier = Modifier.fillMaxWidth()) {
                     if (plan.skip != null) { act.share(uri); return@Ghost }
                     val ov = Over(opts, true, target, dest).enc()
-                    appScope.launchSafe("enqueue1s") { Library.enqueueUri(ctx, uri, ov, prio = Long.MAX_VALUE / 2); Jobs.tick++; withContext(Dispatchers.Main) { act.startQueue() } }
+                    appScope.launchSafe("enqueue1s") { again(); Library.enqueueUri(ctx, uri, ov, prio = Long.MAX_VALUE / 2); Jobs.tick++; withContext(Dispatchers.Main) { act.startQueue() } }
                     act.go(Scr.Queue)
                 }
             }

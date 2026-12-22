@@ -47,6 +47,9 @@ fun HomeScreen(act: Act) {
     var keepers by remember { mutableStateOf<List<com.goonightza.meconverter.core.Item>>(emptyList()) }
     // originals this app put in the trash: still taking space until Android empties the trash (30 days)
     var inTrash by remember { mutableStateOf<List<com.goonightza.meconverter.core.Item>>(emptyList()) }
+    var older by remember { mutableStateOf<List<com.goonightza.meconverter.core.Item>>(emptyList()) }
+    LaunchedEffect(tick) { older = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Db.superseded().filter { o ->
+        try { ctx.contentResolver.openFileDescriptor(android.net.Uri.parse(o.outUri), "r")?.use { true } ?: false } catch (_: Throwable) { Db.save(o.copy(outUri = "")); false } } } }
     LaunchedEffect(tick) { inTrash = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Db.history().filter { it.origTrashed == 1 && it.mediaId > 0 } } }
     LaunchedEffect(tick) { keepers = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Db.history().filter { i ->
         i.mediaId > 0 && i.origTrashed == 0 && i.vmaf != -1.0 && !(i.vmaf > 0 && i.vmaf < Prefs.quality - 8) && !com.goonightza.meconverter.engine.Over.dec(i.over).o.mute } } }
@@ -112,6 +115,18 @@ fun HomeScreen(act: Act) {
                     val l = inTrash
                     val pi = com.goonightza.meconverter.engine.Library.deleteRequest(ctx, l.map { android.net.Uri.parse(it.uri) })
                     if (pi != null) act.ask(pi) { ok -> if (ok) appScope.launchSafe("home.delete") { l.forEach { Db.save(it.copy(origTrashed = 5)) }; com.goonightza.meconverter.core.Diag.count("trash.emptied"); Jobs.tick++ } }
+                }
+            }
+        }
+        // a video converted again: the file from the earlier run is now a second copy
+        if (older.isNotEmpty() && android.os.Build.VERSION.SDK_INT >= 30) item {
+            Card(Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp)) {
+                Txt(t("ไฟล์ที่บีบรอบก่อน ${older.size} ไฟล์ · ${mb(older.sumOf { it.outSize })}", "${older.size} files from an earlier run · ${mb(older.sumOf { it.outSize })}"), 15, w = FontWeight.SemiBold)
+                Txt(t("วิดีโอเหล่านี้บีบใหม่แล้ว ไฟล์จากรอบก่อนจึงซ้ำกัน ต้นฉบับไม่ถูกแตะ", "These videos were converted again, so the files from the earlier run are extra copies. Originals are not touched"), 12, MUT)
+                Ghost(t("ลบไฟล์รอบก่อน ได้คืน ${mb(older.sumOf { it.outSize })}", "Delete the earlier files · get ${mb(older.sumOf { it.outSize })} back"), Ic.trash, WARNINK, Modifier.fillMaxWidth()) {
+                    val l = older
+                    val pi = com.goonightza.meconverter.engine.Library.deleteRequest(ctx, l.map { android.net.Uri.parse(it.outUri) })
+                    if (pi != null) act.ask(pi) { ok -> if (ok) appScope.launchSafe("home.older") { l.forEach { Db.save(it.copy(outUri = "")) }; Db.hide(l.map { it.id }); com.goonightza.meconverter.core.Diag.count("older.deleted"); Jobs.tick++ } }
                 }
             }
         }

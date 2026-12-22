@@ -165,6 +165,17 @@ class SmokeTest {
             check("quality measured (VMAF)", v > 40, f1(v) + " · " + Diag.noteOf("learn.general") + " · realigned ${Diag.get("vmaf.realigned")}")
             log("learned before: $k0 · after: ${Learn.summary()}")
             check("learning updated", Diag.get("learn.updates") > 0)
+            // the same video again: skipped as converted before; "convert again" makes it, and the earlier file is offered for deletion
+            runBlocking {
+                val (id2, _) = row("a.mp4", "test_a_again.mp4")
+                val o1 = Convert.run(ctx, Db.get(id2)!!) { _, _, _ -> }; store(id2, o1)
+                val skipped = Db.get(id2)!!
+                com.goonightza.meconverter.engine.Library.again(skipped)
+                val o2 = Convert.run(ctx, Db.get(id2)!!.copy(status = "running")) { _, _, _ -> }; store(id2, o2)
+                val sup = Db.superseded().map { it.id }
+                check("convert again: skipped first, made on request, earlier file offered", com.goonightza.meconverter.engine.Library.convertedBefore(skipped) && o2.status == "done" && aid in sup,
+                    "${o1.status} ${o1.reason} → ${o2.status} ${o2.reason} · earlier $sup")
+            }
         }
         rule.waitForIdle()
         tap("Queue"); shot("02_queue")

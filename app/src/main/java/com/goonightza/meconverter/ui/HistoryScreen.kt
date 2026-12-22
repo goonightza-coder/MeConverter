@@ -63,6 +63,8 @@ fun HistoryScreen(act: Act) {
     fun busy(i: Item) = i.vmaf == -1.0 || i.origTrashed == 2 || i.origTrashed == 3
     var sel by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var askClear by remember { mutableStateOf(false) }
+    var askRemove by remember { mutableStateOf(false) }
+    fun forget(ids: Collection<Long>) { com.goonightza.meconverter.core.appScope.launchSafe("history.forget") { Db.forgetIds(ids); com.goonightza.meconverter.core.Diag.count("history.forget"); sel = emptySet(); refresh++; Jobs.tick++ } }
     fun hide(ids: Collection<Long>) { com.goonightza.meconverter.core.appScope.launchSafe("history.hide") { Db.hide(ids); sel = emptySet(); refresh++; Jobs.tick++ } }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
         item {
@@ -70,7 +72,7 @@ fun HistoryScreen(act: Act) {
                 if (done.isNotEmpty()) IconBtn(Ic.trash, t("ล้างประวัติ", "Clear history")) { askClear = true }
             } else Header(t("เลือกแล้ว ${sel.size} รายการ", "${sel.size} selected")) {
                 Ghost(t("ยกเลิก", "Cancel")) { sel = emptySet() }
-                Primary(t("ลบ", "Remove"), Ic.trash, modifier = Modifier.width(104.dp)) { hide(sel) }
+                Primary(t("ลบ", "Remove"), Ic.trash, modifier = Modifier.width(104.dp)) { askRemove = true }
             }
         }
         item {
@@ -94,7 +96,7 @@ fun HistoryScreen(act: Act) {
             }
         }
         if (done.isEmpty()) item { Txt(t("ยังไม่มีไฟล์ที่บีบเสร็จ", "Nothing converted yet"), 14, MUT, modifier = Modifier.padding(20.dp)) }
-        else if (sel.isEmpty()) item { Txt(t("กดค้างที่รายการเพื่อลบออกจากประวัติ (วิดีโอไม่ถูกลบ)", "Long-press an entry to remove it from History (videos are not deleted)"), 12, MUT, modifier = Modifier.padding(start = 20.dp, top = 12.dp, bottom = 4.dp)) }
+        else if (sel.isEmpty()) item { Txt(t("กดค้างที่รายการเพื่อลบออกจากประวัติ หรือให้แอปลืมเพื่อบีบใหม่ (วิดีโอไม่ถูกลบ)", "Long-press an entry to remove it from History, or to let the app convert it again (videos are not deleted)"), 12, MUT, modifier = Modifier.padding(start = 20.dp, top = 12.dp, bottom = 4.dp)) }
         items(done, key = { it.id }) { item ->
             val on = item.id in sel
             Box(Modifier.fillMaxWidth().background(if (on) ACBG else Color.Transparent)
@@ -103,6 +105,15 @@ fun HistoryScreen(act: Act) {
                     onLongClick = { if (!busy(item)) sel = sel + item.id })) { ItemRow(item, null) }
         }
     }
+    if (askRemove) androidx.compose.material3.AlertDialog(onDismissRequest = { askRemove = false }, containerColor = CARD,
+        title = { Txt(t("ลบ ${sel.size} รายการ", "Remove ${sel.size} entries"), 18, w = FontWeight.Bold) },
+        text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Txt(t("วิดีโอทุกไฟล์ยังอยู่ที่เดิม", "All videos stay where they are"), 14, SUB)
+            RadioRow(t("ซ่อนจากประวัติ", "Hide from History"), t("แอปยังจำ ไม่บีบไฟล์เหล่านี้ซ้ำ", "The app still remembers them and won't convert them again"), false) { askRemove = false; hide(sel) }
+            RadioRow(t("ลบและลืมไฟล์นี้", "Remove and forget"), t("กลับไปอยู่ในรายการบีบได้ บีบใหม่ได้ (เช่น เพื่อทดสอบ)", "They go back to the list to convert and can be converted again (e.g. to test)"), false) { askRemove = false; forget(sel) }
+        } },
+        confirmButton = {},
+        dismissButton = { androidx.compose.material3.TextButton(onClick = { askRemove = false }) { Txt(t("ยกเลิก", "Cancel"), 14, SUB) } })
     if (askClear) androidx.compose.material3.AlertDialog(onDismissRequest = { askClear = false }, containerColor = CARD,
         title = { Txt(t("ล้างประวัติ", "Clear history"), 18, w = FontWeight.Bold) },
         text = { Txt(t("ลบรายการออกจากประวัติทั้งหมด วิดีโอทุกไฟล์ยังอยู่ที่เดิม และแอปยังจำไว้ว่าบีบไฟล์ไหนไปแล้ว" +

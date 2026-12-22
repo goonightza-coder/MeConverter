@@ -142,7 +142,9 @@ fun QueueScreen(act: Act) {
             }
         }
         items(recent, key = { "r${it.id}" }) { item -> Selectable(item.id in sel, { sel = if (item.id in sel) sel - item.id else sel + item.id }, { sel = sel + item.id }, sel.isNotEmpty(),
-            if (item.status == "done") ({ act.go(Scr.Compare(item.id)) }) else null, enabled = !busy(item)) { ItemRow(item, null) } }
+            if (item.status == "done") ({ act.go(Scr.Compare(item.id)) }) else null, enabled = !busy(item)) {
+            ItemRow(item, null, if (sel.isEmpty() && Library.convertedBefore(item)) ({
+                com.goonightza.meconverter.core.appScope.launchSafe("again") { Library.again(item); Jobs.tick++; withContext(Dispatchers.Main) { act.startQueue() } } }) else null) } }
     }
     // clearing the queue: unfinished work is only deleted when the user says so
     if (askClear) androidx.compose.material3.AlertDialog(onDismissRequest = { askClear = false }, containerColor = CARD,
@@ -191,7 +193,7 @@ fun QueueScreen(act: Act) {
     FlowRow(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
 
 @Composable
-fun ItemRow(it: Item, onClick: (() -> Unit)?) {
+fun ItemRow(it: Item, onClick: (() -> Unit)?, onAgain: (() -> Unit)? = null) {
     val (icon, bg, fg) = when (it.status) {
         "done" -> Triple("✓", ACBG, AC); "skipped" -> Triple("–", Color(0xFF222934), MUT); "failed" -> Triple("!", Color(0xFF2E1A1A), RED)
         "dup" -> Triple("!", WARNBG, WARN); else -> Triple("·", Color(0xFF222934), MUT) }
@@ -209,6 +211,7 @@ fun ItemRow(it: Item, onClick: (() -> Unit)?) {
             }, 12, MUT, maxLines = 1)
         }
         if (it.status == "done") Txt("−${((1 - it.outSize.toDouble() / it.size.coerceAtLeast(1)) * 100).toInt()}%", 13, AC, FontWeight.SemiBold)
+        else if (onAgain != null) Txt(t("บีบอีกครั้ง", "Convert again"), 13, AC, FontWeight.SemiBold, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onAgain).padding(8.dp))
         else if (it.status == "skipped") Txt(t("ข้าม", "Skip"), 13, MUT)
     }
 }

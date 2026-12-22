@@ -238,3 +238,10 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - "When done" (4 choices) in Settings and per file on the analysis screen: keep both in the MeConverter folder / a chosen
   folder; replace the original (to the trash / deleted for good). Replace puts the new file next to the original and it
   takes the original's name once the original is gone. Picture-only files never replace. Over v2 has a 5th field (dest).
+
+## 3.8
+- Converting a video again (to test, or after a change): the queue shows "Convert again" on entries skipped as converted
+  before; the analysis screen says a video was converted before and converting it there makes it again. History's remove
+  asks: hide (the app still remembers) or remove and forget (the video goes back to the list to convert).
+  Forgetting keeps the row and its out_fp (the app's own files stay known) and puts "old:" before its fingerprint.
+- Home: files from an earlier run of a video converted again are offered for deletion (Android asks); totals stop counting them.
