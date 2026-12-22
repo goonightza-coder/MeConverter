@@ -147,10 +147,9 @@ object Fast {
         var used = ""; var tunedUsed = false
         override fun createForAudioEncoding(format: Format): Codec = def.createForAudioEncoding(format)
         override fun createForVideoEncoding(format: Format): Codec {
-            if (tuned) try { return own(format, prepend = com.goonightza.meconverter.core.Prefs.bool("prependOk", true)) } catch (e: Throwable) {
-                // a chip that refuses the codec set-up at every keyframe: once more without it, and remembered
-                if (com.goonightza.meconverter.core.Prefs.bool("prependOk", true)) try { val c = own(format, prepend = false)
-                    com.goonightza.meconverter.core.Prefs.putBool("prependOk", false); Diag.count("enc.prepend_refused"); return c } catch (_: Throwable) {}
+            // 3.12: the codec set-up is no longer repeated at every keyframe (3.7 added it as a guess; on the OnePlus 10T
+            // FFmpeg then read "PPS changed between slices" in every piece). MP4 carries it once, in the file's header.
+            if (tuned) try { return own(format, prepend = false) } catch (e: Throwable) {
                 Diag.count("enc.tuned_refused"); CrashLog.note("encoder tuned refused", e.toString()) }
             val c = def.createForVideoEncoding(format); used = c.name; return c
         }

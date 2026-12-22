@@ -23,6 +23,7 @@ import com.goonightza.meconverter.core.Prefs
 import com.goonightza.meconverter.core.t
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.currentCoroutineContext
@@ -329,9 +330,11 @@ object Convert {
             // in full and its keyframes, for decoder faults and green frames. A piece measured at VMAF under 30 counts too.
             val pieceChecks = ConcurrentHashMap<Int, Deferred<Int>>()
             val suspect: MutableSet<Int> = ConcurrentHashMap.newKeySet()
-            fun checkPiece(i: Int, fin: File) { pieceChecks[i] = async(Dispatchers.IO) {
+            val checkSlots = kotlinx.coroutines.sync.Semaphore(2)
+            fun checkPiece(i: Int, fin: File) { pieceChecks[i] = async(Dispatchers.IO) { checkSlots.withPermit {
                 try { val a = frameCheck(fin, null, 1.5, step = "piece_check"); if (a != 0) a else frameCheck(fin, keyOnly = true, step = "piece_check") }
-                catch (e: CancellationException) { throw e } catch (_: Throwable) { 0 } } }
+                catch (e: CancellationException) { throw e } catch (_: Throwable) { 0 } } } }
+            var systematic = false
             val inFileOn = n >= 4 && plan.target == 0L && plan.hdr == "" && srcReadable
             fun measure(i: Int, ref: File, piece: File) {
                 inFileJob = launch(Dispatchers.Default) {
@@ -518,7 +521,13 @@ object Convert {
             // faulty pieces made again (twice at most), then the whole picture with Media3's own settings, then given up
             run { var fixes = 0; var viaMedia3 = false
                 while (true) {
-                    val bp = (suspect + pieceChecks.entries.filter { (_, d) -> d.await() != 0 }.map { it.key }).filter { it < n }.toSortedSet()
+                    val res = pieceChecks.entries.associate { (k, d) -> k to d.await() }
+                    val green = res.filter { it.value > 0 }.keys
+                    var errs = res.filter { it.value < 0 }.keys
+                    // the same decoder message in most pieces: the check's, not broken pieces (the join check still decides)
+                    if (systematic || errs.size > maxOf(3, n / 3)) { if (!systematic && errs.isNotEmpty()) { Diag.count("piece.check_systematic")
+                        Diag.note("piece.systematic", "${errs.size} of ${res.size} parts · $lastFault") }; systematic = true; errs = emptySet() }
+                    val bp = (suspect + green + errs).filter { it < n }.toSortedSet()
                     if (bp.isEmpty()) { if (viaMedia3) { Prefs.putBool("tunedOk", false); Diag.count("learn.tuned_off_green") }; break }
                     Diag.count("piece.bad", bp.size)
                     Diag.note("piece.bad", "parts ${bp.joinToString(",") { "${it + 1}" }} · ${if (way.tuned) "own" else "Media3"} settings · try ${fixes + 1} · $lastFault")
@@ -777,8 +786,10 @@ object Convert {
         val a = arrayListOf("-hide_banner", "-nostdin", "-nostats", "-v", "level+info")
         if (keyOnly) a += listOf("-skip_frame", "nokey")
         if (ss != null) a += listOf("-ss", String.format(Locale.US, "%.3f", ss))
-        a += listOf("-i", f.path)
+        // read only this much (3.12: as an output limit it never came, since the green filter passes no normal frame,
+        // and a 2-minute piece was decoded whole: 69 s a check on the OnePlus 10T)
         if (len != null) a += listOf("-t", String.format(Locale.US, "%.3f", len))
+        a += listOf("-i", f.path)
         a += listOf("-map", "0:v:0", "-vf", GREEN, "-f", "null", "-")
         val r = Ff.run(a, step, keepLines = 40)
         val lines = r.tail.lines()

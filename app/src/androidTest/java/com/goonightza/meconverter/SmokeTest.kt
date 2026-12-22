@@ -369,6 +369,15 @@ class SmokeTest {
                 val g1 = if (gm.length() > 0) runBlocking { Convert.frameCheck(gm) } else -9
                 check("green frames: none in a good file, found in a green copy", g0 == 0 && gk == 0 && g1 > 0, "good $g0 / keyframes $gk · green copy $g1")
                 gm.delete()
+                // 3.12: a window reads only its own seconds (green from 15 s on: not seen in the first 1.5 s, seen from 15 s)
+                val gl = File(ctx.cacheDir, "green_late.mkv")
+                runBlocking { com.goonightza.meconverter.engine.Ff.run(listOf("-hide_banner", "-nostdin", "-y", "-i", good, "-an", "-vf", "scale=160:-2,drawbox=c=0x00FF00:t=fill:enable='gte(t,15)'",
+                    "-c:v", "rawvideo", "-f", "matroska", gl.path), "test") }
+                val t0 = System.currentTimeMillis()
+                val w0 = runBlocking { Convert.frameCheck(gl, null, 1.5) }; val tw = System.currentTimeMillis() - t0
+                val w15 = runBlocking { Convert.frameCheck(gl, 15.5, 1.5) }
+                check("check window reads only its own seconds", w0 == 0 && w15 > 0, "first 1.5 s: $w0 green in $tw ms · from 15.5 s: $w15 green")
+                gl.delete()
             } else log("decode check skipped: no joined file")
             // "when done" per file: stored with the queue entry; picture-only never replaces
             val o1 = com.goonightza.meconverter.engine.Over.dec(com.goonightza.meconverter.engine.Over(com.goonightza.meconverter.engine.Opts(), false, 0, 3).enc())
@@ -390,6 +399,8 @@ class SmokeTest {
             val w480 = inf?.let { com.goonightza.meconverter.engine.Planner.make(it, null, maxShort = 480) }
             check("resolution kept per file and used by the plan", r1.r() == 480 && q0.r() == Prefs.maxShort && (w480 == null || minOf(w480.w, w480.h) <= 480),
                 "r ${r1.r()} · old ${q0.r()} · plan ${w480?.w}x${w480?.h}")
+            check("no normal piece flagged by the piece check", Diag.get("piece.bad") == 0 && Diag.get("piece.check_systematic") == 0,
+                "bad ${Diag.get("piece.bad")} · systematic ${Diag.get("piece.check_systematic")} · ${Diag.noteOf("piece.bad")}")
             check("quality target kept per file and used by the plan", q1.q() == 95 && q0.q() == Prefs.quality && e95 > e90, "q ${q1.q()} · old ${q0.q()} · est 90: ${e90 / 1000} KB 95: ${e95 / 1000} KB")
         }
         // a 50 s clip with the real settings: two halves, made two at once, every frame kept

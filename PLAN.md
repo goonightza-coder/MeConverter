@@ -275,3 +275,12 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
   earlier). Now from the join's own keyframe, joins only, 4 at a time, green frames counted too.
 - "Check converted files" also scans every keyframe for green frames.
 - Two pieces at once: an encoder released while in use (3.8) is counted; after 3 such failures one at a time.
+
+## 3.12
+- 3.11 on the OnePlus 10T: all 70 pieces of the 2 h file flagged ("PPS changed between slices", from the codec set-up
+  repeated at every keyframe since 3.7) and made again; each check took 69 s (the 1.5 s limit was an output limit, and
+  the green filter passes no normal frame, so the whole piece was decoded), the CPU was full, pieces took twice as long
+  and Media3's muxer gave up on a lane (no sample for 10 s). The file never finished.
+- The set-up is no longer repeated (MP4 has it in the header). The window limit is on the input. Two checks at a time.
+  A decoder message in more than a third of the pieces is the check's: no piece is made again for it (noted; the join
+  check of the whole file decides). Green frames and VMAF < 30 still make a piece again. The lanes failure count is reset.
