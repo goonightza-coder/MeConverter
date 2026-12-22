@@ -46,6 +46,10 @@
             android:exported="false"
             android:foregroundServiceType="dataSync|mediaProcessing" />
         <service
+            android:name=".engine.CheckService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <service
             android:name=".engine.NewVideos"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />

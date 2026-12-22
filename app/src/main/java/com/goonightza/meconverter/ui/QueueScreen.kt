@@ -36,7 +36,6 @@ fun QueueScreen(act: Act) {
     val ctx = LocalContext.current
     val tick = Jobs.tick
     var queued by remember { mutableStateOf<List<Item>>(emptyList()) }
-    var recent by remember { mutableStateOf<List<Item>>(emptyList()) }
     var doneAll by remember { mutableIntStateOf(0) }
     var saved by remember { mutableLongStateOf(0L) }
     var work by remember { mutableStateOf<List<com.goonightza.meconverter.core.Job>>(emptyList()) }
@@ -44,7 +43,7 @@ fun QueueScreen(act: Act) {
     // long-press selection: waiting files (taken out of the queue) and recent entries (taken out of the list)
     var sel by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var askCancel by remember { mutableStateOf<Pair<Long, String>?>(null) }
-    LaunchedEffect(tick, Jobs.running, Jobs.paused) { withContext(Dispatchers.IO) { queued = Db.queued(); recent = Db.recent(30); doneAll = Db.count("done"); saved = Db.savedBytes(); work = Db.jobs() } }
+    LaunchedEffect(tick, Jobs.running, Jobs.paused) { withContext(Dispatchers.IO) { queued = Db.queued(); doneAll = Db.count("done"); saved = Db.savedBytes(); work = Db.jobs() } }
     // unfinished work while nothing runs (paused, stopped, or closed by the phone): one tap carries on
     val old = if (!Jobs.running || Jobs.paused) work else emptyList()
     val stale = old.any { System.currentTimeMillis() - it.ts > 7 * 86_400_000L }
@@ -54,18 +53,15 @@ fun QueueScreen(act: Act) {
     val etaMs = (left.sumOf { it.durMs } * Library.speed()).toLong()
     // entries still at work (quality being measured, original waiting to be trashed or replaced) stay until that is done
     fun busy(i: Item) = i.vmaf == -1.0 || i.origTrashed == 2 || i.origTrashed == 3
-    var removing by remember { mutableStateOf<List<Item>>(emptyList()) }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
         if (sel.isNotEmpty()) item {
             Header(t("เลือกแล้ว ${sel.size} รายการ", "${sel.size} selected")) {
                 Ghost(t("ยกเลิก", "Cancel")) { sel = emptySet() }
                 Primary(t("ลบ", "Remove"), Ic.trash, modifier = Modifier.width(104.dp)) {
-                    val ids = sel; val q = left.filter { it.id in ids }; val r = recent.filter { it.id in ids }
+                    val ids = sel; val q = left.filter { it.id in ids }
                     sel = emptySet()
                     com.goonightza.meconverter.core.appScope.launchSafe("queue.remove") { q.forEach { Work.drop(ctx, it.id); Db.delete(it.id) }; Jobs.tick++ }
-                    // finished entries: hide, forget or delete files too
-                    if (r.isNotEmpty()) removing = r
                 }
             }
         } else item {
@@ -128,7 +124,7 @@ fun QueueScreen(act: Act) {
                 if (active.size == 2) Txt(t("บีบ 2 ไฟล์พร้อมกัน (เครื่องนี้ทำแบบนี้ได้เร็วกว่า)", "2 files at once (faster on this phone)"), 12, MUT)
             }
         }
-        if (!Jobs.running && left.isEmpty() && recent.isEmpty()) item { Txt(t("คิวว่าง · กลับไปหน้าหลักเพื่อเริ่มบีบ", "Queue is empty · start from Home"), 14, MUT, modifier = Modifier.padding(20.dp)) }
+        if (!Jobs.running && left.isEmpty() && Jobs.doneThisRun == 0) item { Txt(t("คิวว่าง · กลับไปหน้าหลักเพื่อเริ่มบีบ", "Queue is empty · start from Home"), 14, MUT, modifier = Modifier.padding(20.dp)) }
         if (left.isNotEmpty()) item {
             Row(Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Txt(t("รอคิว ${left.size}", "Waiting ${left.size}"), 14, w = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -137,19 +133,13 @@ fun QueueScreen(act: Act) {
             }
         }
         items(left, key = { "q${it.id}" }) { item -> Selectable(item.id in sel, { sel = if (item.id in sel) sel - item.id else sel + item.id }, { sel = sel + item.id }, sel.isNotEmpty(), null) { ItemRow(item, null) } }
-        if (recent.isNotEmpty()) item {
-            Row(Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Txt(t("ล่าสุด", "Recent"), 14, w = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Txt(t("ล้างทั้งหมด", "Clear all"), 13, MUT, modifier = Modifier.clickable {
-                    val ids = recent.filter { !busy(it) }.map { it.id }; com.goonightza.meconverter.core.appScope.launchSafe("recent.clear") { Db.hide(ids); Jobs.tick++ } }.padding(8.dp))
-            }
+        // 3.14: finished, skipped and failed files are in History only
+        if (Jobs.doneThisRun > 0 && left.isEmpty() && !Jobs.running) item {
+            Txt(t("เสร็จแล้ว ${Jobs.doneThisRun} ไฟล์ · ดูในหน้าประวัติ", "${Jobs.doneThisRun} done · see History"), 13, AC,
+                modifier = Modifier.clickable { act.go(Scr.History) }.padding(20.dp))
         }
-        items(recent, key = { "r${it.id}" }) { item -> Selectable(item.id in sel, { sel = if (item.id in sel) sel - item.id else sel + item.id }, { sel = sel + item.id }, sel.isNotEmpty(),
-            if (item.status == "done") ({ act.go(Scr.Compare(item.id)) }) else null, enabled = !busy(item)) {
-            ItemRow(item, null, if (sel.isEmpty() && Library.convertedBefore(item)) ({
-                com.goonightza.meconverter.core.appScope.launchSafe("again") { Library.again(item); Jobs.tick++; withContext(Dispatchers.Main) { act.startQueue() } } }) else null) } }
     }
-    if (removing.isNotEmpty()) RemoveDialog(removing, act, { removing = emptyList() }) {}
+
     // clearing the queue: unfinished work is only deleted when the user says so
     if (askClear) androidx.compose.material3.AlertDialog(onDismissRequest = { askClear = false }, containerColor = CARD,
         title = { Txt(t("ล้างคิว", "Clear the queue"), 18, w = FontWeight.Bold) },
@@ -197,7 +187,7 @@ fun QueueScreen(act: Act) {
     FlowRow(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
 
 @Composable
-fun ItemRow(it: Item, onClick: (() -> Unit)?, onAgain: (() -> Unit)? = null) {
+fun ItemRow(it: Item, onClick: (() -> Unit)?, onAgain: (() -> Unit)? = null, againText: String = t("บีบอีกครั้ง", "Convert again")) {
     val (icon, bg, fg) = when (it.status) {
         "done" -> Triple("✓", ACBG, AC); "skipped" -> Triple("–", Color(0xFF222934), MUT); "failed" -> Triple("!", Color(0xFF2E1A1A), RED)
         "dup" -> Triple("!", WARNBG, WARN); else -> Triple("·", Color(0xFF222934), MUT) }
@@ -215,7 +205,7 @@ fun ItemRow(it: Item, onClick: (() -> Unit)?, onAgain: (() -> Unit)? = null) {
             }, 12, MUT, maxLines = 1)
         }
         if (it.status == "done") Txt("−${((1 - it.outSize.toDouble() / it.size.coerceAtLeast(1)) * 100).toInt()}%", 13, AC, FontWeight.SemiBold)
-        else if (onAgain != null) Txt(t("บีบอีกครั้ง", "Convert again"), 13, AC, FontWeight.SemiBold, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onAgain).padding(8.dp))
+        else if (onAgain != null) Txt(againText, 13, AC, FontWeight.SemiBold, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onAgain).padding(8.dp))
         else if (it.status == "skipped") Txt(t("ข้าม", "Skip"), 13, MUT)
     }
 }

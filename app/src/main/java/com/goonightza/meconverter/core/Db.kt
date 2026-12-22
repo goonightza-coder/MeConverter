@@ -48,6 +48,8 @@ object Db : SQLiteOpenHelper(appCtxOrNull(), "mc.db", null, 4) {
     @Synchronized fun hide(ids: Collection<Long>) { if (ids.isEmpty()) return
         writableDatabase.execSQL("UPDATE files SET hidden=1 WHERE id IN (${ids.joinToString(",")})") }
     fun history(): List<Item> = q("status='done' AND hidden=0", order = "ts DESC")
+    /** Everything finished, for History (3.14): converted, skipped and failed (the queue shows only work in hand). */
+    fun finished(): List<Item> = q("status IN ('done','skipped','failed','dup') AND hidden=0", order = "ts DESC")
     /**
      * Lets a video be converted again: its earlier entries keep their rows (and out_fp, so the app's own files are still
      * known) but lose the fingerprint match ("old:" in front). keep: an entry that keeps its fingerprint (the one queued again).

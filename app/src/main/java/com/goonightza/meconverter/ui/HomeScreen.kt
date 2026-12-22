@@ -214,7 +214,7 @@ private fun sortName(k: String, short: Boolean) = when (k) {
     else -> if (short) t("คุ้มสุด", "Best") else t("คุ้มที่สุด (ได้คืนมากสุด)", "Biggest saving")
 }
 
-@Composable private fun MiniChip(text: String, on: Boolean, onClick: () -> Unit) =
+@Composable fun MiniChip(text: String, on: Boolean, onClick: () -> Unit) =
     Txt(text, 12, if (on) AC else SUB, if (on) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(if (on) ACBG else Color.Transparent)
         .border(1.dp, if (on) AC else LINE, RoundedCornerShape(16.dp)).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 8.dp, vertical = 5.dp))
 

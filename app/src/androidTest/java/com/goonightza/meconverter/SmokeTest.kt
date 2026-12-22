@@ -379,6 +379,12 @@ class SmokeTest {
                 val w0 = runBlocking { Convert.frameCheck(gl, null, 1.5) }; val tw = System.currentTimeMillis() - t0
                 val w15 = runBlocking { Convert.frameCheck(gl, 15.5, 1.5) }
                 check("check window reads only its own seconds", w0 == 0 && w15 > 0, "first 1.5 s: $w0 green in $tw ms · from 15.5 s: $w15 green")
+                // 3.14: the structure read without decoding; parameter sets taken out leave a clean, playable file
+                val nr = com.goonightza.meconverter.engine.Nal.scan(File(good))
+                var stripOk = true; var stripLen = 0L
+                if (nr?.hevc == true) { val so = File(ctx.cacheDir, "strip.mp4"); stripOk = runBlocking { com.goonightza.meconverter.engine.Nal.strip(File(good), so) }
+                    stripLen = so.length(); if (stripOk) stripOk = frames(so.path).substringBefore(' ') == frames(good).substringBefore(' '); so.delete() }
+                check("file structure read, parameter sets can be taken out", nr != null && nr.clean && stripOk, "${nr?.text()} · strip ok $stripOk (${stripLen / 1000} KB)")
                 // 3.13: flashes in the middle of a piece, found frame by frame; a normal file has none
                 val gf = File(ctx.cacheDir, "flash.mkv")
                 runBlocking { com.goonightza.meconverter.engine.Ff.run(listOf("-hide_banner", "-nostdin", "-y", "-i", good, "-an", "-vf", "scale=160:-2,drawbox=c=0x20C020:t=fill:enable='between(t,10,10.05)'",

@@ -231,7 +231,7 @@ private fun App(incoming: Uri?, goTab: String, consumed: () -> Unit) {
                 toast = t("กำลังบีบด่วน เสร็จแล้วจะเปิดหน้าส่งต่อให้", "Converting now; the share sheet opens when it's done")
             }
         }
-        when (goTab) { "queue" -> { tab = Scr.Queue; scr = Scr.Queue }; "history" -> { tab = Scr.History; scr = Scr.History } }
+        when (goTab) { "queue" -> { tab = Scr.Queue; scr = Scr.Queue }; "history" -> { tab = Scr.History; scr = Scr.History }; "settings" -> { tab = Scr.Settings; scr = Scr.Settings } }
         if (incoming != null || goTab.isNotEmpty()) consumed()
     }
     LaunchedEffect(toast) { if (toast != null) { kotlinx.coroutines.delay(3500); toast = null } }

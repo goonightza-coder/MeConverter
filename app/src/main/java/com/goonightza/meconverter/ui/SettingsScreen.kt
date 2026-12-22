@@ -124,27 +124,33 @@ fun SettingsScreen(act: Act) {
                     Ghost(t("ลบทั้งหมด", "Delete all"), Ic.trash, WARNINK, Modifier.weight(1f)) { jobs.forEach { (j, _, _) -> Work.drop(ctx, j.itemId); Db.delete(j.itemId) }; reload++ }
                 }
             }
-            // files made before the join check (3.7): decode them around every possible join, make faulty ones again
+            // converted files read for what FFmpeg-based players show as green flashes (3.14): repaired in place, or made again
             Card(pad = 16.dp) {
+                val R = com.goonightza.meconverter.engine.Recheck
                 Txt(t("ตรวจไฟล์ที่บีบแล้ว", "Check converted files"), 15, w = FontWeight.SemiBold)
-                Txt(t("หาไฟล์ที่ภาพกระพริบหรือเป็นสีเขียวบางช่วง (ไฟล์ยาวที่บีบด้วยรุ่นก่อน 3.7) แล้วบีบใหม่จากต้นฉบับ",
-                    "Finds files with green or flickering frames in places (long files made before 3.7) and makes them again from their originals"), 12, MUT)
-                val rf = com.goonightza.meconverter.engine.Recheck.found
+                Txt(t("หาไฟล์ที่บางแอปเล่นแล้วจอเขียวกระพริบ แล้วซ่อมทันที (ภาพไม่เปลี่ยน ไม่ต้องบีบใหม่) · ปิดแอปได้ระหว่างตรวจ",
+                    "Finds files that flash green in some players and repairs them at once (pictures unchanged, nothing made again) · the app can be closed meanwhile"), 12, MUT)
+                val fx = R.fixable
                 when {
-                    com.goonightza.meconverter.engine.Recheck.running -> { Txt(t("กำลังตรวจ… ${(com.goonightza.meconverter.engine.Recheck.progress * 100).toInt()}%", "Checking… ${(com.goonightza.meconverter.engine.Recheck.progress * 100).toInt()}%"), 13, SUB)
-                        Bar(com.goonightza.meconverter.engine.Recheck.progress, 6.dp) }
-                    rf != null && rf.isEmpty() -> Txt(t("ไม่พบไฟล์ที่มีปัญหา", "No faulty files found"), 13, ACINK)
-                    rf != null -> {
-                        val can = rf.count { it.origTrashed == 0 }
-                        Txt(t("พบ ${rf.size} ไฟล์ที่มีภาพเสีย", "${rf.size} files with faulty frames") + (if (can < rf.size) t(" · ${rf.size - can} ไฟล์ต้นฉบับไม่อยู่แล้ว (กู้จากถังขยะก่อน)", " · ${rf.size - can} originals are gone (restore them from the trash first)") else ""), 13, WARNINK)
-                        if (can > 0) Primary(t("บีบใหม่จากต้นฉบับ $can ไฟล์", "Make $can files again from their originals"), Ic.refresh) {
-                            com.goonightza.meconverter.core.appScope.launchSafe("recheck.redo") { com.goonightza.meconverter.engine.Recheck.redo(ctx)
-                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { act.startQueue() } }
-                            act.go(Scr.Queue) }
+                    R.running -> { Txt(t("กำลังทำงาน… ${(R.progress * 100).toInt()}% · ${R.label}", "Working… ${(R.progress * 100).toInt()}% · ${R.label}"), 13, SUB, maxLines = 1)
+                        Bar(R.progress, 6.dp) }
+                    R.fixed >= 0 -> Txt(t("ซ่อมแล้ว ${R.fixed} ไฟล์ · เล่นได้ทุกแอป", "Repaired ${R.fixed} files · they play in every app"), 13, ACINK)
+                    fx != null && fx.isEmpty() && R.remake.isEmpty() -> Txt(t("ไม่พบไฟล์ที่มีปัญหา", "No faulty files found"), 13, ACINK)
+                    fx != null && fx.isNotEmpty() -> {
+                        Txt(t("พบ ${fx.size} ไฟล์ที่บางแอปเล่นแล้วจอเขียว · ซ่อมได้", "${fx.size} files flash green in some players · repairable"), 13, WARNINK)
+                        Primary(t("ซ่อม ${fx.size} ไฟล์", "Repair ${fx.size} files"), Ic.check) { com.goonightza.meconverter.engine.CheckService.start(ctx, "repair") }
                     }
                 }
-                if (!com.goonightza.meconverter.engine.Recheck.running) Ghost(t("ตรวจเลย", "Check now"), Ic.check, modifier = Modifier.fillMaxWidth()) {
-                    com.goonightza.meconverter.core.appScope.launchSafe("recheck") { com.goonightza.meconverter.engine.Recheck.scan(ctx) } }
+                if (!R.running && R.remake.isNotEmpty()) {
+                    val can = R.remake.count { it.origTrashed == 0 }
+                    Txt(t("${R.remake.size} ไฟล์ซ่อมไม่ได้ ต้องบีบใหม่", "${R.remake.size} files cannot be repaired and need making again") +
+                        (if (can < R.remake.size) t(" · ${R.remake.size - can} ไฟล์ต้นฉบับไม่อยู่แล้ว", " · ${R.remake.size - can} originals are gone") else ""), 13, WARNINK)
+                    if (can > 0) Ghost(t("บีบใหม่จากต้นฉบับ $can ไฟล์", "Make $can files again from their originals"), Ic.refresh, modifier = Modifier.fillMaxWidth()) {
+                        com.goonightza.meconverter.core.appScope.launchSafe("recheck.redo") { R.redo(ctx)
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { act.startQueue() } }
+                        act.go(Scr.Queue) }
+                }
+                if (!R.running) Ghost(t("ตรวจเลย", "Check now"), Ic.check, modifier = Modifier.fillMaxWidth()) { com.goonightza.meconverter.engine.CheckService.start(ctx, "scan") }
             }
             Card(pad = 16.dp) {
                 Txt(t("คุณภาพเป้าหมาย", "Quality target"), 15, w = FontWeight.SemiBold)

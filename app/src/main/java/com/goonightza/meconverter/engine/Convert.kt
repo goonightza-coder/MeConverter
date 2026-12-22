@@ -348,19 +348,20 @@ object Convert {
             val pieceChecks = ConcurrentHashMap<Int, Deferred<Int>>()
             val suspect: MutableSet<Int> = ConcurrentHashMap.newKeySet()
             val checkSlots = kotlinx.coroutines.sync.Semaphore(2)
-            // flashes found last time in each piece: found again at the same frames after a re-make = the video itself
-            val flashSeen = ConcurrentHashMap<Int, List<Double>>()
+            // 3.14: the piece's structure is read instead of decoding every frame (28.6 s a piece and a hot phone in 3.13):
+            // parameter sets between slices are what FFmpeg-based players show as green; they are taken out after the join
+            val pieceNal = ConcurrentHashMap<Int, Nal.Rep>()
             fun checkPiece(i: Int, fin: File) { pieceChecks[i] = async(Dispatchers.IO) { checkSlots.withPermit {
-                try { val fl = flashes(fin, "piece_check") ?: return@withPermit 0
-                    if (fl.isEmpty()) 0 else { val prev = flashSeen.put(i, fl)
-                        if (prev != null && prev.size == fl.size && prev.zip(fl).all { (a, c) -> kotlin.math.abs(a - c) < 0.1 }) { Diag.count("piece.flash_is_video"); 0 } else fl.size } }
+                try { val t0 = System.currentTimeMillis(); Nal.scan(fin)?.let { pieceNal[i] = it }; Diag.time("nal.piece", System.currentTimeMillis() - t0); 0 }
                 catch (e: CancellationException) { throw e } catch (_: Throwable) { 0 } } } }
             var systematic = false
             val inFileOn = n >= 4 && plan.target == 0L && plan.hdr == "" && srcReadable
             fun measure(i: Int, ref: File, piece: File) {
                 inFileJob = launch(Dispatchers.Default) {
                     try {
-                        val sc0 = Quality.score(ref.path, piece.path, pp(i), len(i) / 1000, emptyList())
+                        val rep = Nal.scan(piece)
+                        val clean = if (rep != null && rep.strippable) File(piece.parentFile, "m_" + piece.name).takeIf { Nal.strip(piece, it, "ps_strip_piece") } else null
+                        val sc0 = try { Quality.score(ref.path, (clean ?: piece).path, pp(i), len(i) / 1000, emptyList()) } finally { clean?.delete() }
                         // nothing like its original: a broken piece (made again before the join), not a reason to change the bits
                         val sc = if (sc0 != null && sc0.low < 30) { anyLow = true
                             Quality.score(ref.path, piece.path, pp(i), len(i) / 1000, emptyList()).also { s2 -> Diag.count(if (s2 != null && s2.low >= 30) "infile.remeasured_ok" else "infile.remeasured_low") } ?: sc0
@@ -513,7 +514,7 @@ object Convert {
             }
             val pending = (0 until n).filter { !(it in j.done && File(dir, pieceName(it)).exists()) }
             if (n >= 2 && pending.size >= 2 && active.get() <= 1 && plan.hdr != "keep" && Prefs.int("lanesFail", 0) < 3 &&
-                (Learn.lanesOverride != null || Prefs.bool("lanesOn", false))) {
+                (Learn.lanesOverride != null || Prefs.bool("lanesOn", true))) {
                 try {
                     var k = Learn.pieceLanes()
                     var rest = pending
@@ -555,6 +556,8 @@ object Convert {
                     // the same decoder message in most pieces: the check's, not broken pieces (the join check still decides)
                     if (systematic || errs.size > maxOf(3, n / 3)) { if (!systematic && errs.isNotEmpty()) { Diag.count("piece.check_systematic")
                         Diag.note("piece.systematic", "${errs.size} of ${res.size} parts · $lastFault") }; systematic = true; errs = emptySet() }
+                    val psLow = suspect.filter { (pieceNal[it]?.midAu ?: 0) > 0 }.toSet()
+                    if (psLow.isNotEmpty()) { Diag.count("infile.low_ps", psLow.size); suspect.removeAll(psLow) }
                     val bp = (suspect + green + errs).filter { it < n }.toSortedSet()
                     if (bp.isEmpty()) { if (viaMedia3) { Prefs.putBool("tunedOk", false); Diag.count("learn.tuned_off_green") }; break }
                     Diag.count("piece.bad", bp.size)
@@ -624,6 +627,7 @@ object Convert {
             true
         }
         if (!r) return Outcome("failed", t("ชิปเครื่องบีบไฟล์นี้ไม่ได้", "The phone's encoder could not make this file"))
+        cleanPs(out, onStage)
         onStage(Stage.VERIFY, 0.5f, "")
         val wantAudio = plan.audio != "none"
         when (verify(out, info, wantAudio)) {
@@ -837,6 +841,25 @@ object Convert {
             if (hits.isNotEmpty()) lastFault = "${hits.size} flashes, at " + hits.take(5).joinToString(", ") { String.format(Locale.US, "%.1fs", it + (ss ?: 0.0)) }
             return hits.map { it + (ss ?: 0.0) }
         } finally { uf.delete(); vf.delete() }
+    }
+
+    /**
+     * 3.14: parameter sets between the slices of a picture (green in FFmpeg-based players) taken out of the new file when
+     * they are copies of the header's (no picture changes). Different ones cannot be taken out: noted, and the next
+     * files use Media3's own encoder settings to see whether those avoid them.
+     */
+    private suspend fun cleanPs(out: File, onStage: (Stage, Float, String) -> Unit) {
+        val t0 = System.currentTimeMillis()
+        val rep = Nal.scan(out) ?: return
+        Diag.time("nal.file", System.currentTimeMillis() - t0)
+        if (!rep.hevc || rep.clean) { if (rep.hevc) Diag.count("nal.clean"); return }
+        Diag.count("nal.mid_found"); Diag.note("nal", rep.text())
+        if (rep.strippable) {
+            onStage(Stage.VERIFY, 0.2f, t("แก้ไฟล์ให้เล่นได้ทุกแอป", "Making it play in every app"))
+            val tmp = File(out.parentFile, "ps_" + out.name)
+            val t1 = System.currentTimeMillis()
+            if (Nal.strip(out, tmp)) { out.delete(); tmp.renameTo(out); Diag.count("nal.stripped"); Diag.time("nal.strip", System.currentTimeMillis() - t1) }
+        } else { Diag.count("nal.mid_diff"); if (Prefs.bool("tunedOk", true)) { Prefs.putBool("tunedOk", false); Diag.count("learn.tuned_off_ps") } }
     }
 
     @Volatile private var lastFault = ""

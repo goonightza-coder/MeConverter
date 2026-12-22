@@ -50,11 +50,13 @@ import java.util.Locale
 @Composable
 fun HistoryScreen(act: Act) {
     val tick = Jobs.tick
-    var done by remember { mutableStateOf<List<Item>>(emptyList()) }
+    var all by remember { mutableStateOf<List<Item>>(emptyList()) }
+    var tab by remember { mutableIntStateOf(0) }   // 0 all, 1 done, 2 skipped, 3 failed
+    val done = all.filter { it.status == "done" }
     var refresh by remember { mutableIntStateOf(0) }
     // totals of everything ever converted: they stay when entries are taken out of History
     var savedAll by remember { mutableLongStateOf(0L) }; var countAll by remember { mutableIntStateOf(0) }
-    LaunchedEffect(tick, refresh) { withContext(Dispatchers.IO) { done = Db.history(); savedAll = Db.savedBytes(); countAll = Db.count("done") } }
+    LaunchedEffect(tick, refresh) { withContext(Dispatchers.IO) { all = Db.finished(); savedAll = Db.savedBytes(); countAll = Db.count("done") } }
     val origs = done.filter { it.origTrashed == 0 && it.mediaId > 0 }
     val measuring = origs.filter { it.vmaf == -1.0 }
     // picture-only files keep their originals (the only place their sound is), and so do files whose quality came out low
@@ -68,7 +70,7 @@ fun HistoryScreen(act: Act) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
         item {
             if (sel.isEmpty()) Header(t("ประวัติ", "History")) {
-                if (done.isNotEmpty()) IconBtn(Ic.trash, t("ล้างประวัติ", "Clear history")) { askClear = true }
+                if (all.isNotEmpty()) IconBtn(Ic.trash, t("ล้างประวัติ", "Clear history")) { askClear = true }
             } else Header(t("เลือกแล้ว ${sel.size} รายการ", "${sel.size} selected")) {
                 Ghost(t("ยกเลิก", "Cancel")) { sel = emptySet() }
                 Primary(t("ลบ", "Remove"), Ic.trash, modifier = Modifier.width(104.dp)) { askRemove = true }
@@ -94,24 +96,44 @@ fun HistoryScreen(act: Act) {
                 }
             }
         }
-        if (done.isEmpty()) item { Txt(t("ยังไม่มีไฟล์ที่บีบเสร็จ", "Nothing converted yet"), 14, MUT, modifier = Modifier.padding(20.dp)) }
+        val skipped = all.filter { it.status == "skipped" || it.status == "dup" }; val failed = all.filter { it.status == "failed" }
+        val shown = when (tab) { 1 -> done; 2 -> skipped; 3 -> failed; else -> all }
+        if (all.isNotEmpty()) item {
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                MiniChip(t("ทั้งหมด ${all.size}", "All ${all.size}"), tab == 0) { tab = 0 }
+                MiniChip(t("เสร็จ ${done.size}", "Done ${done.size}"), tab == 1) { tab = 1 }
+                MiniChip(t("ข้าม ${skipped.size}", "Skipped ${skipped.size}"), tab == 2) { tab = 2 }
+                MiniChip(t("ไม่สำเร็จ ${failed.size}", "Failed ${failed.size}"), tab == 3) { tab = 3 }
+            }
+        }
+        if (shown.isEmpty()) item { Txt(if (all.isEmpty()) t("ยังไม่มีไฟล์ที่บีบเสร็จ", "Nothing converted yet") else t("ไม่มีรายการ", "Nothing here"), 14, MUT, modifier = Modifier.padding(20.dp)) }
         else if (sel.isEmpty()) item { Txt(t("กดค้างที่รายการเพื่อลบออกจากประวัติ หรือให้แอปลืมเพื่อบีบใหม่ (วิดีโอไม่ถูกลบ)", "Long-press an entry to remove it from History, or to let the app convert it again (videos are not deleted)"), 12, MUT, modifier = Modifier.padding(start = 20.dp, top = 12.dp, bottom = 4.dp)) }
-        items(done, key = { it.id }) { item ->
+        items(shown, key = { it.id }) { item ->
             val on = item.id in sel
+            // skipped as converted before: convert again; failed: try again; other skips open the analysis screen
+            val again: (() -> Unit)? = if (sel.isNotEmpty()) null else when {
+                com.goonightza.meconverter.engine.Library.convertedBefore(item) -> ({ com.goonightza.meconverter.core.appScope.launchSafe("again") {
+                    com.goonightza.meconverter.engine.Library.again(item); Jobs.tick++; withContext(Dispatchers.Main) { act.startQueue() } } })
+                item.status == "failed" && item.origTrashed == 0 -> ({ com.goonightza.meconverter.core.appScope.launchSafe("retry") {
+                    Db.save(item.copy(status = "queued", reason = "", ts = System.currentTimeMillis(), prio = Long.MAX_VALUE / 4)); com.goonightza.meconverter.core.Diag.count("retry")
+                    Jobs.tick++; withContext(Dispatchers.Main) { act.startQueue() } } })
+                else -> null
+            }
             Box(Modifier.fillMaxWidth().background(if (on) ACBG else Color.Transparent)
                 .combinedClickable(
-                    onClick = { if (sel.isEmpty()) act.go(Scr.Compare(item.id)) else if (!busy(item)) sel = if (on) sel - item.id else sel + item.id },
-                    onLongClick = { if (!busy(item)) sel = sel + item.id })) { ItemRow(item, null) }
+                    onClick = { if (sel.isEmpty()) { if (item.status == "done") act.go(Scr.Compare(item.id)) else if (item.origTrashed == 0 && item.uri.isNotEmpty()) act.go(Scr.Analysis(Uri.parse(item.uri))) }
+                        else if (!busy(item)) sel = if (on) sel - item.id else sel + item.id },
+                    onLongClick = { if (!busy(item)) sel = sel + item.id })) { ItemRow(item, null, again, if (item.status == "failed") t("ลองใหม่", "Try again") else t("บีบอีกครั้ง", "Convert again")) }
         }
     }
-    if (askRemove) RemoveDialog(done.filter { it.id in sel }, act, { askRemove = false }) { sel = emptySet(); refresh++ }
+    if (askRemove) RemoveDialog(all.filter { it.id in sel }, act, { askRemove = false }) { sel = emptySet(); refresh++ }
     if (askClear) androidx.compose.material3.AlertDialog(onDismissRequest = { askClear = false }, containerColor = CARD,
         title = { Txt(t("ล้างประวัติ", "Clear history"), 18, w = FontWeight.Bold) },
         text = { Txt(t("ลบรายการออกจากประวัติทั้งหมด วิดีโอทุกไฟล์ยังอยู่ที่เดิม และแอปยังจำไว้ว่าบีบไฟล์ไหนไปแล้ว" +
-            (done.count { busy(it) }.let { if (it > 0) " · $it รายการที่ยังทำงานไม่จบจะเก็บไว้ก่อน" else "" }),
+            (all.count { busy(it) }.let { if (it > 0) " · $it รายการที่ยังทำงานไม่จบจะเก็บไว้ก่อน" else "" }),
             "Removes every entry from History. All videos stay where they are, and the app still remembers what it converted" +
-            (done.count { busy(it) }.let { if (it > 0) " · $it entries still at work are kept for now" else "" })), 14, SUB) },
-        confirmButton = { androidx.compose.material3.TextButton(onClick = { askClear = false; hide(done.filter { !busy(it) }.map { it.id }) }) { Txt(t("ล้าง", "Clear"), 14, WARNINK) } },
+            (all.count { busy(it) }.let { if (it > 0) " · $it entries still at work are kept for now" else "" })), 14, SUB) },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = { askClear = false; hide(all.filter { !busy(it) }.map { it.id }) }) { Txt(t("ล้าง", "Clear"), 14, WARNINK) } },
         dismissButton = { androidx.compose.material3.TextButton(onClick = { askClear = false }) { Txt(t("ยกเลิก", "Cancel"), 14, SUB) } })
 }
 

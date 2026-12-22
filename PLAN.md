@@ -297,3 +297,17 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - A piece read under VMAF 30 is measured once more before it counts as broken; the whole file is then always measured.
 - Bits per piece from the original's bytes in each piece when the analysis has no samples (3.12: all 531 kbps).
 - "Check converted files": every frame of every file for flashes; times noted (recheck.found).
+
+## 3.14
+- 3.13 report: "PPS changed between slices" in 70/70 pieces whether made two at once or one at a time; a piece made
+  alone still read VMAF < 30 twice. The phone's HEVC encoder makes several slices a picture and now and then puts a PPS
+  between them. FFmpeg (and players built on it) drops the rest of that picture: green. Phone players do not mind.
+- Nal.scan reads a file's structure (MediaExtractor samples, no decoding): pictures with a parameter set after a slice,
+  and whether those sets are copies of the header's. Nal.strip takes all in-band VPS/SPS/PPS out (filter_units, stream
+  copy) when every one is a copy; the result must read clean. Every new file goes through it (cleanPs); different sets
+  turn Media3's own encoder settings on for the next files. In-file VMAF is measured on a stripped copy of the piece; a
+  reading under 30 on a piece with such sets does not make the piece again.
+- The full-frame flash check is gone from the pipeline (28.6 s a piece, hot phone). Two at once is on again.
+- "Check converted files" reads every file's structure (seconds a file) in CheckService (survives a swipe), repairs
+  repairable files in place (written back over the app's own file; size and fingerprint follow), the rest can be made again.
+- Queue shows only the work in hand; History shows done, skipped and failed (filter chips) with Convert again / Try again.
