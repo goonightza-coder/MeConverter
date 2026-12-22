@@ -85,6 +85,8 @@ jobs:
           mkdir -p /tmp/log && cd /tmp/log
           { echo "run ${{ github.run_id }} · ${{ github.sha }} · ${{ job.status }}"; if [ -n "$KEYSTORE_FILE" ]; then echo "signing: release key (Secrets)"; else echo "signing: TEMPORARY key (no Secrets)"; fi; } > status.txt
           [ -f $GITHUB_WORKSPACE/native.log ] && tail -400 $GITHUB_WORKSPACE/native.log > native.txt || true
+          # R8 map of the shipping build, to read crash reports from phones
+          cp $GITHUB_WORKSPACE/app/build/outputs/mapping/release/mapping.txt mapping.txt 2>/dev/null || true
           [ -f $GITHUB_WORKSPACE/gradle.log ] && { grep -E "^e: |error:|FAILURE|What went wrong|BUILD" -A3 $GITHUB_WORKSPACE/gradle.log | head -400 > gradle-errors.txt; tail -150 $GITHUB_WORKSPACE/gradle.log > gradle-tail.txt; } || true
           git init -q && git checkout -q -b ci-log && git add -A && git -c user.email=ci@meconverter -c user.name=ci commit -qm "log ${{ github.sha }}" \
             && git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" ci-log || true
