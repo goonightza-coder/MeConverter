@@ -227,3 +227,14 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - Between files, a warm phone (thermal LIGHT+) gets up to 60 s to cool down when something is waiting.
 - Scan: .mp4 files in fragments listed with no length get it from FFmpeg (once per file).
 - Report: pieces.last (asked→made kbps, ceiling steps), heat at start→end, notes up to 1200 chars, last 3 files.
+
+## 3.7
+- Green flashes now and then in another player (OnePlus 10T, a 2 h 20 min file): every new file is decoded for real
+  around every join and a few keyframes (FFmpeg, two at a time). A fault: joined again through MPEG-TS (each piece carries
+  its codec set-up), learned (joinTs); still faulty: made again with Media3's settings, learned (tunedOk off); still faulty:
+  not saved. The encoder repeats the codec set-up at every keyframe (KEY_PREPEND_HEADER_TO_SYNC_FRAMES; dropped once if refused).
+- Settings: "Check converted files" decodes earlier long files around every minute; faulty ones are deleted and their
+  originals queued again (where the original is still in place).
+- "When done" (4 choices) in Settings and per file on the analysis screen: keep both in the MeConverter folder / a chosen
+  folder; replace the original (to the trash / deleted for good). Replace puts the new file next to the original and it
+  takes the original's name once the original is gone. Picture-only files never replace. Over v2 has a 5th field (dest).

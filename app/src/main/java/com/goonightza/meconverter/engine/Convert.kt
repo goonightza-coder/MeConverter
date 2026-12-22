@@ -27,6 +27,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -530,6 +531,29 @@ object Convert {
                 if (!encodeAll()) return@coroutineScope false
                 if (!join(ctx, dir, n, b, a, way, uri, out)) return@coroutineScope false
             }
+            // ---- the new file decoded for real around every join and a few keyframes (3.6 on the OnePlus 10T: green
+            // flashes now and then in another player). A fault: joined again the safer way; still faulty: made again
+            // with Media3's own encoder settings; still faulty: not saved (the original is untouched)
+            onStage(Stage.VERIFY, 0f, t("ตรวจภาพทุกรอยต่อ", "Checking every join"))
+            var bad = decodeCheck(out, b, info.durMs)
+            if (bad.isNotEmpty() && n > 1 && !Prefs.bool("joinTs", false)) {
+                Diag.count("check.rejoin_ts")
+                if (!join(ctx, dir, n, b, a, way, uri, out, forceTs = true)) return@coroutineScope false
+                bad = decodeCheck(out, b, info.durMs)
+                if (bad.isEmpty()) { Prefs.putBool("joinTs", true); Diag.count("learn.join_ts") }
+            }
+            if (bad.isNotEmpty() && way.tuned) {
+                Diag.count("check.redo_media3")
+                way = way.copy(tuned = false)
+                j.done.forEach { File(dir, pieceName(it)).delete() }
+                j = j.copy(plan = Planner.enc(plan) + "|" + way.enc(), done = emptySet(), pct = 0f); Db.saveJob(j)
+                onStage(Stage.ENCODE, 0f, t("บีบใหม่ด้วยค่ามาตรฐาน", "Making it again with standard settings"))
+                if (!encodeAll()) return@coroutineScope false
+                if (!join(ctx, dir, n, b, a, way, uri, out, forceTs = Prefs.bool("joinTs", false))) return@coroutineScope false
+                bad = decodeCheck(out, b, info.durMs)
+                if (bad.isEmpty()) { Prefs.putBool("tunedOk", false); Diag.count("learn.tuned_off_decode") }
+            }
+            if (bad.isNotEmpty()) { Diag.count("check.failed"); return@coroutineScope false }
             true
         }
         if (!r) return Outcome("failed", t("ชิปเครื่องบีบไฟล์นี้ไม่ได้", "The phone's encoder could not make this file"))
@@ -549,13 +573,13 @@ object Convert {
         if (out.length() >= info.size * 0.95) return Outcome("skipped", t("ไฟล์ใหม่ไม่เล็กลง เก็บไฟล์เดิมไว้", "New file isn't smaller; original kept"))
         onStage(Stage.SAVE, 0f, "")
         val outFp = Probe.fingerprintFile(out, info.durMs)
-        val dest = save(ctx, out, info)
+        val dest = save(ctx, out, info, over.dest())
         // read the saved copy back: only a file that really landed counts as done (and may replace its original)
         val saved = try { Probe.read(ctx, dest) } catch (_: Throwable) { null }
         if (saved == null || saved.size != out.length()) { Diag.note("save.readback", "${saved?.size} vs ${out.length()}"); return Outcome("failed", t("บันทึกไฟล์ใหม่ไม่สำเร็จ", "Saving the new file failed")) }
         // quality is measured later by the CPU (no waiting): the new file by path, or a private copy when it has none
         var vm = -2.0
-        val skipQa = Learn.skipVmaf(plan.kind, minOf(plan.w, plan.h)).also { if (it) Diag.count("vmaf.skipped_settled") }
+        val skipQa = Learn.skipVmaf(plan.kind, minOf(plan.w, plan.h), over.dest()).also { if (it) Diag.count("vmaf.skipped_settled") }
         if (srcReadable && plan.hdr == "" && !skipQa) {
             val outPath = saved.path.takeIf { it.isNotEmpty() && File(it).canRead() }
             val keep = if (outPath == null) File(File(ctx.filesDir, "qa").apply { mkdirs() }, "${item.id}.mp4").takeIf { out.renameTo(it) || out.copyTo(it, true).exists() } else null
@@ -661,9 +685,10 @@ object Convert {
      * tracks or tags). If the encoder wrote different set-up data into the pieces, they go through MPEG-TS so each piece
      * keeps its own (else the later pieces would decode wrongly).
      */
-    private suspend fun join(ctx: Context, dir: File, n: Int, bounds: List<Long>, audio: File?, way: Fast.Way, uri: Uri, out: File): Boolean {
+    private suspend fun join(ctx: Context, dir: File, n: Int, bounds: List<Long>, audio: File?, way: Fast.Way, uri: Uri, out: File, forceTs: Boolean = Prefs.bool("joinTs", false)): Boolean {
         val ps = (0 until n).map { File(dir, pieceName(it)) }
-        val same = n == 1 || ps.map { csd(it) }.distinct().size == 1
+        // forceTs: each piece carries its own codec set-up (MPEG-TS, in-band), the safest way to join
+        val same = n == 1 || (!forceTs && ps.map { csd(it) }.distinct().size == 1)
         var tag: String? = if (way.mime == MimeTypes.VIDEO_H265) "hvc1" else null
         var files = ps
         if (!same && way.mime != MimeTypes.VIDEO_AV1) {
@@ -693,6 +718,30 @@ object Convert {
         return true
     }
 
+    /**
+     * Decodes the new file around every join (1 s before to 1.5 s after) and right after a few keyframes inside pieces,
+     * two at a time; returns the times (s) where the decoder reported a fault. A few seconds for a long video.
+     */
+    suspend fun decodeCheck(out: File, bounds: List<Long>, durMs: Long, after: Double = 1.5, quiet: Boolean = false): List<Double> = coroutineScope {
+        val t0 = System.currentTimeMillis()
+        val joins = bounds.drop(1).map { it / 1e6 }
+        val inner = (if (bounds.size > 1) bounds.indices.toList().let { ix -> listOf(0, ix.size / 3, ix.size * 2 / 3, ix.size - 1).distinct() }
+            .mapNotNull { k -> val st = bounds[k] / 1e6 + 10; val end = (bounds.getOrNull(k + 1)?.div(1e6) ?: durMs / 1000.0) - 1.5; if (st < end) st else null }
+            else listOf(10.0, durMs / 2000.0).filter { it + 1.5 < durMs / 1000.0 })
+        val wins = joins.map { (it - 1.0).coerceAtLeast(0.0) to (1.0 + after) } + inner.map { (it - 0.3).coerceAtLeast(0.0) to 1.5 }
+        val bad = java.util.Collections.synchronizedList(ArrayList<Double>()); var firstErr = ""
+        for (chunk in wins.chunked(2)) chunk.map { (st, len) -> async(Dispatchers.IO) {
+            val r = Ff.run(listOf("-hide_banner", "-nostdin", "-nostats", "-v", "error", "-ss", String.format(Locale.US, "%.3f", st), "-i", out.path,
+                "-t", String.format(Locale.US, "%.3f", len), "-map", "0:v:0", "-f", "null", "-"), "check", keepLines = 20)
+            val errs = r.tail.lines().filter { it.isNotBlank() }
+            if (errs.isNotEmpty() || !r.ok) { bad.add(st + 1.0); synchronized(bad) { if (firstErr.isEmpty()) firstErr = errs.firstOrNull()?.take(120) ?: "exit ${r.code}" } }
+        } }.awaitAll()
+        if (!quiet) Diag.time("check.decode", System.currentTimeMillis() - t0)
+        if (bad.isNotEmpty() && !quiet) { Diag.count("check.bad_file")
+            Diag.note("check.decode", "${bad.size} of ${wins.size} places faulty, at " + bad.sorted().take(8).joinToString(", ") { String.format(Locale.US, "%.0fs", it) } + " · $firstErr") }
+        bad.toList()
+    }
+
     /** The new file must open, be as long as the original, keep its sound, and be decodable by this phone. */
     fun verify(f: File, src: Info, wantAudio: Boolean): String {
         if (!f.exists() || f.length() < 1000) return "bad"
@@ -720,13 +769,13 @@ object Convert {
     }
 
     /** Puts the new file where the user chose. Returns its content address. */
-    private fun save(ctx: Context, f: File, info: Info): Uri {
+    private fun save(ctx: Context, f: File, info: Info, dest: Int = Dest.fromPrefs()): Uri {
         val base = info.name.substringBeforeLast('.').removeSuffix("_mc")
         val name = "${base}_mc.mp4"
         val cr = ctx.contentResolver
         // "replace the original": the new file goes next to it (it takes the original's name once the original is deleted)
-        val replace = Prefs.autoTrash && Prefs.replaceOrig && info.mediaId > 0 && info.relPath.isNotEmpty()
-        if (!replace && Prefs.place == "custom" && Prefs.tree.isNotEmpty()) try {
+        val replace = dest >= Dest.REPLACE_TRASH && info.mediaId > 0 && info.relPath.isNotEmpty()
+        if (dest == Dest.FOLDER && Prefs.tree.isNotEmpty()) try {
             val tree = Uri.parse(Prefs.tree)
             val dir = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
             val doc = DocumentsContract.createDocument(cr, dir, "video/mp4", name) ?: throw IllegalStateException("createDocument")
@@ -734,7 +783,7 @@ object Convert {
             return doc
         } catch (e: Throwable) { CrashLog.record(e, "save.custom"); Diag.count("save.custom.fail") }
         val mine = Environment.DIRECTORY_MOVIES + "/MeConverter/"
-        val rel = if ((replace || Prefs.place == "replace") && info.relPath.isNotEmpty()) info.relPath else mine
+        val rel = if (replace) info.relPath else mine
         return try { insert(ctx, f, info, name, rel) } catch (e: Throwable) {
             // Android lets apps add videos only under DCIM, Movies and Pictures: anything else goes to Movies/MeConverter
             if (rel == mine) throw e; Diag.count("save.replace_fallback"); insert(ctx, f, info, name, mine) }

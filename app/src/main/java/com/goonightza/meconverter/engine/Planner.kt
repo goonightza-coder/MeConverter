@@ -15,13 +15,37 @@ data class Opts(val res: Boolean = true, val fps: Boolean = true, val denoise: B
     companion object { fun dec(s: String) = if (s.length < 6) Opts() else Opts(s[0] == '1', s[1] == '1', s[3] == '1', s[4] == '1', s[5] == '1', s.getOrNull(6) == '1') }
 }
 
-/** Per-video wishes stored with the queue entry: switches, "share when done", and a largest file size. */
-data class Over(val o: Opts = Opts(), val share: Boolean = false, val target: Long = 0) {
-    fun enc() = "v2;${o.enc()};${if (share) 1 else 0};$target"
+/**
+ * Per-video wishes stored with the queue entry: switches, "share when done", a largest file size, and what happens when
+ * done (dest, -1 = as in Settings).
+ */
+data class Over(val o: Opts = Opts(), val share: Boolean = false, val target: Long = 0, val dest: Int = -1) {
+    fun enc() = "v2;${o.enc()};${if (share) 1 else 0};$target;$dest"
+    /** What happens when done for this file: settings unless chosen here; never a replace for a picture-only file. */
+    fun dest(): Int = (if (dest >= 0) dest else Dest.fromPrefs()).let { if (o.mute && it >= Dest.REPLACE_TRASH) Dest.MC else it }
     companion object {
         fun dec(s: String): Over = if (!s.startsWith("v2;")) Over(Opts.dec(s)) else s.split(';').let { f ->
-            Over(Opts.dec(f.getOrElse(1) { "" }), f.getOrNull(2) == "1", f.getOrNull(3)?.toLongOrNull() ?: 0) }
+            Over(Opts.dec(f.getOrElse(1) { "" }), f.getOrNull(2) == "1", f.getOrNull(3)?.toLongOrNull() ?: 0, f.getOrNull(4)?.toIntOrNull() ?: -1) }
     }
+}
+
+/**
+ * When a file is done (3.7): keep both (MeConverter folder / a chosen folder), or let the new file take the original's
+ * place and name (original to the trash / deleted for good). Originals are touched only after every check and the
+ * quality measurement.
+ */
+object Dest {
+    const val MC = 0; const val FOLDER = 1; const val REPLACE_TRASH = 2; const val REPLACE_DELETE = 3
+    fun fromPrefs(): Int = when {
+        com.goonightza.meconverter.core.Prefs.autoTrash && com.goonightza.meconverter.core.Prefs.replaceOrig -> REPLACE_DELETE
+        com.goonightza.meconverter.core.Prefs.autoTrash -> REPLACE_TRASH
+        com.goonightza.meconverter.core.Prefs.place == "custom" && com.goonightza.meconverter.core.Prefs.tree.isNotEmpty() -> FOLDER
+        else -> MC
+    }
+    /** Stores a choice as the setting. */
+    fun setPrefs(d: Int) { val P = com.goonightza.meconverter.core.Prefs
+        P.set("autoTrash", d >= REPLACE_TRASH); P.set("replaceOrig", d == REPLACE_DELETE)
+        P.set("place", when (d) { FOLDER -> "custom"; REPLACE_TRASH, REPLACE_DELETE -> "replace"; else -> "folder" }) }
 }
 
 /**

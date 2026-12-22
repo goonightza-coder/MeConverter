@@ -50,8 +50,8 @@ object Learn {
         // 3.2: settled after 3 files (was 5); long videos are still watched piece by piece inside the file
         return n >= 3 && kotlin.math.abs(last - Prefs.quality) <= 2.5
     }
-    fun skipVmaf(kind: String, short: Int): Boolean {
-        if (Prefs.autoTrash || Prefs.replaceOrig) return false
+    fun skipVmaf(kind: String, short: Int, dest: Int = Dest.fromPrefs()): Boolean {
+        if (dest >= Dest.REPLACE_TRASH) return false
         if (!settled(kind, short)) return false
         val key = "${kind}_${cls(short)}"
         val c = Prefs.int("vskip_$key", 0) + 1; Prefs.putInt("vskip_$key", c)

@@ -73,11 +73,11 @@ object Originals {
      * After a file is done and its quality measured: should its original go to the trash now? Not while the quality is
      * still being measured (it needs the original), and never when the measured quality is clearly below the target.
      */
-    fun wanted(it: Item) = Prefs.autoTrash && it.mediaId > 0 && it.origTrashed == 0 && it.status == "done" && it.vmaf != -1.0 &&
+    fun wanted(it: Item) = Over.dec(it.over).dest() >= Dest.REPLACE_TRASH && it.mediaId > 0 && it.origTrashed == 0 && it.status == "done" && it.vmaf != -1.0 &&
         !(it.vmaf > 0 && it.vmaf < Prefs.quality - 8) && !Over.dec(it.over).o.mute
 
     /** 2 = to the trash, 3 = delete for good and let the new file take its place (setting). */
-    fun mark(it: Item) { if (wanted(it)) Db.save(it.copy(origTrashed = if (Prefs.replaceOrig) 3 else 2)) }
+    fun mark(it: Item) { if (wanted(it)) Db.save(it.copy(origTrashed = if (Over.dec(it.over).dest() == Dest.REPLACE_DELETE) 3 else 2)) }
 
     /** True when the video no longer exists at all (deleted, not in the trash). */
     fun isGone(ctx: Context, uri: Uri): Boolean = try {
@@ -86,6 +86,15 @@ object Originals {
     } catch (_: SecurityException) { false } catch (_: Throwable) { false }
 
     /** The original is gone: the new file takes its name (same folder; .mp4). State 4. */
+    /** The new file takes the original's name (when the original is out of the way). */
+    private fun takeName(ctx: Context, it: Item): Boolean {
+        if (Over.dec(it.over).dest() < Dest.REPLACE_TRASH || it.outUri.isEmpty()) return false
+        val base = it.name.substringBeforeLast('.')
+        for (n in listOf("$base.mp4", "${base}_1.mp4")) {
+            if (try { ctx.contentResolver.update(Uri.parse(it.outUri), ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, n) }, null, null) > 0 } catch (_: Throwable) { false }) return true }
+        return false
+    }
+
     private fun finishReplace(ctx: Context, it: Item) {
         val base = it.name.substringBeforeLast('.')
         var named = false
@@ -99,7 +108,8 @@ object Originals {
 
     /** Re-reads what Android did: trashed → 1; restored or never trashed → 0 (unless still pending); deleted for good → 4. */
     fun refresh(ctx: Context) {
-        for (it in Db.trashPending()) if (isTrashed(ctx, Uri.parse(it.uri))) Db.save(it.copy(origTrashed = 1))
+        // in the trash: the new file (saved next to it) now takes the original's name
+        for (it in Db.trashPending()) if (isTrashed(ctx, Uri.parse(it.uri))) { Db.save(it.copy(origTrashed = 1)); takeName(ctx, it) }
         for (it in Db.replacePending()) if (isGone(ctx, Uri.parse(it.uri))) finishReplace(ctx, it)
     }
 

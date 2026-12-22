@@ -30,6 +30,7 @@ import com.goonightza.meconverter.core.t
 import com.goonightza.meconverter.engine.Ff
 import com.goonightza.meconverter.engine.Library
 import com.goonightza.meconverter.engine.Work
+import com.goonightza.meconverter.engine.Dest
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -81,19 +82,21 @@ fun SettingsScreen(act: Act) {
             Card(pad = 16.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Ico(Ic.trash, 22.dp, AC)
-                    Column(Modifier.weight(1f)) { Txt(t("ต้นฉบับเมื่อบีบเสร็จ", "The original when done"), 15, w = FontWeight.SemiBold)
-                        Txt(t("ทำเฉพาะไฟล์ที่ผ่านการตรวจครบแล้ว", "Only for files that passed every check"), 12, MUT) }
+                    Column(Modifier.weight(1f)) { Txt(t("เมื่อบีบเสร็จ", "When a file is done"), 15, w = FontWeight.SemiBold)
+                        Txt(t("ต้นฉบับถูกแตะเฉพาะไฟล์ที่ผ่านการตรวจครบแล้ว · เปลี่ยนเฉพาะบางไฟล์ได้ในหน้าวิเคราะห์", "Originals are touched only after every check passed · can differ per file on the analysis screen"), 12, MUT) }
                 }
-                RadioRow(t("เก็บไว้", "Keep it"), t("ไม่ลบอะไร", "Nothing is deleted"), !Prefs.autoTrash) { Prefs.set("autoTrash", false); Prefs.set("replaceOrig", false) }
-                RadioRow(t("ย้ายไปถังขยะ", "Move to the trash"), t("กู้คืนได้ 30 วัน · ไฟล์ใหม่อยู่ที่ที่เลือกไว้", "Restorable for 30 days · new file where you chose"), Prefs.autoTrash && !Prefs.replaceOrig) {
-                    Prefs.set("autoTrash", true); Prefs.set("replaceOrig", false); if (!media && Build.VERSION.SDK_INT >= 31) act.manageMedia() }
-                RadioRow(t("แทนที่ไฟล์เดิม (ลบถาวร)", "Replace the original (delete for good)"), t("ไฟล์ใหม่อยู่ที่เดิม ใช้ชื่อเดิม · กู้คืนไม่ได้", "New file in the same place, same name · cannot be undone"),
-                    Prefs.autoTrash && Prefs.replaceOrig) { if (!(Prefs.autoTrash && Prefs.replaceOrig)) askReplace = true }
+                DestPicker(Dest.fromPrefs(), muted = false, onFolder = { act.pickFolder() }) { d ->
+                    when (d) {
+                        Dest.REPLACE_DELETE -> if (Dest.fromPrefs() != d) askReplace = true
+                        Dest.FOLDER -> { Dest.setPrefs(d); if (Prefs.tree.isEmpty()) act.pickFolder() }
+                        Dest.REPLACE_TRASH -> { Dest.setPrefs(d); if (!media && Build.VERSION.SDK_INT >= 31) act.manageMedia() }
+                        else -> Dest.setPrefs(d)
+                    } }
                 if (askReplace) androidx.compose.material3.AlertDialog(onDismissRequest = { askReplace = false }, containerColor = CARD,
                     title = { Txt(t("ลบต้นฉบับถาวร?", "Delete originals for good?"), 17, w = FontWeight.SemiBold) },
                     text = { Txt(t("ต้นฉบับจะถูกลบถาวรหลังไฟล์ใหม่ผ่านการตรวจครบและวัดคุณภาพแล้ว จากนั้นไฟล์ใหม่จะใช้ชื่อและที่อยู่เดิม · ลบแล้วกู้คืนไม่ได้ ไม่ผ่านถังขยะ · ไฟล์ที่ตัดเสียงจะเก็บต้นฉบับไว้เสมอ",
                         "Each original is deleted for good once its new file passed every check and its quality was measured; the new file then takes its name and place · this cannot be undone, nothing goes to the trash · picture-only files always keep their original"), 14, SUB) },
-                    confirmButton = { Ghost(t("ลบถาวร", "Delete for good"), color = WARNINK) { askReplace = false; Prefs.set("autoTrash", true); Prefs.set("replaceOrig", true)
+                    confirmButton = { Ghost(t("ลบถาวร", "Delete for good"), color = WARNINK) { askReplace = false; Dest.setPrefs(Dest.REPLACE_DELETE)
                         com.goonightza.meconverter.core.Diag.count("replace.turned_on"); if (!media && Build.VERSION.SDK_INT >= 31) act.manageMedia() } },
                     dismissButton = { Ghost(t("ยกเลิก", "Cancel")) { askReplace = false } })
                 if (Prefs.autoTrash) {
@@ -121,15 +124,27 @@ fun SettingsScreen(act: Act) {
                     Ghost(t("ลบทั้งหมด", "Delete all"), Ic.trash, WARNINK, Modifier.weight(1f)) { jobs.forEach { (j, _, _) -> Work.drop(ctx, j.itemId); Db.delete(j.itemId) }; reload++ }
                 }
             }
+            // files made before the join check (3.7): decode them around every possible join, make faulty ones again
             Card(pad = 16.dp) {
-                Txt(t("เก็บไฟล์ที่บีบแล้วไว้ที่", "Save converted files to"), 15, w = FontWeight.SemiBold)
-                RadioRow(t("โฟลเดอร์ MeConverter", "MeConverter folder"), t("Movies/MeConverter · แยกจากต้นฉบับ · แสดงในแกลเลอรี", "Movies/MeConverter · apart from originals · shows in the gallery"), Prefs.place == "folder") { Prefs.set("place", "folder") }
-                RadioRow(t("ข้างต้นฉบับ (แทนที่)", "Next to the original (replace)"), t("โฟลเดอร์เดียวกับต้นฉบับ แล้วย้ายต้นฉบับไปถังขยะได้หลังตรวจไฟล์ผ่าน", "Same folder; move originals to trash after the check"), Prefs.place == "replace") { Prefs.set("place", "replace") }
-                RadioRow(t("เลือกโฟลเดอร์เอง", "Choose a folder"), t("รวมถึง SD card", "SD card too"), Prefs.place == "custom") { if (Prefs.tree.isEmpty()) act.pickFolder() else Prefs.set("place", "custom") }
-                if (Prefs.place == "custom") Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Ico(Ic.folder, 18.dp, MUT); Txt(Prefs.treeName.ifEmpty { "?" }, 12, SUB, modifier = Modifier.weight(1f), maxLines = 1)
-                    Ghost(t("เปลี่ยน", "Change"), color = AC) { act.pickFolder() }
+                Txt(t("ตรวจไฟล์ที่บีบแล้ว", "Check converted files"), 15, w = FontWeight.SemiBold)
+                Txt(t("หาไฟล์ที่ภาพกระพริบหรือเป็นสีเขียวบางช่วง (ไฟล์ยาวที่บีบด้วยรุ่นก่อน 3.7) แล้วบีบใหม่จากต้นฉบับ",
+                    "Finds files with green or flickering frames in places (long files made before 3.7) and makes them again from their originals"), 12, MUT)
+                val rf = com.goonightza.meconverter.engine.Recheck.found
+                when {
+                    com.goonightza.meconverter.engine.Recheck.running -> { Txt(t("กำลังตรวจ… ${(com.goonightza.meconverter.engine.Recheck.progress * 100).toInt()}%", "Checking… ${(com.goonightza.meconverter.engine.Recheck.progress * 100).toInt()}%"), 13, SUB)
+                        Bar(com.goonightza.meconverter.engine.Recheck.progress, 6.dp) }
+                    rf != null && rf.isEmpty() -> Txt(t("ไม่พบไฟล์ที่มีปัญหา", "No faulty files found"), 13, ACINK)
+                    rf != null -> {
+                        val can = rf.count { it.origTrashed == 0 }
+                        Txt(t("พบ ${rf.size} ไฟล์ที่มีภาพเสีย", "${rf.size} files with faulty frames") + (if (can < rf.size) t(" · ${rf.size - can} ไฟล์ต้นฉบับไม่อยู่แล้ว (กู้จากถังขยะก่อน)", " · ${rf.size - can} originals are gone (restore them from the trash first)") else ""), 13, WARNINK)
+                        if (can > 0) Primary(t("บีบใหม่จากต้นฉบับ $can ไฟล์", "Make $can files again from their originals"), Ic.refresh) {
+                            com.goonightza.meconverter.core.appScope.launchSafe("recheck.redo") { com.goonightza.meconverter.engine.Recheck.redo(ctx)
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { act.startQueue() } }
+                            act.go(Scr.Queue) }
+                    }
                 }
+                if (!com.goonightza.meconverter.engine.Recheck.running) Ghost(t("ตรวจเลย", "Check now"), Ic.check, modifier = Modifier.fillMaxWidth()) {
+                    com.goonightza.meconverter.core.appScope.launchSafe("recheck") { com.goonightza.meconverter.engine.Recheck.scan(ctx) } }
             }
             Card(pad = 16.dp) {
                 Txt(t("คุณภาพเป้าหมาย", "Quality target"), 15, w = FontWeight.SemiBold)

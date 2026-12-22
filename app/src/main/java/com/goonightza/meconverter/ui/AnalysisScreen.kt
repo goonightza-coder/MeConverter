@@ -32,6 +32,8 @@ import com.goonightza.meconverter.engine.Plan
 import com.goonightza.meconverter.engine.Planner
 import com.goonightza.meconverter.engine.Probe
 import com.goonightza.meconverter.engine.Over
+import androidx.compose.runtime.mutableIntStateOf
+import com.goonightza.meconverter.engine.Dest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -57,6 +59,9 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
         } catch (e: Throwable) { if (e is kotlinx.coroutines.CancellationException) throw e; CrashLog.record(e, "analysis"); err = t("วิเคราะห์ไฟล์นี้ไม่ได้", "Couldn't analyse this file") }
     }
     val i = info; val f = feat
+    // what happens when done, for this file (starts from Settings)
+    var dest by remember { mutableIntStateOf(Dest.fromPrefs()) }
+    var askDel by remember { mutableStateOf(false) }
     val plan: Plan? = if (i != null && f != null) Planner.make(i, f, opts, target) else null
     fun without(o: Opts): Long = if (i != null && f != null) Planner.make(i, f, o, target).estBytes else 0
     fun pct(o: Opts) = plan?.let { p -> val w = without(o); if (w <= 0) 0 else ((1 - p.estBytes.toDouble() / w) * 100).toInt().coerceAtLeast(0) } ?: 0
@@ -106,6 +111,21 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
                     }
                 }
                 Card(pad = 14.dp) {
+                    Txt(t("เมื่อบีบเสร็จ", "When it is done"), 14, w = FontWeight.SemiBold)
+                    Txt(t("ค่าเริ่มต้นมาจากหน้าตั้งค่า เปลี่ยนเฉพาะไฟล์นี้ได้", "Starts from Settings; this file only"), 12, MUT)
+                    DestPicker(if (opts.mute || Prefs.muteAll) minOf(dest, Dest.FOLDER) else dest, muted = opts.mute || Prefs.muteAll, onFolder = { act.pickFolder() }) { d ->
+                        if (d == Dest.REPLACE_DELETE && dest != d) askDel = true else { dest = d; if (d == Dest.FOLDER && Prefs.tree.isEmpty()) act.pickFolder() } }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Ico(Ic.check, 16.dp, AC)
+                        Txt(t("ต้นฉบับถูกแตะหลังไฟล์ใหม่ผ่านการตรวจและวัดคุณภาพแล้วเท่านั้น", "The original is touched only after the new file passed every check and its quality was measured"), 12, MUT, modifier = Modifier.weight(1f)) }
+                }
+                if (askDel) androidx.compose.material3.AlertDialog(onDismissRequest = { askDel = false }, containerColor = CARD,
+                    title = { Txt(t("ลบต้นฉบับถาวร?", "Delete the original for good?"), 17, w = FontWeight.SemiBold) },
+                    text = { Txt(t("ต้นฉบับของไฟล์นี้จะถูกลบถาวรหลังไฟล์ใหม่ผ่านการตรวจและวัดคุณภาพแล้ว ไฟล์ใหม่จะใช้ชื่อและที่อยู่เดิม · กู้คืนไม่ได้",
+                        "This file's original is deleted for good once the new file passed every check and its quality was measured; the new file takes its name and place · no undo"), 14, SUB) },
+                    confirmButton = { Ghost(t("ลบถาวร", "Delete for good"), color = WARNINK) { askDel = false; dest = Dest.REPLACE_DELETE } },
+                    dismissButton = { Ghost(t("ยกเลิก", "Cancel")) { askDel = false } })
+                Card(pad = 14.dp) {
                     Txt(t("ขนาดไฟล์สูงสุด", "Largest file"), 14, w = FontWeight.SemiBold)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(0L, 10_000_000L, 25_000_000L, 50_000_000L).forEach { v -> val on = target == v
@@ -125,13 +145,13 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
                     }
                 }
                 Primary(t("บีบวิดีโอนี้", "Convert this video"), Ic.bolt, enabled = plan.skip == null) {
-                    val ov = Over(opts, false, target).enc()
+                    val ov = Over(opts, false, target, dest).enc()
                     appScope.launchSafe("enqueue1") { Library.enqueueUri(ctx, uri, ov); Jobs.tick++; withContext(Dispatchers.Main) { act.startQueue() } }
                     act.go(Scr.Queue)
                 }
                 Ghost(t("บีบแล้วส่งต่อ", "Convert and share"), Ic.share, modifier = Modifier.fillMaxWidth()) {
                     if (plan.skip != null) { act.share(uri); return@Ghost }
-                    val ov = Over(opts, true, target).enc()
+                    val ov = Over(opts, true, target, dest).enc()
                     appScope.launchSafe("enqueue1s") { Library.enqueueUri(ctx, uri, ov, prio = Long.MAX_VALUE / 2); Jobs.tick++; withContext(Dispatchers.Main) { act.startQueue() } }
                     act.go(Scr.Queue)
                 }

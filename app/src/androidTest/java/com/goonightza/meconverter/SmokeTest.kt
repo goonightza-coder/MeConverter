@@ -339,6 +339,23 @@ class SmokeTest {
                     "${frames(oi.path)} vs ${frames(si.path)} · ${oi.durMs} ms (20021 real; Android reads the original as ${si.durMs})") }
             else check("file in fragments converted", false, "${o8.status} ${o8.reason}")
         }
+        // the decode check: a good joined file passes, a damaged copy is caught (3.7: green flashes after joins on the phone)
+        run {
+            val good = Db.history().firstOrNull { it.name == "test_l.mp4" }?.let { Probe.read(ctx, Uri.parse(it.outUri)).path }
+            if (good != null && File(good).canRead()) {
+                val b = listOf(0L, 5_000_000L, 10_000_000L, 15_000_000L)
+                val ok = runBlocking { Convert.decodeCheck(File(good), b, 20_021) }
+                val bad = File(ctx.cacheDir, "damaged.mp4"); File(good).copyTo(bad, true)
+                java.io.RandomAccessFile(bad, "rw").use { f -> var p = f.length() / 3; while (p < f.length() * 2 / 3) { f.seek(p); f.write(ByteArray(64)); p += 4096 } }
+                val found = runBlocking { Convert.decodeCheck(bad, b, 20_021, quiet = true) }
+                check("decode check: good file passes, damaged copy caught", ok.isEmpty() && found.isNotEmpty(), "good ${ok.size} faults · damaged ${found.size} faults · ${Diag.noteOf("check.decode")}")
+                bad.delete()
+            } else log("decode check skipped: no joined file")
+            // "when done" per file: stored with the queue entry; picture-only never replaces
+            val o1 = com.goonightza.meconverter.engine.Over.dec(com.goonightza.meconverter.engine.Over(com.goonightza.meconverter.engine.Opts(), false, 0, 3).enc())
+            val o2 = com.goonightza.meconverter.engine.Over(com.goonightza.meconverter.engine.Opts(mute = true), false, 0, 3)
+            check("when-done choice kept per file, never a replace without sound", o1.dest() == 3 && o2.dest() == 0, "${o1.dest()} · muted ${o2.dest()}")
+        }
         // a 50 s clip with the real settings: two halves, made two at once, every frame kept
         run {
             val pm = Convert.pieceMaxMs; val pl = Convert.pieceLenMs

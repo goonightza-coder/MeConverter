@@ -147,13 +147,17 @@ object Fast {
         var used = ""; var tunedUsed = false
         override fun createForAudioEncoding(format: Format): Codec = def.createForAudioEncoding(format)
         override fun createForVideoEncoding(format: Format): Codec {
-            if (tuned) try { return own(format) } catch (e: Throwable) { Diag.count("enc.tuned_refused"); CrashLog.note("encoder tuned refused", e.toString()) }
+            if (tuned) try { return own(format, prepend = com.goonightza.meconverter.core.Prefs.bool("prependOk", true)) } catch (e: Throwable) {
+                // a chip that refuses the codec set-up at every keyframe: once more without it, and remembered
+                if (com.goonightza.meconverter.core.Prefs.bool("prependOk", true)) try { val c = own(format, prepend = false)
+                    com.goonightza.meconverter.core.Prefs.putBool("prependOk", false); Diag.count("enc.prepend_refused"); return c } catch (_: Throwable) {}
+                Diag.count("enc.tuned_refused"); CrashLog.note("encoder tuned refused", e.toString()) }
             val c = def.createForVideoEncoding(format); used = c.name; return c
         }
         override fun videoNeedsEncoding() = true
         override fun audioNeedsEncoding() = false
 
-        private fun own(format: Format): Codec {
+        private fun own(format: Format, prepend: Boolean = true): Codec {
             val mime = format.sampleMimeType ?: throw IllegalStateException("no type")
             if (ColorInfo.isTransferHdr(format.colorInfo)) throw IllegalStateException("hdr: Media3 settings")
             val e = Caps.encoder(mime) ?: throw IllegalStateException("no encoder")
@@ -169,6 +173,8 @@ object Fast {
             mf.setInteger(MediaFormat.KEY_FRAME_RATE, fps.roundToInt().coerceAtLeast(1))
             mf.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             mf.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL, gop)
+            // the codec set-up repeated at every keyframe: a player starting anywhere (or after a join) can always decode
+            if (prepend) mf.setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
             mf.setInteger(MediaFormat.KEY_MAX_B_FRAMES, bf)
             // no finer than QP 18 (HEVC/H.264 scale): below that the chip spends bits on detail nobody sees on a phone,
             // mostly in easy, still scenes. Chips that do not take it ignore it.

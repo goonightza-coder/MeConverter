@@ -8,6 +8,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import com.goonightza.meconverter.core.Prefs
+import com.goonightza.meconverter.core.t
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.selectable
@@ -122,11 +124,11 @@ object Ic {
         Switch(on, title, onChange)
     }
 
-@Composable fun RadioRow(title: String, sub: String, selected: Boolean, onClick: () -> Unit) =
+@Composable fun RadioRow(title: String, sub: String, selected: Boolean, danger: Boolean = false, onClick: () -> Unit) =
     Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).selectable(selected, role = Role.RadioButton, onClick = onClick), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(Modifier.size(22.dp).clip(CircleShape).border(2.dp, if (selected) AC else Color(0xFF5A6575), CircleShape), contentAlignment = Alignment.Center) {
             if (selected) Box(Modifier.size(10.dp).clip(CircleShape).background(AC)) }
-        Column(Modifier.weight(1f)) { Txt(title, 14, w = FontWeight.Medium); if (sub.isNotEmpty()) Txt(sub, 12, MUT) }
+        Column(Modifier.weight(1f)) { Txt(title, 14, if (danger) WARNINK else INK, w = FontWeight.Medium); if (sub.isNotEmpty()) Txt(sub, 12, MUT) }
     }
 
 @Composable fun Bar(p: Float, h: Dp = 8.dp, color: Color = AC, modifier: Modifier = Modifier) =
@@ -153,5 +155,25 @@ private val thumbs = LruCache<String, ImageBitmap>(80)
     }
     Box(modifier.clip(RoundedCornerShape(10.dp)).background(tint), contentAlignment = Alignment.Center) {
         img?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) } ?: Ico(Ic.play, 18.dp, INK)
+    }
+}
+
+
+/**
+ * What happens when a file is done (Settings, and per file on the analysis screen). [muted]: picture-only, so the two
+ * "replace" choices are off (the original is the only copy of the sound).
+ */
+@Composable fun DestPicker(sel: Int, muted: Boolean, onFolder: () -> Unit, onPick: (Int) -> Unit) {
+    val D = com.goonightza.meconverter.engine.Dest
+    RadioRow(t("เก็บทั้งคู่ · โฟลเดอร์ MeConverter", "Keep both · MeConverter folder"), t("ไฟล์ใหม่ไปที่ Movies/MeConverter · ต้นฉบับอยู่ที่เดิม", "New file in Movies/MeConverter · the original stays"), sel == D.MC) { onPick(D.MC) }
+    RadioRow(t("เก็บทั้งคู่ · เลือกโฟลเดอร์เอง", "Keep both · a folder you choose"), t("ไฟล์ใหม่ไปโฟลเดอร์ที่เลือก (รวม SD card) · ต้นฉบับอยู่ที่เดิม", "New file in the folder you chose (SD card too) · the original stays"), sel == D.FOLDER) { onPick(D.FOLDER) }
+    if (sel == D.FOLDER) Row(Modifier.padding(start = 34.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Ico(Ic.folder, 16.dp, AC); Txt(Prefs.treeName.ifEmpty { t("ยังไม่ได้เลือก", "not chosen yet") }, 12, ACINK, modifier = Modifier.weight(1f), maxLines = 1)
+        Ghost(t("เปลี่ยน", "Change"), color = AC) { onFolder() }
+    }
+    if (muted) Txt(t("ตัดเสียงอยู่ ต้นฉบับเป็นที่เดียวที่มีเสียง จึงเก็บไว้เสมอ", "Sound is left out: the original is the only copy of it, so it is always kept"), 12, WARNINK, modifier = Modifier.padding(vertical = 4.dp))
+    else {
+        RadioRow(t("แทนที่ต้นฉบับ · เก็บต้นฉบับในถังขยะ", "Replace the original · keep it in the trash"), t("ไฟล์ใหม่อยู่ที่เดิม ชื่อเดิม · กู้ต้นฉบับคืนได้ใน 30 วัน (ยังกินพื้นที่จนกว่าจะล้างถังขยะ)", "New file in the same place, same name · original restorable for 30 days (takes space until the trash is emptied)"), sel == D.REPLACE_TRASH) { onPick(D.REPLACE_TRASH) }
+        RadioRow(t("แทนที่ต้นฉบับ · ลบถาวร", "Replace the original · delete for good"), t("ไฟล์ใหม่อยู่ที่เดิม ชื่อเดิม · ได้พื้นที่คืนทันที · กู้คืนไม่ได้", "New file in the same place, same name · space back at once · no undo"), sel == D.REPLACE_DELETE, danger = true) { onPick(D.REPLACE_DELETE) }
     }
 }
