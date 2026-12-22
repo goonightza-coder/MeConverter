@@ -57,7 +57,8 @@ fun HistoryScreen(act: Act) {
     LaunchedEffect(tick, refresh) { withContext(Dispatchers.IO) { done = Db.history(); savedAll = Db.savedBytes(); countAll = Db.count("done") } }
     val origs = done.filter { it.origTrashed == 0 && it.mediaId > 0 }
     val measuring = origs.filter { it.vmaf == -1.0 }
-    val canTrash = origs - measuring.toSet()
+    // picture-only files keep their originals (the only place their sound is), and so do files whose quality came out low
+    val canTrash = (origs - measuring.toSet()).filter { i -> !com.goonightza.meconverter.engine.Over.dec(i.over).o.mute && !(i.vmaf > 0 && i.vmaf < Prefs.quality - 8) }
     // entries still at work (quality being measured, original waiting to be trashed or replaced) stay until that is done
     fun busy(i: Item) = i.vmaf == -1.0 || i.origTrashed == 2 || i.origTrashed == 3
     var sel by remember { mutableStateOf<Set<Long>>(emptySet()) }
@@ -147,7 +148,7 @@ fun CompareScreen(id: Long, act: Act, onBack: () -> Unit) {
                 a?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize().drawWithContent { clipRect(right = size.width * pos) { this@drawWithContent.drawContent() } }, contentScale = ContentScale.Fit) }
                 Box(Modifier.padding(12.dp).clip(RoundedCornerShape(999.dp)).background(BG).padding(horizontal = 10.dp, vertical = 4.dp)) { Txt(t("ต้นฉบับ · ", "Original · ") + mb(it.size), 12) }
                 Box(Modifier.align(Alignment.TopEnd).padding(12.dp).clip(RoundedCornerShape(999.dp)).background(AC).padding(horizontal = 10.dp, vertical = 4.dp)) { Txt(t("ใหม่ · ", "New · ") + mb(it.outSize), 12, BG, FontWeight.SemiBold) }
-                if (a == null && it.origTrashed >= 3) Txt(t("ต้นฉบับถูกแทนที่แล้ว (ลบถาวร)", "Original replaced (deleted for good)"), 12, MUT, modifier = Modifier.align(Alignment.Center))
+                if (a == null && it.origTrashed >= 3) Txt(if (it.origTrashed == 5) t("ต้นฉบับถูกลบถาวรแล้ว", "Original deleted for good") else t("ต้นฉบับถูกแทนที่แล้ว (ลบถาวร)", "Original replaced (deleted for good)"), 12, MUT, modifier = Modifier.align(Alignment.Center))
                 if (a == null && it.origTrashed == 1) Txt(t("ต้นฉบับอยู่ในถังขยะแล้ว", "Original is in the trash"), 12, MUT, modifier = Modifier.align(Alignment.BottomStart).padding(12.dp))
             }
             if (a != null && b != null) Row(verticalAlignment = Alignment.CenterVertically) {

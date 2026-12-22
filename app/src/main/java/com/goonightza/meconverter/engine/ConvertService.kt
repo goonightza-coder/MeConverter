@@ -208,6 +208,11 @@ class ConvertService : Service() {
                     for (s in 0 until want) {
                         if (busy[s]?.isActive == true) continue
                         if (s == 1 && busy[0]?.isActive != true) continue
+                        // a warm phone gets up to a minute to cool down between files: the chip then runs at full speed again
+                        // instead of slowing for the whole next file (only when something is waiting)
+                        if (thermal() >= PowerManager.THERMAL_STATUS_LIGHT && Db.nextQueued() != null) {
+                            Diag.count("cool.wait"); var c = 0
+                            while (c < 12 && thermal() >= PowerManager.THERMAL_STATUS_LIGHT && !Jobs.paused) { delay(5_000); c++ } }
                         val item = Db.claimNext() ?: break
                         busy[s] = launch { try { one(s, item) { busy.count { it?.isActive == true } == 2 } } finally { files.remove(item.id) } }.also { files[item.id] = it }
                         prepareNext()

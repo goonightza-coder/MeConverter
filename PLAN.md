@@ -218,3 +218,12 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
   up 2 steps for the pieces to come (up to 6, hardware chips only); back down when a piece comes close to the target.
 - Experiment: encoder priority realtime (0) vs as fast as possible (1), timed A B A B, once, queue empty.
 - "softened resize" in the speed note is per file.
+
+## 3.6
+- History's "move originals to trash" leaves out picture-only files (their sound is only in the original) and low-quality ones.
+- Work is dropped only when a file really finished or failed, never while it is being stopped.
+- Home: "delete for good" the originals this app trashed (Android asks first), so space comes back during a whole-phone run.
+- QP ceiling raise judges itself over 6+ pieces each way (made/asked) and is turned off for good on a chip with its own floor.
+- Between files, a warm phone (thermal LIGHT+) gets up to 60 s to cool down when something is waiting.
+- Scan: .mp4 files in fragments listed with no length get it from FFmpeg (once per file).
+- Report: pieces.last (asked→made kbps, ceiling steps), heat at start→end, notes up to 1200 chars, last 3 files.

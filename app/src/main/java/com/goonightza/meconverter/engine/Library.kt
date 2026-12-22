@@ -68,6 +68,18 @@ object Library {
                     list.add(Vid(id, ContentUris.withAppendedId(col, id), c.getString(1) ?: "video", c.getLong(2), c.getLong(3), c.getInt(4), c.getInt(5), c.getString(6) ?: "", c.getLong(7), c.getLong(8)))
                 }
             }
+            // .mp4 files in fragments (downloads) can be listed with no length at all; FFmpeg reads it (only those files,
+            // remembered by size so it is read once)
+            for (k in list.indices) { val v = list[k]
+                if (v.durMs < 1500 && v.size >= 3_000_000 && v.name.lowercase().endsWith(".mp4")) {
+                    val key = "fragLen_${v.id}_${v.size}"
+                    val known = Prefs.long(key, -1)
+                    val d = if (known >= 0) known else {
+                        val path = "/storage/emulated/0/" + v.rel + v.name
+                        (if (Probe.fragmented(path)) Probe.ffDurMs(path) else 0L).also { Prefs.putLong(key, it) }
+                    }
+                    if (d > 1500) list[k] = v.copy(durMs = d)
+                } }
             val outs = Db.outputUris()
             val mine = list.filter { isMine(it, outs) }.map { it.id }.toSet()
             val cd = ArrayList<Vid>(); val sk = ArrayList<Vid>(); val dn = ArrayList<Vid>()

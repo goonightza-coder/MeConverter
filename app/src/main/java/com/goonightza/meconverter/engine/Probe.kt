@@ -37,6 +37,14 @@ object Probe {
      * Android's readers have to walk such a file from the beginning to reach a point in it; FFmpeg does not.
      * Read from the top-level box headers only (a few bytes each).
      */
+    /** Length from FFmpeg (ms), 0 if unknown. */
+    suspend fun ffDurMs(path: String): Long {
+        val r = Ff.run(listOf("-hide_banner", "-nostdin", "-i", path), "probe", keepLines = 40)
+        val m = Regex("Duration: (\\d+):(\\d+):(\\d+)\\.(\\d+)").find(r.tail) ?: return 0
+        val (h, mi, se, f) = m.destructured
+        return ((h.toLong() * 3600 + mi.toLong() * 60 + se.toLong()) * 1000 + f.padEnd(3, '0').take(3).toLong())
+    }
+
     fun fragmented(path: String): Boolean {
         if (path.isEmpty()) return false
         return fragCache.getOrPut(path) {

@@ -24,6 +24,8 @@ import com.goonightza.meconverter.core.t
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -76,10 +78,12 @@ object Convert {
         active.incrementAndGet()
         try {
             val o = body(ctx, it.copy(fp = fp), tmp, stage).copy(fp = fp)
+            // stopped while it was ending (a piece's error can arrive with the stop): the finished pieces stay for next time
+            currentCoroutineContext().ensureActive()
             Work.drop(ctx, it.id); o
         }
         catch (e: CancellationException) { throw e }   // paused, stopped or killed: finished pieces stay for next time
-        catch (e: Throwable) { CrashLog.record(e, "convert"); Diag.count("convert.fail"); Work.drop(ctx, it.id)
+        catch (e: Throwable) { currentCoroutineContext().ensureActive(); CrashLog.record(e, "convert"); Diag.count("convert.fail"); Work.drop(ctx, it.id)
             Outcome("failed", t("เกิดข้อผิดพลาด: ", "Error: ") + (e.message ?: e.javaClass.simpleName).take(80), fp = fp) }
         finally { active.decrementAndGet(); tmp.deleteRecursively(); ahead.remove(it.id) }
     }
@@ -123,14 +127,6 @@ object Convert {
             Diag.note("source.keyframes", "$syncN keyframes in ${d / 1_000_000} s (every ~${String.format(Locale.US, "%.1f", d / 1e6 / syncN.coerceAtLeast(1))} s)")
             return b.toList() to counts.toList()
         } catch (e: Throwable) { CrashLog.record(e, "pieces"); return listOf(0L) to emptyList() } finally { ex.release() }
-    }
-
-    /** Length from FFmpeg (ms), 0 if unknown. */
-    private suspend fun ffDurMs(path: String): Long {
-        val r = Ff.run(listOf("-hide_banner", "-nostdin", "-i", path), "probe", keepLines = 40)
-        val m = Regex("Duration: (\\d+):(\\d+):(\\d+)\\.(\\d+)").find(r.tail) ?: return 0
-        val (h, mi, se, f) = m.destructured
-        return ((h.toLong() * 3600 + mi.toLong() * 60 + se.toLong()) * 1000 + f.padEnd(3, '0').take(3).toLong())
     }
 
     private fun sec(us: Long) = String.format(Locale.US, "%.6f", us / 1e6)
@@ -240,7 +236,7 @@ object Convert {
         val info0 = try { Probe.read(ctx, uri) } catch (e: Throwable) { return Outcome("failed", t("เปิดไฟล์นี้ไม่ได้", "Can't open this file")) }
         // a .mp4 in fragments can lack the length where Android looks for it (it reads 0 or the first part only);
         // FFmpeg reads it from the file's index of parts
-        val info = if (Probe.fragmented(info0.path) && info0.durMs < 3_000) ffDurMs(info0.path).takeIf { it > info0.durMs }
+        val info = if (Probe.fragmented(info0.path) && info0.durMs < 3_000) Probe.ffDurMs(info0.path).takeIf { it > info0.durMs }
             ?.let { Diag.count("probe.fragment_length"); info0.copy(durMs = it) } ?: info0 else info0
         if (Db.isOutput(item.fp)) return Outcome("skipped", t("เป็นไฟล์ที่แอปบีบแล้ว", "Already made by this app"))
         Db.doneFor(item.fp)?.let { d -> if (d.id != item.id) return Outcome("skipped", t("เคยบีบแล้ว", "Converted before")) }
@@ -251,6 +247,11 @@ object Convert {
         if (job == null) Work.drop(ctx, item.id)
         var feat: Feat? = null; var waitAnalyze = 0L; var waitAudio = 0L; var encMs = 0L
         val rates = java.util.concurrent.ConcurrentLinkedQueue<Double>(); var lanesUsed = false; var lanesK = 1
+        // phone warmth at the start and end (Android's levels: 0 none, 1 light, 2 moderate, 3 severe…)
+        fun heat() = try { (ctx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).currentThermalStatus } catch (_: Throwable) { -1 }
+        val heat0 = heat()
+        // per piece: kbps asked, kbps made, ceiling steps added
+        val pstat = java.util.concurrent.ConcurrentHashMap<Int, Triple<Int, Int, Int>>()
         // bits actually used / bits planned (the first piece's quality can change the rest of a long video)
         var kRatio = 1.0
         var plan: Plan; var way: Fast.Way
@@ -342,7 +343,7 @@ object Convert {
                             val askKbps = (usedKb[i] ?: kb0[i]).toDouble()
                             val over = gotKbps > askKbps * 1.15
                             val b0 = qpBoost.get()
-                            val b1 = when { sc.low >= Prefs.quality + 4 && over -> (b0 + 2).coerceAtMost(6); sc.low < Prefs.quality + 1 -> (b0 - 2).coerceAtLeast(0); else -> b0 }
+                            val b1 = when { Prefs.bool("qpBoostOff", false) -> 0; sc.low >= Prefs.quality + 4 && over -> (b0 + 2).coerceAtMost(6); sc.low < Prefs.quality + 1 -> (b0 - 2).coerceAtLeast(0); else -> b0 }
                             if (b1 != b0) { qpBoost.set(b1); Diag.count("qp.boost_$b1") }
                         }
                     } catch (e: CancellationException) { throw e } catch (_: Throwable) {} finally { ref.delete() }
@@ -377,7 +378,8 @@ object Convert {
                     prefetch(i)
                     val tp = System.currentTimeMillis()
                     usedKb[i] = (kb * Planner.codecFactor(plan.codec) / Planner.codecFactor(way.mime)).toInt()
-                    Fast.piece(ctx, input, info, pp(i), way, kb * 1000L, part, qpExtra = qpBoost.get(), onP = onF)
+                    val qpUsed = qpBoost.get()
+                    Fast.piece(ctx, input, info, pp(i), way, kb * 1000L, part, qpExtra = qpUsed, onP = onF)
                     rates.add(len(i) / 1000.0 / (System.currentTimeMillis() - tp).coerceAtLeast(1))
                     if (!part.exists() || part.length() < 200) throw IllegalStateException("piece not written")
                     val want = len(i); val last = i == n - 1
@@ -385,7 +387,9 @@ object Convert {
                     if (testBadPiece == i) { testBadPiece = null; got = want + 10_000_000 }
                     if (testLongSource == i) { testLongSource = null; got = want + 10_000_000; inUs = got }
                     val ofps = minOf(info.fps, pp(i).fps ?: info.fps)
-                    if (lengthOk(got, want, ofps, last)) return
+                    if (lengthOk(got, want, ofps, last)) {
+                        pstat[i] = Triple(usedKb[i] ?: kb, (part.length() * 8.0 / want.coerceAtLeast(1) * 1000).toInt(), qpUsed)
+                        return }
                     val inputWrong = inUs < 0 || !lengthOk(inUs, want, info.fps, last)
                     Diag.count("piece.length_bad")
                     Diag.note("piece.length", "part ${i + 1}: ${got / 1000} ms, expected ${want / 1000} ms, its part of the original ${if (inUs < 0) "?" else "${inUs / 1000} ms"}" +
@@ -564,12 +568,27 @@ object Convert {
         val line = String.format(Locale.US, "%dp→%dp %.0fs video in %.1fs = %.1fx (encode %.1fs, waited sound %.1fs, analysis %.1fs, %d part%s) · %.1f→%.1f MB, %d kbps (asked %d)",
             info.short, minOf(plan.w, plan.h), info.durMs / 1000.0, wall / 1000.0, info.durMs / wall.coerceAtLeast(1).toDouble(), encMs / 1000.0, waitAudio / 1000.0,
             waitAnalyze / 1000.0, n, if (n > 1) "s" else "", info.size / 1e6, out.length() / 1e6, (out.length() * 8 / info.durMs.coerceAtLeast(1)).toInt(), (plan.vBps * kRatio / 1000 + plan.aKbps).toInt())
+        val ps = pstat.toSortedMap()
+        if (ps.isNotEmpty()) Diag.note("pieces.last", ps.entries.joinToString(" · ") { (k, v) -> "${k + 1}: ${v.first}→${v.second}" + (if (v.third > 0) " q+${v.third}" else "") })
+        // does a higher ceiling bring this chip closer to the bits asked? judged over 6+ pieces each way, then kept
+        if (ps.values.any { it.third > 0 } && !Prefs.bool("qpBoostOff", false) && !Prefs.bool("qpBoostOk", false)) {
+            fun add(key: String, l: List<Triple<Int, Int, Int>>) { if (l.isEmpty()) return
+                Prefs.putLong("${key}_s", Prefs.long("${key}_s", 0) + (l.sumOf { it.second.toDouble() / it.first.coerceAtLeast(1) } * 1000).toLong()); Prefs.putInt("${key}_n", Prefs.int("${key}_n", 0) + l.size) }
+            add("qpbA", ps.values.filter { it.third > 0 }); add("qpb0", ps.values.filter { it.third == 0 })
+            val nA = Prefs.int("qpbA_n", 0); val n0 = Prefs.int("qpb0_n", 0)
+            if (nA >= 6 && n0 >= 6) {
+                val a = Prefs.long("qpbA_s", 0) / 1000.0 / nA; val z = Prefs.long("qpb0_s", 0) / 1000.0 / n0
+                val works = a <= 1.10 || a < z * 0.92
+                Prefs.putBool(if (works) "qpBoostOk" else "qpBoostOff", true); Diag.count(if (works) "qp.boost_kept" else "qp.boost_off")
+                Diag.note("qp.boost_check", String.format(Locale.US, "made/asked with a higher ceiling %.2f · without %.2f -> %s", a, z, if (works) "kept" else "off (this chip has its own floor)"))
+            }
+        }
         val rl = rates.toList()
         val line2 = line + String.format(Locale.US, " · source %s %.0f fps %d kbps%s%s · %s%s%s",
             info.codecName, info.fps, (info.vBitrate / 1000).toInt(), if (info.hdr != 0) " HDR" else "", if (Probe.fragmented(info.path)) " in fragments" else "",
             if (lanesUsed) "$lanesK at once" else "1 at a time", if (Fast.aaDirs.remove(dir.path)) " · softened resize" else "",
-            if (rl.size > 1) String.format(Locale.US, " · pieces %.1fx–%.1fx", rl.min(), rl.max()) else "")
-        Diag.note("speed.files", (listOf(line2) + Diag.noteOf("speed.files").split(" | ").filter { it.isNotBlank() }).take(5).joinToString(" | "))
+            if (rl.size > 1) String.format(Locale.US, " · pieces %.1fx–%.1fx", rl.min(), rl.max()) else "") + " · heat $heat0→${heat()}"
+        Diag.note("speed.files", (listOf(line2) + Diag.noteOf("speed.files").split(" | ").filter { it.isNotBlank() }).take(3).joinToString(" | "))
         val muted = info.aMime != null && plan.audio == "none"
         return Outcome("done", when { muted -> t("ตัดเสียงออก", "Sound removed"); target > 0 && out.length() > target -> t("ใหญ่กว่าขนาดที่ตั้งไว้เล็กน้อย", "Slightly over the size limit"); else -> "" },
             dest.toString(), out.length(), outFp, (out.length() * 8 / info.durMs.coerceAtLeast(1)).toInt(), vm, Caps.name(way.mime),

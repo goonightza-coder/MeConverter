@@ -172,7 +172,7 @@ object Diag {
     }
     fun get(k: String): Int = if (::sp.isInitialized) sp.getInt("c.$k", 0) else 0
     fun noteOf(k: String): String = if (::sp.isInitialized) sp.getString("n.$k", "") ?: "" else ""
-    fun note(k: String, v: String) { if (::sp.isInitialized) sp.edit().putString("n.$k", v.take(300)).putInt("nv.$k", BuildConfig.VERSION_CODE).apply() }
+    fun note(k: String, v: String) { if (::sp.isInitialized) sp.edit().putString("n.$k", v.take(1200)).putInt("nv.$k", BuildConfig.VERSION_CODE).apply() }
 
     fun readExitReasons(ctx: Context) {
         if (Build.VERSION.SDK_INT < 30) return

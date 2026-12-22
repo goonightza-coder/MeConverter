@@ -45,6 +45,9 @@ fun HomeScreen(act: Act) {
     @Suppress("UNUSED_VARIABLE") val tick = Jobs.tick
     // originals of finished files that may go: every check passed, quality measured and not low, sound kept in the new file
     var keepers by remember { mutableStateOf<List<com.goonightza.meconverter.core.Item>>(emptyList()) }
+    // originals this app put in the trash: still taking space until Android empties the trash (30 days)
+    var inTrash by remember { mutableStateOf<List<com.goonightza.meconverter.core.Item>>(emptyList()) }
+    LaunchedEffect(tick) { inTrash = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Db.history().filter { it.origTrashed == 1 && it.mediaId > 0 } } }
     LaunchedEffect(tick) { keepers = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Db.history().filter { i ->
         i.mediaId > 0 && i.origTrashed == 0 && i.vmaf != -1.0 && !(i.vmaf > 0 && i.vmaf < Prefs.quality - 8) && !com.goonightza.meconverter.engine.Over.dec(i.over).o.mute } } }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
@@ -96,6 +99,19 @@ fun HomeScreen(act: Act) {
                 Primary(t("ย้ายต้นฉบับไปถังขยะ", "Move originals to the trash"), Ic.trash) {
                     val l = keepers
                     act.trash(l.map { android.net.Uri.parse(it.uri) }) { ok -> if (ok) appScope.launchSafe("home.trash") { l.forEach { Db.save(it.copy(origTrashed = 1)) }; Jobs.tick++ } }
+                }
+            }
+        }
+        // space comes back only when the trash is emptied: one tap (Android asks first), for the originals the app trashed
+        if (inTrash.isNotEmpty() && android.os.Build.VERSION.SDK_INT >= 30) item {
+            Card(Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp)) {
+                Txt(t("ต้นฉบับในถังขยะ ${inTrash.size} ไฟล์ · ${mb(inTrash.sumOf { it.size })}", "${inTrash.size} originals in the trash · ${mb(inTrash.sumOf { it.size })}"), 15, w = FontWeight.SemiBold)
+                Txt(t("ไฟล์ในถังขยะยังกินพื้นที่จนกว่า Android จะลบเองใน 30 วัน ลบถาวรเพื่อได้พื้นที่คืนทันที (กู้คืนไม่ได้)",
+                    "Files in the trash still take space until Android empties it after 30 days. Delete them for good to get the space now (no undo)"), 12, MUT)
+                Ghost(t("ลบถาวร ได้คืน ${mb(inTrash.sumOf { it.size })}", "Delete for good · get ${mb(inTrash.sumOf { it.size })} back"), Ic.trash, WARNINK, Modifier.fillMaxWidth()) {
+                    val l = inTrash
+                    val pi = com.goonightza.meconverter.engine.Library.deleteRequest(ctx, l.map { android.net.Uri.parse(it.uri) })
+                    if (pi != null) act.ask(pi) { ok -> if (ok) appScope.launchSafe("home.delete") { l.forEach { Db.save(it.copy(origTrashed = 5)) }; com.goonightza.meconverter.core.Diag.count("trash.emptied"); Jobs.tick++ } }
                 }
             }
         }
