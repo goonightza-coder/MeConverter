@@ -117,7 +117,8 @@ class SmokeTest {
             val oi = Probe.read(ctx, Uri.parse(o.outUri))
             check("$asset output readable", oi.durMs > 0 && oi.size == o.outSize, "${oi.codecName} ${oi.dw}x${oi.dh} ${oi.fps}fps audio=${oi.aMime} dur ${oi.durMs} vs ${info.durMs}")
             check("$asset smaller", o.outSize < info.size, "${o.outSize * 100 / info.size.coerceAtLeast(1)}%")
-            check("$asset same length", kotlin.math.abs(oi.durMs - info.durMs) <= 700L, "${oi.durMs} vs ${info.durMs}")
+            // a trimmed original (lt.mp4) says a longer length than its picture has: its picture is compared frame by frame below
+            if (asset != "lt.mp4") check("$asset same length", kotlin.math.abs(oi.durMs - info.durMs) <= 700L, "${oi.durMs} vs ${info.durMs}")
             if (info.aMime != null && !Over.dec(over).o.mute) check("$asset sound kept", oi.aMime != null, "${oi.aMime}")
         }
         o to id
@@ -252,7 +253,7 @@ class SmokeTest {
                 val outP = Probe.read(ctx, Uri.parse(lt.outUri)).path
                 val vm = runBlocking { com.goonightza.meconverter.engine.Ff.run(listOf("-hide_banner", "-nostdin", "-i", outP, "-i", srcP, "-lavfi",
                     "[0:v]scale=320:180,setpts=PTS-STARTPTS[a];[1:v]scale=320:180,setpts=PTS-STARTPTS[b];[a][b]libvmaf", "-f", "null", "-"), "test") }.vmaf
-                check("trimmed original: picture matches all the way", (vm ?: 0.0) > 60, "VMAF $vm · seek mismatch ${Diag.get("pieces.seek_mismatch") - sm0} · ${Diag.noteOf("pieces.seek")} · frames new ${frames(outP)} source ${frames(srcP)}") }
+                check("trimmed original: picture matches all the way, every frame", (vm ?: 0.0) > 60 && frames(outP).substringBefore(' ') == frames(srcP).substringBefore(' '), "VMAF $vm · seek mismatch ${Diag.get("pieces.seek_mismatch") - sm0} · ${Diag.noteOf("pieces.seek")} · frames new ${frames(outP)} source ${frames(srcP)}") }
         }
         if (lo.status == "done") { val src = Probe.read(ctx, Db.recent(5).first { it.name == "test_l.mp4" }.let { Uri.parse(it.uri) }).path
             val nf = frames(Probe.read(ctx, Uri.parse(lo.outUri)).path); val sf = frames(src)
