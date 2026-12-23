@@ -252,7 +252,8 @@ object Quality {
             val fixed = try { Repair.retime(appCtx, item, q, st, late, offs) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Throwable) { com.goonightza.meconverter.core.CrashLog.record(e, "retime"); null }
             if (fixed != null) { Care.did("time"); Ai.say(item.id, t("แก้เวลาภาพให้ตรงต้นฉบับ (${late.values.first()} ms) โดยไม่บีบใหม่", "Put in step with the original (${late.values.first()} ms), nothing converted again")); Jobs.tick++; return true } }
         // still out of step: made again once, in one pass; after that kept, with the original
-        if (late.isNotEmpty() && late.values.any { kotlin.math.abs(it) >= 60 }) { note(p, sc!!, sc.mean)
+        // (a file made in one pass would come out the same again: only when it is far off)
+        if (late.isNotEmpty() && late.values.any { kotlin.math.abs(it) >= (if (st.starts.size > 1 && tried == 0) 60 else 150) }) { note(p, sc!!, sc.mean)
             Diag.count("time.not_fixed"); off(); remake(item, sc.min, onePass = true, why = t("เวลาภาพไม่ตรงต้นฉบับ", "Out of step with the original")); Diag.count("vmaf.measured"); onDone(item.id); return true }
         // the same moment, and far from it in the picture: part of the piece is broken (30 to 50, all others fine)
         val mid = spots.map { it.second }.sorted().let { if (it.isEmpty()) 0.0 else it[it.size / 2] }

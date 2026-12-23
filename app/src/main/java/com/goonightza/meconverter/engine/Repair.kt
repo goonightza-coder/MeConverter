@@ -31,17 +31,18 @@ object Repair {
      */
     suspend fun retime(ctx: Context, item: Item, q: Db.Qa, st0: Quality.QaState, late: Map<Long, Long>, seen: Map<Long, Long>): Db.Qa? {
         // where the pieces really start in the file, whatever was meant
-        val real = edges(File(q.out), st0.starts, 450_000)?.at ?: run { Diag.note("retime", "piece edges not found"); return null }
+        // (made in one pass: its own keyframes, at most 40 stretches, so an original with several edits can be followed)
+        val real = (if (st0.starts.size == 1) keys(File(q.out), item.durMs * 1000 / 40) else edges(File(q.out), st0.starts, 450_000)?.at) ?: run { Diag.note("retime", "piece edges not found"); return null }
         val st = Quality.QaState(st0.plan, real, st0.seen, st0.vm, st0.x)
         val p = st.plan ?: return null; val n = st.starts.size; val fps = Probe.read(ctx, Uri.fromFile(File(q.src))).fps
         fun of(ms: Long) = st.starts.indexOfLast { it / 1000 <= ms + 200 }.coerceAtLeast(0)
         suspend fun look(k: Int): Long? { val a = st.starts[k] / 1000; val e = (st.starts.getOrNull(k + 1)?.div(1000) ?: item.durMs)
             for (f in listOf(0.5, 0.25, 0.75)) { val at = a + ((e - a) * f).toLong(); if (at + 2000 > e) continue; Align.at(q.src, q.out, p.crop, at)?.let { return it.ms } }; return null }
         val by = HashMap<Int, Long>(); seen.forEach { (ms, o) -> by[of(ms)] = o }
-        val rest = if (n == 1) emptyList() else by.filterKeys { it > 0 }.values.toList()
+        val rest = by.filterKeys { it > 0 }.values.toList()
         val shift: List<Long>
         if (n == 1) shift = listOf(0L)
-        else if (rest.isNotEmpty() && rest.max() - rest.min() <= 34) {
+        else if (st0.starts.size > 1 && rest.isNotEmpty() && rest.max() - rest.min() <= 34) {
             // all the same: the exact amount from the keyframe itself, when it can be read
             val k = n / 2; val about = rest.sorted()[rest.size / 2] * 1000
             val exact = Clock.keyAt(q.src, st.starts[k] + about, fps)?.let { it - st.starts[k] }?.takeIf { kotlin.math.abs(it - about) < 20_000 } ?: about
@@ -85,6 +86,10 @@ object Repair {
             else Edges(counts, sizes, off, total * 1e6 / (lastT - off).coerceAtLeast(1), at)
         } catch (e: Throwable) { CrashLog.record(e, "repair.edges"); null } finally { ex.release() }
     }
+    private fun keys(f: File, apart: Long): List<Long>? { val ex = MediaExtractor()
+        return try { ex.setDataSource(f.path); ex.selectTrack(video(ex)); val l = ArrayList<Long>(); var o = -1L
+            while (ex.sampleTime >= 0) { if (ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) { val t = ex.sampleTime; if (o < 0) o = t; if (l.isEmpty() || t - o - l.last() >= apart) l.add(t - o) }; if (!ex.advance()) break }
+            l.ifEmpty { null } } catch (_: Throwable) { null } finally { ex.release() } }
     private fun first(f: File): Pair<Int, Int> { val ex = MediaExtractor(); return try { ex.setDataSource(f.path); ex.selectTrack(video(ex)); val s = ex.sampleSize.toInt(); var c = 0
         while (ex.sampleTime >= 0) { c++; if (!ex.advance()) break }; s to c } catch (_: Throwable) { -1 to 0 } finally { ex.release() } }
 
@@ -142,7 +147,8 @@ object Repair {
                     var z = k; while (z + 1 < n && z + 1 !in bad && put[z + 1] - put[z] == st.starts[z + 1] - st.starts[z]) z++
                     val frames = (k..z).sumOf { e.counts[it] }; val f = slot(); var ok = false
                     // the same keyframe whichever way the file's start is counted
-                    for (at in listOf(st.starts[k], st.starts[k] + e.offsetUs).distinct()) {
+                    val one = (1e6 / e.fps.coerceAtLeast(1.0)).toLong()
+                    for (at in listOf(st.starts[k], st.starts[k] + e.offsetUs, st.starts[k] + one, st.starts[k] + 2 * one, st.starts[k] - one).distinct().filter { it >= 0 }) {
                         f.delete(); Convert.cut(old.path, at, frames, e.fps.toFloat(), f) ?: continue
                         val (size, got) = first(f); if (size == e.firstSize[k] && got == frames) { ok = true; break } }
                     if (!ok) return no("part ${k + 1}–${z + 1} could not be copied exactly")
