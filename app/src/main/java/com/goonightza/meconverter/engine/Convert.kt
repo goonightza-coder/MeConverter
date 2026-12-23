@@ -315,7 +315,7 @@ object Convert {
         var kRatio = 1.0
         var anyLow = false
         // 3.19: what the app decided by itself for this file, in plain words (shown in History)
-        val ai = ArrayList<String>()
+        val ai: MutableList<String> = java.util.Collections.synchronizedList(ArrayList())
         // every piece read clean and joined as it is: the joined file need not be read again (29 s for 2 h in 3.14)
         var piecesClean = false
         var plan: Plan; var way: Fast.Way
@@ -411,7 +411,7 @@ object Convert {
             val matchOn = n > 1 && plan.crop == null && plan.hdr == "" && pf.all { it == null } && (plan.fps == null || plan.fps >= info.fps - 0.5f)
             val matchChecks = ConcurrentHashMap<Int, Deferred<Double?>>()
             // the check switches itself off when it costs time (this file) or kept costing time (this phone)
-            @Volatile var matchOff = Prefs.bool("matchOffPhone", false)
+            val matchOff = java.util.concurrent.atomic.AtomicBoolean(Prefs.bool("matchOffPhone", false))
             val matchMs = ArrayList<Long>(); var warmNoted = false
             var remade = 0; val remadeAt = sortedSetOf<Int>()
             val inFileOn = n >= 4 && plan.target == 0L && plan.hdr == "" && srcReadable
@@ -464,7 +464,7 @@ object Convert {
                 // 3.18: the other pieces compared with their part of the original at a few moments (3.17 on the OnePlus 10T:
                 // part 43 read VMAF < 30 twice and 98 once made again; only one piece in three was measured)
                 val seg = segs.firstOrNull { it.exists() }
-                if (seg != null && matchOn && !matchOff) {
+                if (seg != null && matchOn && !matchOff.get()) {
                     if (warm()) { Diag.count("match.skipped_warm"); if (!warmNoted) { warmNoted = true; ai.add(t("เครื่องอุ่น · ลดงานตรวจลง", "Phone warm · fewer checks")) } }
                     else { val keep = File(dir, "chk_%03d.mp4".format(Locale.US, i)); keep.delete()
                     if (seg.renameTo(keep)) matchChecks[i] = async(Dispatchers.IO) { checkSlots.withPermit {
@@ -472,7 +472,7 @@ object Convert {
                             val v = matches(keep, fin, len(i) / 1000.0)
                             val ms = System.currentTimeMillis() - t0; Diag.time("match.piece", ms)
                             // its own cost watched: over 1.5 s a piece on average over the first five = off for this file
-                            synchronized(matchMs) { matchMs.add(ms); if (matchMs.size == 5 && matchMs.average() > 1500 && !matchOff) { matchOff = true
+                            synchronized(matchMs) { matchMs.add(ms); if (matchMs.size == 5 && matchMs.average() > 1500 && !matchOff.get()) { matchOff.set(true)
                                 Diag.count("match.off_slow"); ai.add(t("ปิดการตรวจภาพย่อ เพื่อไม่ให้บีบช้าลง", "Picture check off so converting stays fast"))
                                 Prefs.putInt("matchSlow", Prefs.int("matchSlow", 0) + 1); if (Prefs.int("matchSlow", 0) >= 2) Prefs.putBool("matchOffPhone", true) } }
                             // a low reading is confirmed with VMAF before anything is made again (3.18: five pieces at 16–18 dB
@@ -670,7 +670,7 @@ object Convert {
             piecesClean = n > 1 && (0 until n).all { pieceNal[it]?.clean == true }
             if (remade > 0) ai.add(t("ซ่อมชิ้นเสีย $remade ชิ้น", "Repaired $remade faulty parts") + " (" + t("นาทีที่ ", "minute ") +
                 remadeAt.take(4).joinToString(", ") { "${b[it] / 60_000_000}" } + ")")
-            if (!matchOff && matchMs.size >= 5) Prefs.putInt("matchSlow", 0)
+            if (!matchOff.get() && matchMs.size >= 5) Prefs.putInt("matchSlow", 0)
             // two at once on this phone: broken parts counted; far more than one in twenty = one at a time from now on
             if (lanesUsed) { val lp = Prefs.int("lanesPieces", 0) + n; val lb = Prefs.int("lanesBroken", 0) + remade
                 Prefs.putInt("lanesPieces", lp); Prefs.putInt("lanesBroken", lb)
