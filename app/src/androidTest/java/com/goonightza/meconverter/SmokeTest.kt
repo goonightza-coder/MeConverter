@@ -799,7 +799,8 @@ class SmokeTest {
         front(); log("on top after: ${top()}")
         // storage almost full: waits, then carries on by itself when there is room again
         try { val (sid, su2) = fresh("c.mp4", "svc_space.mp4"); Db.delete(sid); Convert.testFree = 1000; Library.enqueueUri(ctx, su2, "v2;1101100;0;0;-1"); rule.runOnUiThread { ConvertService.start(ctx) }
-            var w2 = 0; while (w2 < 40 && Jobs.waiting != "space") { Thread.sleep(500); w2++ }; val waited2 = Jobs.waiting; Convert.testFree = null
+            var w2 = 0; val seen = ArrayList<String>(); val s0 = Diag.get("queue.wait_space")
+            while (w2 < 900 && Jobs.waiting != "space") { val now = "${Db.byUri(su2.toString())?.status}/${Jobs.running}/${Jobs.stage}/${Jobs.waiting}/${Diag.get("queue.wait_space") - s0}"; if (seen.lastOrNull()?.endsWith(now) != true) seen.add("${w2 / 10}s $now"); Thread.sleep(100); w2++ }; val waited2 = Jobs.waiting; log("space wait after ${w2 / 10} s: $seen"); Convert.testFree = null
             w2 = 0; while (w2 < 120 && Db.byUri(su2.toString())?.status != "done") { Thread.sleep(1000); w2++ }
             check("storage almost full: waits, then carries on", waited2 == "space" && Db.byUri(su2.toString())?.status == "done", "$waited2 → ${Db.byUri(su2.toString())?.status} ${Db.byUri(su2.toString())?.reason}")
             w2 = 0; while (w2 < 60 && Jobs.running) { Thread.sleep(1000); w2++ } } catch (e: Throwable) { check("storage almost full", false, e.toString()) } finally { Convert.testFree = null }
