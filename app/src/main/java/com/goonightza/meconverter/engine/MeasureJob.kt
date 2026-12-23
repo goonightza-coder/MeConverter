@@ -31,12 +31,15 @@ import kotlinx.coroutines.launch
  */
 class MeasureJob : JobService() {
     private var job: Job? = null
+    /** This look is over: Android ending it now (the next one was just asked for) must not add a second, earlier one. */
+    @Volatile private var over = false
 
     override fun onStartJob(params: JobParameters): Boolean {
+        over = false
         job = appScope.launch(Dispatchers.IO) {
             val more = try { work(applicationContext) } catch (e: CancellationException) { throw e }
                 catch (e: Throwable) { CrashLog.record(e, "measurejob"); Db.qaCount() > 0 }
-            jobFinished(params, false)
+            over = true; jobFinished(params, false)
             // the same job number: asked for again only after this run is over (asking earlier would stop it)
             if (more) schedule(applicationContext, LATER_MS)
         }
@@ -44,7 +47,7 @@ class MeasureJob : JobService() {
     }
 
     /** Android wants the time back (its limit is about 10 minutes): the file being measured is measured again next time. */
-    override fun onStopJob(params: JobParameters): Boolean { job?.cancel(); Diag.count("measurejob.stopped"); return true }
+    override fun onStopJob(params: JobParameters): Boolean { if (over) return false; job?.cancel(); Diag.count("measurejob.stopped"); return true }
 
     companion object {
         private const val ID = 7302
