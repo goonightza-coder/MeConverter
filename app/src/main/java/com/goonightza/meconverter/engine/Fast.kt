@@ -76,6 +76,8 @@ object Fast {
      */
     /** Softening before a reduction that is not a clean half (off only in the emulator test's comparison). */
     @Volatile var antiAlias = true
+    /** Emulator test only: the next piece looks as if the chip had stopped. */
+    @Volatile var testStill = false
     /** Work folders of files whose pieces were resized with softening (shown in each file's speed note). */
     val aaDirs: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     /** Encoder priority: 1 (as fast as possible) or 0 (realtime), whichever this phone's own test found faster. */
@@ -127,12 +129,14 @@ object Fast {
             val t0 = System.currentTimeMillis()
             tr.start(comp, out.path)
             try {
-                val ph = ProgressHolder(); var seen = -1; var still = 0
+                val ph = ProgressHolder(); var seen = -1; var seenLen = -1L; var still = 0
                 while (!done.isCompleted) {
                     if (Jobs.paused) { tr.cancel(); out.delete(); throw PausedEx() }
                     if (tr.getProgress(ph) == Transformer.PROGRESS_STATE_AVAILABLE) onP(ph.progress / 100f)
                     // 3.25: no step forward for a minute of its own time (Media3 notices most such cases after 10 s): given up
-                    if (ph.progress != seen) { seen = ph.progress; still = 0 } else if (++still > 240) throw IllegalStateException("stood still at ${ph.progress} %")
+                    // (a very long video in one piece can stay at the same percent for long: then the growing file counts)
+                    val len = out.length()
+                    if ((ph.progress != seen || len != seenLen) && !testStill) { seen = ph.progress; seenLen = len; still = 0 } else if (++still > (if (testStill) 6 else 240)) { testStill = false; Diag.count("chip.stood_still"); throw IllegalStateException("stood still at ${ph.progress} %") }
                     delay(250)
                 }
                 done.await()

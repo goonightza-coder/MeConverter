@@ -203,6 +203,8 @@ object Convert {
 
     /** Emulator test only: what goes wrong with a piece, once: "stuck" (the chip gives nothing), "bad" (looks wrong when looked at). */
     val testFault = ConcurrentHashMap<Int, String>()
+    /** Emulator test only: the speed a piece is said to have had (how many before it, made alone). */
+    @Volatile var testRate: ((Int, Boolean) -> Double)? = null
     /** Emulator test only: an unknown error once; the new file is said to be no smaller; free space as told. */
     @Volatile var testCrash = false
     @Volatile var testNoGain = false
@@ -601,7 +603,7 @@ object Convert {
                     // optional measuring rests until it is over
                     val mid = rates.toList().sorted().let { if (it.size < 4) 0.0 else it[it.size / 2] }
                     val isSlow = mid > 0 && rate < mid * 0.5; slowNow.set(isSlow); if (isSlow) slow[i] = slowWhy(ctx)
-                    rates.add(rate)
+                    rates.add(testRate?.invoke(rates.size, live.size <= 1) ?: rate)
                     if (!part.exists() || part.length() < 200) throw IllegalStateException("piece not written")
                     val want = len(i); val last = i == n - 1
                     var got = videoUs(part); var inUs = if (viaCut) videoUs(File(input.path!!)) else -1L

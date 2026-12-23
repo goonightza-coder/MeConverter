@@ -121,6 +121,6 @@ object Care {
         if (Prefs.bool("care_one_back", false)) out += t("บีบทีละชิ้นตอนแอปอยู่เบื้องหลัง เพราะเครื่องนี้ชิ้นเสียบ่อยตอนนั้น", "One part at a time in the background: parts broke more often then")
         return out }
     fun reset() { for (b in listOf("front", "back", "off", "back1", "off1")) { Prefs.putInt("care_made_$b", 0); Prefs.putInt("care_bad_$b", 0) }
-        for (b in listOf("off", "back")) { Prefs.putBool("care_one_$b", false); Prefs.putBool("care_one_${b}_no", false) } }
+        for (b in listOf("off", "back")) { Prefs.putBool("care_one_$b", false); Prefs.putBool("care_one_${b}_no", false) }; Prefs.putString("care_change", "") }
     fun where(b: String, heat: Int, two: Boolean) = String.format(Locale.US, "%s, heat %d, %s", when (b) { "off" -> "screen off"; "back" -> "app in the background"; else -> "app in front" }, heat, if (two) "2 at once" else "1 at a time")
 }

@@ -547,6 +547,16 @@ class SmokeTest {
         fun waitPieces(id: Long, n: Int) { var w = 0; while (w < 600 && (Db.job(id)?.done?.size ?: 0) < n) { Thread.sleep(100); w++ } }
         run { val way0 = Diag.get("encode.next_way"); val s0 = Diag.get("care.stuck"); val t0 = Prefs.bool("tunedOk", true); Convert.testFault.clear(); Convert.testFault[1] = "stuck"
             one("the chip stands still at one piece", "l2.mp4", verdict = { o, u -> same(o, u) && Diag.get("care.stuck") == s0 + 1 && Diag.get("encode.next_way") == way0 && Prefs.bool("tunedOk", true) == t0 }) { "tried again ${Diag.get("care.stuck") - s0} · next way ${Diag.get("encode.next_way") - way0}" } }
+        run { val s0 = Diag.get("chip.stood_still"); com.goonightza.meconverter.engine.Fast.testStill = true
+            one("the chip gives nothing: given up and made again", "l3.mp4", verdict = { o, u -> same(o, u) && Diag.get("chip.stood_still") == s0 + 1 }) { "given up ${Diag.get("chip.stood_still") - s0}" } }
+        // really switched off and on again while converting
+        run { val m0 = Diag.get("look.moved"); val f0 = Diag.get("look.faulty"); C.reset(); var off = false
+            one("the screen really goes off and on", "l2.mp4", act = { _, _ -> sh("input keyevent 223"); var w = 0; while (w < 50 && C.screen) { Thread.sleep(100); w++ }; off = !C.screen; Thread.sleep(3000); sh("input keyevent 224"); sh("wm dismiss-keyguard"); w = 0; while (w < 50 && !C.screen) { Thread.sleep(100); w++ } },
+                verdict = { o, u -> same(o, u) && off && C.screen && Diag.get("look.moved") > m0 && Diag.get("look.faulty") == f0 && Prefs.int("care_made_off", 0) + Prefs.int("care_made_off1", 0) > 0 }) { "off seen $off · looked at ${Diag.get("look.moved") - m0} · made while off ${Prefs.int("care_made_off", 0)}" } }
+        // a long slow stretch: one piece at a time is tried, and kept when faster
+        run { Convert.pieceMaxMs = 4_000; Convert.pieceLenMs = 1_000; val s0 = Diag.get("care.slow_one"); Convert.testRate = { k, alone -> if (k < 4) 10.0 else if (alone) 6.0 else 2.0 }
+            one("slow for long: one at a time is tried and kept if faster", "l3.mp4", verdict = { o, u -> same(o, u) && Diag.get("care.slow_one") == s0 + 1 }) { "${Diag.noteOf("care.slow")} · tried ${Diag.get("care.slow_trial")}" }
+            Convert.testRate = null; Convert.pieceMaxMs = 8_000; Convert.pieceLenMs = 6_000 }
         run { val s0 = Diag.get("care.redo"); C.moved(); Convert.testFault.clear(); Convert.testFault[0] = "bad"
             one("a faulty piece is made again while converting", "l3.mp4", act = { _, _ -> Thread.sleep(500); C.moved() }, verdict = { o, u -> same(o, u) && Diag.get("care.redo") == s0 + 1 && Diag.noteOf("care.broken").contains("part 1") }) { "redone ${Diag.get("care.redo") - s0} · looks after a change ${Diag.get("look.moved")}, neighbours ${Diag.get("look.together")}, again ${Diag.get("look.again")} · ${Diag.noteOf("care.broken")}" } }
         run { val m0 = Diag.get("look.moved"); val f0 = Diag.get("look.faulty")
@@ -567,7 +577,7 @@ class SmokeTest {
         run { C.reset(); C.count("front", false, 200, 1); C.count("off", false, 60, 1); C.decide(); val no = !Prefs.bool("care_one_off", false); C.count("off", false, 40, 7); C.decide(); val yes = Prefs.bool("care_one_off", false)
             C.count("off", true, 60, 6); C.decide(); val back = !Prefs.bool("care_one_off", false) && Prefs.bool("care_one_off_no", false); val note = Diag.noteOf("care.when"); C.reset()
             check("care: learns what breaks pieces here, and lets go when it does not help", no && yes && back, note) }
-        run { val q0 = Prefs.int("qpMinAdd", 0); C.changed("qpMinAdd", q0); Prefs.putInt("qpMinAdd", q0 + 4); C.afterFile(40, 1); val stays = Prefs.int("qpMinAdd", 0) == q0 + 4; val said = C.afterFile(40, 5); val taken = Prefs.int("qpMinAdd", 0) == q0; Prefs.putInt("qpMinAdd", q0)
+        run { val q0 = Prefs.int("qpMinAdd", 0); val lb = Prefs.int("lanesBroken", 0); Prefs.putInt("lanesBroken", 0); C.changed("qpMinAdd", q0); Prefs.putInt("qpMinAdd", q0 + 4); C.afterFile(40, 1); val stays = Prefs.int("qpMinAdd", 0) == q0 + 4; val said = C.afterFile(40, 5); val taken = Prefs.int("qpMinAdd", 0) == q0; Prefs.putInt("qpMinAdd", q0); Prefs.putInt("lanesBroken", lb)
             check("care: its own chip setting is taken back when pieces break more often", stays && taken && said != null, "$said") }
         run { val t0 = System.currentTimeMillis(); C.moved(); val b = C.bucket(t0..System.currentTimeMillis()); check("care: knows what the phone was doing", b in listOf("front", "back", "off") && C.changedIn(t0..System.currentTimeMillis()) && !C.changedIn(1000L..2000L), b) }
         // 3.24's forgotten run, put into the memory from its notes
