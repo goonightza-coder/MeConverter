@@ -144,14 +144,14 @@ object Repair {
                     if (!ok) return no("part ${k + 1} came out wrong twice")
                     files.add(f); bounds.add(put[k]); k++
                 } else {
-                    var z = k; while (z + 1 < n && z + 1 !in bad && put[z + 1] - put[z] == st.starts[z + 1] - st.starts[z]) z++
+                    val tried = ArrayList<String>(); var z = k; while (z + 1 < n && z + 1 !in bad && put[z + 1] - put[z] == st.starts[z + 1] - st.starts[z]) z++
                     val frames = (k..z).sumOf { e.counts[it] }; val f = slot(); var ok = false
                     // the same keyframe whichever way the file's start is counted
                     val one = (1e6 / e.fps.coerceAtLeast(1.0)).toLong()
                     for (at in listOf(st.starts[k], st.starts[k] + e.offsetUs, st.starts[k] + one, st.starts[k] + 2 * one, st.starts[k] - one).distinct().filter { it >= 0 }) {
                         f.delete(); Convert.cut(old.path, at, frames, e.fps.toFloat(), f) ?: continue
-                        val (size, got) = first(f); if (size == e.firstSize[k] && got == frames) { ok = true; break } }
-                    if (!ok) return no("part ${k + 1}–${z + 1} could not be copied exactly")
+                        val (size, got) = first(f); if (size == e.firstSize[k] && got == frames) { ok = true; break }; tried.add("${at / 1000} ms: $size bytes $got frames") }
+                    if (!ok) return no("part ${k + 1}–${z + 1} could not be copied exactly (wanted ${e.firstSize[k]} bytes, $frames frames; got $tried)")
                     files.add(f); bounds.add(put[k]); k = z + 1
                 }
             }
