@@ -461,12 +461,14 @@ object Quality {
             val kb = Regex("(\\d+) kbps .*?/ ([\\d.]+) \\(").findAll(Diag.noteOf("runs")).lastOrNull { r -> kotlin.math.abs(r.groupValues[2].toDouble() - i.vmaf) < 0.06 }?.groupValues?.get(1)?.toIntOrNull() ?: 0
             val mime = when (i.outCodec) { "HEVC" -> "video/hevc"; "H.264" -> "video/avc"; "AV1" -> "video/av01"; else -> continue }
             Db.putQa(Db.Qa(i.id, QaState(p, b, emptySet(), "", mapOf("w" to "$mime,true", "c" to c.joinToString(","), "kb" to "$kb", "again" to "1")).enc(), info.path, o.path, false))
-            Db.save(i.copy(vmaf = -1.0)); Diag.count("check.again")
+            Prefs.putBool("ask_${i.id}", true); Db.save(i.copy(vmaf = -1.0)); Diag.count("check.again")
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Throwable) { com.goonightza.meconverter.core.CrashLog.record(e, "look.again") }
     }
 
     private fun remake(item: com.goonightza.meconverter.core.Item, v: Double, onePass: Boolean, minute: Long = -1, why: String? = null) {
         val now = Db.get(item.id) ?: item; val h = item.uri.hashCode()
+        // looked at again after the update (lookAgain): making a file of an earlier day again is the user's choice
+        if (Prefs.bool("ask_${item.id}", false)) { Db.save(now.copy(vmaf = v)); warn(now, "⚠ " + (why ?: t("ภาพไม่ตรงต้นฉบับบางช่วง", "Picture off its original in places")) + t(" · ต้นฉบับยังอยู่ กดบีบอีกครั้งได้", " · original kept, it can be made again")); return }
         val once = "onePass_$h"; val again = "redoPic_$h"
         val key = if (!onePass && !Prefs.bool(again, false)) again else once
         if (now.origTrashed != 0 || now.outUri.isEmpty() || Prefs.bool(key, false)) {

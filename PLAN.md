@@ -450,3 +450,27 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
   app chose itself is taken back when pieces break more often after it.
 - Checks after converting wait for a hot phone only (thermal MODERATE), a warm one gets a breath between pieces.
 - Test section "care": each of these made to happen.
+
+## 3.26
+- 3.25 on the OnePlus 10T: a second film (2:01:02) read VMAF 89.0 / 40.4 with places at 11 and 77; by eye the new file is a
+  touch out of step with its original, the first film is not. Its part 4 had read 88+ at the same place while converting
+  (against its own cut), so the picture was right and the timing was not.
+- Found in the emulator with originals that have times of their own (picture later than sound, several edits): pieces were
+  placed by Android's raw frame times; players, FFmpeg and the sound follow the file's edits. Clock.line reads both and
+  places the pieces by the file's own time. Whether this film is that case is only known after a run on the phone.
+- Not causes but results are checked now. A new file is its original in six ways: picture, timing, sound, length, colours
+  and shape, playing. Each fault goes the same way: put right without converting -> that part again -> the whole once
+  more another way -> kept, said so, and the original never removed by the app (warn_<id>).
+  - timing: frame times of each piece against the original's (nothing decoded); Align finds where a low place belongs
+    (shifts of 1/60 s up to 0.5 s, 8 s when far off) before anything is called broken; Repair.retime copies the pieces to
+    their right places (seconds, no converting).
+  - sound: loudness curves at three places; starts and gaps kept (aresample first_pts/async). colours: chroma of the
+    pictures looked at anyway. length, shape: Complete.fault before saving.
+- After a repair the same places are measured again and the score in History is the file's own.
+- Once after the update: files with a score far below the target are looked at again (lookAgain); never converted again
+  without being asked.
+- Checks give way: next to a conversion only on a cool phone; joins are skipped once the checks took 30 s + 2.5 % of the
+  video's length; the time is in the report (check.files).
+- Compare: the original follows by playing up to 15 % faster or slower, no more jumps every 0.1 s.
+- Left as it is: a one-pass file whose original has an edit in the middle can stay two frames off after that edit.
+- Test section "match".
