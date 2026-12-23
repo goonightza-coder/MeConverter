@@ -80,10 +80,10 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
     var muteOk by remember { mutableStateOf(false) }
     var askDel by remember { mutableStateOf(false) }
     // without sound a replace counts only once confirmed for this file
-    val destNow = if ((opts.mute || Prefs.muteAll) && !muteOk) minOf(dest, Dest.FOLDER) else dest
+    val destNow = if ((opts.mute || (Prefs.muteAll && !opts.keepSound)) && !muteOk) minOf(dest, Dest.FOLDER) else dest
     val plan: Plan? = if (i != null && f != null) Planner.make(i, f, opts, target, q = q, maxShort = rs) else null
     var destOpen by remember { mutableStateOf(false) }
-    val mutedNow = opts.mute || Prefs.muteAll
+    val mutedNow = opts.mute || (Prefs.muteAll && !opts.keepSound)
 
     // 3.23: the choices in short lines, what comes out and the button always in sight; the AI's own choices (black bars, 30 fps, noise, sound) are not shown any more (3.24)
     Column(Modifier.fillMaxSize()) {
@@ -116,9 +116,9 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
                     Divider1()
                     QualityPicker(q) { q = it }
                     // how much smaller without sound, told before and after switching
-                    val muteSaves = if (i.aMime == null) 0 else { val a = Planner.make(i, f, opts.copy(mute = false), target, q = q, maxShort = rs, ignoreMuteAll = true).estBytes; val b = Planner.make(i, f, opts.copy(mute = true), target, q = q, maxShort = rs).estBytes
+                    val muteSaves = if (i.aMime == null) 0 else { val a = Planner.make(i, f, opts.copy(mute = false, keepSound = true), target, q = q, maxShort = rs).estBytes; val b = Planner.make(i, f, opts.copy(mute = true), target, q = q, maxShort = rs).estBytes
                         ((1 - b.toDouble() / a.coerceAtLeast(1)) * 100).toInt().coerceAtLeast(0) }
-                    if (i.aMime != null) { Divider1(); SwitchRow(t("ตัดเสียงออก", "Leave the sound out"), "", mutedNow, "−${muteSaves}%") { opts = opts.copy(mute = it) } }
+                    if (i.aMime != null) { Divider1(); SwitchRow(t("ตัดเสียงออก", "Leave the sound out"), "", mutedNow, "−${muteSaves}%") { opts = opts.copy(mute = it, keepSound = !it) } }
                     Divider1()
                     GoRow(t("เมื่อบีบเสร็จ", "When it is done"), when (destNow) { Dest.FOLDER -> t("เก็บทั้งคู่ · โฟลเดอร์ที่เลือก", "Keep both · your folder"); Dest.REPLACE_TRASH -> t("แทนที่ · ต้นฉบับไปถังขยะ", "Replace · original to the trash")
                         Dest.REPLACE_DELETE -> t("แทนที่ · ลบต้นฉบับถาวร", "Replace · original deleted for good"); else -> t("เก็บไว้ทั้งคู่", "Both are kept") }, arrow = if (destOpen) Ic.up else Ic.down) { destOpen = !destOpen }

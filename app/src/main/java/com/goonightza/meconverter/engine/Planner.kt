@@ -10,9 +10,11 @@ import kotlin.math.roundToInt
  * Switches on the analysis screen (on by default, mute off). Position 3 (stabilise) is no longer used.
  * mute = picture only, the sound is left out.
  */
-data class Opts(val res: Boolean = true, val fps: Boolean = true, val denoise: Boolean = true, val audio: Boolean = true, val crop: Boolean = true, val mute: Boolean = false) {
-    fun enc() = listOf(res, fps, true, denoise, audio, crop, mute).joinToString("") { if (it) "1" else "0" }
-    companion object { fun dec(s: String) = if (s.length < 6) Opts() else Opts(s[0] == '1', s[1] == '1', s[3] == '1', s[4] == '1', s[5] == '1', s.getOrNull(6) == '1') }
+data class Opts(val res: Boolean = true, val fps: Boolean = true, val denoise: Boolean = true, val audio: Boolean = true, val crop: Boolean = true, val mute: Boolean = false,
+    /** This file keeps its sound although Settings leaves it out of every file (3.24; the switch could not be turned off). */
+    val keepSound: Boolean = false) {
+    fun enc() = listOf(res, fps, true, denoise, audio, crop, mute, keepSound).joinToString("") { if (it) "1" else "0" }
+    companion object { fun dec(s: String) = if (s.length < 6) Opts() else Opts(s[0] == '1', s[1] == '1', s[3] == '1', s[4] == '1', s[5] == '1', s.getOrNull(6) == '1', s.getOrNull(7) == '1') }
 }
 
 /**
@@ -82,7 +84,7 @@ object Planner {
     /**
      * early = only the file's own numbers are known (no frames looked at yet): skips only what is clearly not worth it.
      */
-    fun make(info: Info, feat: Feat?, o: Opts = Opts(), target: Long = 0, codec: String = Caps.best(), early: Boolean = false, q: Int = Prefs.quality, maxShort: Int = Prefs.maxShort, ignoreMuteAll: Boolean = false): Plan {
+    fun make(info: Info, feat: Feat?, o: Opts = Opts(), target: Long = 0, codec: String = Caps.best(), early: Boolean = false, q: Int = Prefs.quality, maxShort: Int = Prefs.maxShort): Plan {
         val kind = feat?.kind ?: "general"
         val hdrIn = info.hdr != 0
         val sdr = hdrIn && (Prefs.hdrSdr || codec == MimeTypes.VIDEO_H264 || !Prefs.bool("hdrEncOk", true))
@@ -108,7 +110,7 @@ object Planner {
         val qf = qf(q)
         // sound
         val audio: String; val ak: Int
-        if (info.aMime == null || o.mute || (Prefs.muteAll && !ignoreMuteAll)) { audio = "none"; ak = 0 } else {
+        if (info.aMime == null || o.mute || (Prefs.muteAll && !o.keepSound)) { audio = "none"; ak = 0 } else {
             val opus = Prefs.opusOk
             // Opus: 32 kbps stereo sounds right on a phone (2.9; was 48)
             val base = if (info.aChannels >= 2) (if (target0 >= 95) 48 else if (target0 <= 90) 28 else 32) else (if (target0 >= 95) 32 else if (target0 <= 90) 20 else 24)

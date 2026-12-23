@@ -90,8 +90,12 @@ object Quality {
             val dis = (if (skipOut > 0) "trim=start_frame=$skipOut," else "") + "format=yuv420p,$ts"
             return "[0:v]$dis[d];[1:v]$ref[r];[d][r]libvmaf=${model}n_subsample=2:n_threads=2" + (if (log.isNotEmpty()) ":log_path=$log:log_fmt=csv" else "")
         }
-        suspend fun vmAt(st: Long, len: Long, c: String) = Ff.run(listOf("-hide_banner", "-nostdin", "-threads", "2", "-ss", sec(st), "-t", sec(len), "-i", out,
-            "-ss", sec(st + refOffMs), "-t", sec(len), "-i", src, "-an", "-sn", "-dn", "-lavfi", c, "-f", "null", "-"), "vmaf").vmaf
+        // a measuring process that dies once (not a refused model: that ends cleanly) is started once more
+        suspend fun vmAt(st: Long, len: Long, c: String): Double? {
+            for (go in 0..1) { val r = Ff.run(listOf("-hide_banner", "-nostdin", "-threads", "2", "-ss", sec(st), "-t", sec(len), "-i", out,
+            "-ss", sec(st + refOffMs), "-t", sec(len), "-i", src, "-an", "-sn", "-dn", "-lavfi", c, "-f", "null", "-"), "vmaf")
+                if (r.vmaf != null || r.code < 128 || go == 1) return r.vmaf; Diag.count("vmaf.started_again") }
+            return null }
         val spotList = at ?: spots(durMs, pieceStartsMs, places)
         for ((st, len) in spotList) {
             suspend fun vm(c: String) = vmAt(st, len, c)

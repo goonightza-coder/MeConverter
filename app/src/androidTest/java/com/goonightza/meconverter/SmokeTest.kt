@@ -620,6 +620,10 @@ class SmokeTest {
             check("repair: the file with the wrong piece is gone, no copy left", !gone)
             Db.hide(listOf(id))
         } catch (e: Throwable) { check("repair", false, e.toString()); Db.qaRows().forEach { Db.deleteQa(it.itemId) } }
+        // sound left out of every file in Settings, kept for one file
+        run { val i = Probe.read(ctx, add("c.mp4", "keep_c.mp4")); Prefs.set("muteAll", true); val O = com.goonightza.meconverter.engine.Opts(keepSound = true)
+            val m = Planner.make(i, null).audio; val k = Planner.make(i, null, Over.dec(Over(O).enc()).o).audio; Prefs.set("muteAll", false)
+            check("one file can keep its sound when Settings leaves it out", m == "none" && k != "none", "$m / $k") }
         // the app's memory of a video's earlier runs, with the OnePlus 10T's own numbers of 23/12 (499 / 534 / 571 MB)
         run {
             val R = com.goonightza.meconverter.engine.Runs
