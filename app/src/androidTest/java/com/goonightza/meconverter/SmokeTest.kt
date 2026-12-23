@@ -338,6 +338,7 @@ class SmokeTest {
             val oo = runBlocking { Convert.run(ctx, Db.get(ido)!!) }; store(ido, oo); Convert.testOddPiece = null; Learn.lanesOverride = 1
             val fr = if (oo.status == "done") frames(Probe.read(ctx, Uri.parse(oo.outUri)).path).substringBefore(' ') else "?"
             check("odd piece made again before joining, every frame kept", oo.status == "done" && Diag.get("odd.faulty") == f0 + 1 && fr == frames(Probe.read(ctx, uo).path).substringBefore(' '), "${oo.status} ${oo.reason} · looked ${Diag.get("odd.looked")} · frames $fr") }
+        val oddMade = Diag.get("piece.bad")
         // a part of the original that is itself too long (frames an editing app cut off, 2.6 on the OnePlus 10T): cut again
         // by time and made again with the same settings, and the encoder is not blamed
         val ct0 = Diag.get("piece.cut_by_time"); val way0 = Diag.get("encode.next_way")
@@ -452,7 +453,7 @@ class SmokeTest {
                 check("size test setting applies only while tried", tried == d0 + 4 && F.qpMinAdd() == d0, "learned $d0 · tried $tried · after ${F.qpMinAdd()}")
                 check("AI switches a costly quiet check off, keeps a cheap one, brings it back on a problem", stillOn && off && cheapStays && back && sum.size >= 3, sum.joinToString(" | ")) }
             log("picture check: off for slowness ${Diag.get("match.off_slow")} · confirmed with VMAF ${Diag.get("piece.match_confirm")} · skipped warm ${Diag.get("match.skipped_warm")}")
-            check("no normal piece flagged by the piece checks", Diag.get("piece.bad") == 0 && Diag.get("piece.check_systematic") == 0 && Diag.get("piece.match_low") == 0 && Diag.get("piece.match_systematic") == 0,
+            check("no normal piece flagged by the piece checks", Diag.get("piece.bad") == oddMade && oddMade <= 1 && Diag.get("piece.check_systematic") == 0 && Diag.get("piece.match_low") == 0 && Diag.get("piece.match_systematic") == 0,
                 "bad ${Diag.get("piece.bad")} · systematic ${Diag.get("piece.check_systematic")} · far ${Diag.get("piece.match_low")}/${Diag.get("piece.match_systematic")} · ${Diag.noteOf("piece.bad")} ${Diag.noteOf("piece.match")}")
             check("quality target kept per file and used by the plan", q1.q() == 95 && q0.q() == Prefs.quality && e95 > e90, "q ${q1.q()} · old ${q0.q()} · est 90: ${e90 / 1000} KB 95: ${e95 / 1000} KB")
         }
@@ -575,7 +576,7 @@ class SmokeTest {
             val si = Probe.read(ctx, Uri.parse(it0.uri)); val oi = Probe.read(ctx, Uri.parse(it0.outUri)); val pl = Planner.make(oi, null).copy(crop = null, hdr = "")
             val starts = listOf(0L, 5_000_000L, 10_000_000L, 15_000_000L)
             fun put(seen: Set<Int>) { Db.save(it0.copy(vmaf = -1.0)); Db.putQa(Db.Qa(it0.id, Quality.QaState(pl, starts, seen, "v91.50").enc(), si.path, oi.path, false)) }
-            Prefs.putString("spots_${it0.id}", "")
+            Prefs.putString("spots_${it0.id}", ""); File(oi.path).copyTo(File(ctx.cacheDir, "good_l.mp4"), true)   // for the repair test below
             val m0 = Diag.get("piece.match_confirm"); val f0 = Diag.get("pic.files")
             // stopped after two pieces, then carried on
             put(emptySet()); runBlocking { Quality.drain(gated = false, stop = { Quality.QaState.dec(Db.qaRows().first().plan).seen.size >= 2 }) { } }
@@ -593,11 +594,10 @@ class SmokeTest {
                 "queued ${q != null} · ${Prefs.string("ai_${it0.id}", "")}")
             q?.let { Db.delete(it.id) }
         }
-        // 3.24: a finished file with one wrong piece (its original differs from 10 to 15 s) gets that piece only: found by the
+        // 3.24: a finished file with one wrong piece (its original differs from 11 to 16 s, as the pieces lie) gets that piece only: found by the
         // picture check, and by the quality measuring. Every frame, the sound and the name stay; the rest is not touched
         for (viaVmaf in listOf(false, true)) try {
-            val l0 = Db.done().firstOrNull { it.name == "test_l.mp4" && it.outUri.isNotEmpty() } ?: Db.done().first { it.name.startsWith("test_l3") && it.outUri.isNotEmpty() }
-            val good = Probe.read(ctx, Uri.parse(l0.outUri)).path; val name = if (viaVmaf) "fixv_mc.mp4" else "fixp_mc.mp4"
+            val good = File(ctx.cacheDir, "good_l.mp4").path; val name = if (viaVmaf) "fixv_mc.mp4" else "fixp_mc.mp4"
             val alt = add("l_alt.mp4", if (viaVmaf) "fixv.mp4" else "fixp.mp4")
             val cv = ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, name); put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4"); put(MediaStore.MediaColumns.RELATIVE_PATH, "Movies/MeConverter/") }
             val outU = ctx.contentResolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), cv)!!
@@ -606,7 +606,7 @@ class SmokeTest {
             val pl = Planner.make(ai, null).copy(w = oi.dw, h = oi.dh, fps = null, crop = null, denoise = 0f, hdr = "", target = 0)
             val way = com.goonightza.meconverter.engine.Fast.ways(pl.codec).first()
             val id = Db.save(Item(mediaId = ai.mediaId, uri = alt.toString(), name = ai.name, relPath = ai.relPath, size = ai.size, durMs = ai.durMs, status = "done", fp = "fix$viaVmaf", outUri = outU.toString(), outSize = oi.size, vmaf = -1.0, outW = oi.dw, outH = oi.dh, ts = System.currentTimeMillis()))
-            val st = Quality.QaState(pl, listOf(0L, 5_000_000L, 10_000_000L, 15_000_000L), emptySet(), if (viaVmaf) "" else "v91.00", mapOf("w" to "${way.mime},${way.tuned}", "c" to "150,150,150,150", "kb" to "400"))
+            val st = Quality.QaState(pl, listOf(0L, 6_000_000L, 11_000_000L, 16_000_000L), emptySet(), if (viaVmaf) "" else "v91.00", mapOf("w" to "${way.mime},${way.tuned}", "c" to "180,150,150,120", "kb" to "400"))
             Db.putQa(Db.Qa(id, st.enc(), ai.path, oi.path, false))
             val r0 = Diag.get("repair.done"); val t0 = System.currentTimeMillis()
             runBlocking { Quality.drain(gated = false) { } }
