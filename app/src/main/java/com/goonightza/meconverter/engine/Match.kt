@@ -51,6 +51,19 @@ object Clock {
         return Line(nb, lead, by)
     }
 
+    /** How many edits with a picture the file's picture track has (1 = an ordinary .mp4, 0 = none or another kind of file). */
+    fun edits(path: String): Int = try { java.io.RandomAccessFile(path, "r").use { r ->
+        var most = 0; val len = r.length(); var budget = 4000
+        fun walk(from: Long, to: Long) { var p = from
+            while (p + 8 <= to && budget-- > 0) { r.seek(p); var n = r.readInt().toLong() and 0xffffffffL; val t = ByteArray(4).also { r.readFully(it) }.toString(Charsets.ISO_8859_1); var h = 8L
+                if (n == 1L) { n = r.readLong(); h = 16L } else if (n == 0L) n = to - p
+                if (n < h) return
+                when (t) { "moov", "trak", "edts" -> walk(p + h, minOf(p + n, to))
+                    "elst" -> { r.seek(p + h); val v = r.readInt() ushr 24; val c = r.readInt().coerceIn(0, 1000); var k = 0
+                        repeat(c) { val m = if (v == 1) { r.readLong(); r.readLong() } else { r.readInt(); r.readInt().toLong() }; r.readInt(); if (m >= 0) k++ }; most = maxOf(most, k) } }
+                p += n } }
+        walk(0, len); most } } catch (_: Throwable) { 0 }
+
     private fun times(f: String): LongArray? { val ex = MediaExtractor()
         return try { ex.setDataSource(f)
             val v = (0 until ex.trackCount).first { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }; ex.selectTrack(v)

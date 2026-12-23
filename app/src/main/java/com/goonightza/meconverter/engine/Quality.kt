@@ -247,7 +247,7 @@ object Quality {
         // 3.26: only when it is the same moment (or its moment is nowhere): a file whose timing is off is put in step instead
         val offs = sc?.offs ?: emptyMap(); val tried = st.x["t"]?.toIntOrNull() ?: 0
         val late = offs.filterValues { kotlin.math.abs(it) >= 25 }
-        if (late.isNotEmpty() && tried < 2 && st.starts.size > 1) {
+        if (late.isNotEmpty() && tried < 2) {
             Diag.count("time.off"); Jobs.qaPart = t("แก้เวลาภาพ", "putting in step")
             val fixed = try { Repair.retime(appCtx, item, q, st, late, offs) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Throwable) { com.goonightza.meconverter.core.CrashLog.record(e, "retime"); null }
             if (fixed != null) { Care.did("time"); Ai.say(item.id, t("แก้เวลาภาพให้ตรงต้นฉบับ (${late.values.first()} ms) โดยไม่บีบใหม่", "Put in step with the original (${late.values.first()} ms), nothing converted again")); Jobs.tick++; return true } }
@@ -388,6 +388,12 @@ object Quality {
             // only the joins, and joining again did not help: the picture is right there, so the file stays; noted
             Diag.count("join.kept"); Prefs.putBool("joinTsTry", false)
         } else if (Prefs.bool("joinTsTry", false)) { Prefs.putBool("joinTsTry", false); Prefs.putBool("joinTs", true); Diag.count("learn.join_ts") }
+        // pictures seen by the quality measuring say nothing about colours (it goes by light only): three places at least
+        for (f in listOf(0.2, 0.5, 0.8)) { if (toned.first >= 3) break
+            val at = (durMs * f).toLong(); val t0 = System.currentTimeMillis()
+            val all = try { Convert.matchAll(q.src, q.out, at, p.crop) } catch (x: kotlinx.coroutines.CancellationException) { throw x } catch (_: Throwable) { null }
+            spent += System.currentTimeMillis() - t0
+            if (all != null && all[1] >= 24) toned = (toned.first + 1) to (toned.second + (if (minOf(all[2], all[3]) < 20) 1 else 0)) }
         // ---- 3.26: colours, the same way off in most pictures: made again once, in one pass
         if (toned.first >= 3 && toned.second * 10 >= toned.first * 6) { Diag.count("colour.off"); Diag.note("colour", "${toned.second} of ${toned.first} pictures"); Care.did("colour")
             off(); remake(item, st.min() ?: -2.0, onePass = true, why = t("สีไม่ตรงต้นฉบับ", "Colours off its original")); onDone(item.id); return true }

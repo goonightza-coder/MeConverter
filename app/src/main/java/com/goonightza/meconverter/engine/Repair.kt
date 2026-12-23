@@ -29,15 +29,19 @@ object Repair {
      * 3.26: a finished file whose pieces sit a little early or late is put in step: its pieces are copied to where they
      * belong (seconds, nothing is converted). [late]: places found out of step (ms → original's time minus the file's).
      */
-    suspend fun retime(ctx: Context, item: Item, q: Db.Qa, st: Quality.QaState, late: Map<Long, Long>, seen: Map<Long, Long>): Db.Qa? {
+    suspend fun retime(ctx: Context, item: Item, q: Db.Qa, st0: Quality.QaState, late: Map<Long, Long>, seen: Map<Long, Long>): Db.Qa? {
+        // where the pieces really start in the file, whatever was meant
+        val real = edges(File(q.out), st0.starts, 450_000)?.at ?: run { Diag.note("retime", "piece edges not found"); return null }
+        val st = Quality.QaState(st0.plan, real, st0.seen, st0.vm, st0.x)
         val p = st.plan ?: return null; val n = st.starts.size; val fps = Probe.read(ctx, Uri.fromFile(File(q.src))).fps
         fun of(ms: Long) = st.starts.indexOfLast { it / 1000 <= ms + 200 }.coerceAtLeast(0)
         suspend fun look(k: Int): Long? { val a = st.starts[k] / 1000; val e = (st.starts.getOrNull(k + 1)?.div(1000) ?: item.durMs)
             for (f in listOf(0.5, 0.25, 0.75)) { val at = a + ((e - a) * f).toLong(); if (at + 2000 > e) continue; Align.at(q.src, q.out, p.crop, at)?.let { return it.ms } }; return null }
         val by = HashMap<Int, Long>(); seen.forEach { (ms, o) -> by[of(ms)] = o }
-        val rest = by.filterKeys { it > 0 }.values
+        val rest = if (n == 1) emptyList() else by.filterKeys { it > 0 }.values.toList()
         val shift: List<Long>
-        if (rest.isNotEmpty() && rest.max() - rest.min() <= 34) {
+        if (n == 1) shift = listOf(0L)
+        else if (rest.isNotEmpty() && rest.max() - rest.min() <= 34) {
             // all the same: the exact amount from the keyframe itself, when it can be read
             val k = n / 2; val about = rest.sorted()[rest.size / 2] * 1000
             val exact = Clock.keyAt(q.src, st.starts[k] + about, fps)?.let { it - st.starts[k] }?.takeIf { kotlin.math.abs(it - about) < 20_000 } ?: about
@@ -45,39 +49,40 @@ object Repair {
         } else { for (k in 1 until n) if (k !in by) look(k)?.let { by[k] = it }
             var last = 0L; shift = List(n) { k -> if (k == 0) 0L else { by[k]?.let { last = it * 1000 }; last } } }
         val first = by[0] ?: look(0) ?: 0L
-        // the first piece early: all its frames but the very first come later. Late: it cannot start before the start
-        val lead = if (first > 0) first * 1000 else 0L
+        // the first piece early: all its frames but the very first come later. Late (hidden frames at the start were made
+        // too): those are passed over in a few thousandths of a second
+        val lead = if (kotlin.math.abs(first) >= 20) first * 1000 else 0L
         val put = st.starts.indices.map { if (it == 0) 0L else st.starts[it] + shift[it] }
         if (put.zipWithNext().any { (x, y) -> y <= x }) return null
         Diag.note("retime", "first part ${first} ms · others ${shift.drop(1).minOrNull()?.div(1000)} to ${shift.drop(1).maxOrNull()?.div(1000)} ms")
         checkAt = late.keys.lastOrNull { of(it) > 0 } ?: late.keys.first()
-        val moved = checkAt!! + (shift.getOrElse(of(checkAt!!)) { 0L } / 1000); checkAt = moved
+        val moved = checkAt!! + (if (of(checkAt!!) == 0) lead / 1000 else 0L) + (shift.getOrElse(of(checkAt!!)) { 0L } / 1000); checkAt = moved
         return run(ctx, item, q, st, emptySet(), place = put, late = lead)
     }
 
     /** Where each piece starts in the finished file: number of frames in it and the size of its first one. */
-    private class Edges(val counts: List<Int>, val firstSize: List<Int>, val offsetUs: Long, val fps: Double)
+    private class Edges(val counts: List<Int>, val firstSize: List<Int>, val offsetUs: Long, val fps: Double, val at: List<Long>)
 
     private fun video(ex: MediaExtractor): Int = (0 until ex.trackCount).first { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
 
-    private fun edges(f: File, starts: List<Long>): Edges? {
+    private fun edges(f: File, starts: List<Long>, tol: Long = 60_000): Edges? {
         val ex = MediaExtractor()
         return try {
             ex.setDataSource(f.path); ex.selectTrack(video(ex))
-            val counts = ArrayList<Int>(); val sizes = ArrayList<Int>(); var off = -1L; var total = 0; var lastT = 0L
+            val counts = ArrayList<Int>(); val sizes = ArrayList<Int>(); val at = ArrayList<Long>(); var off = -1L; var total = 0; var lastT = 0L
             while (ex.sampleTime >= 0) {
                 val tm = ex.sampleTime; lastT = maxOf(lastT, tm)
                 if (ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
                     if (off < 0) off = tm
                     // pieces were joined with their exact lengths, so each starts on a keyframe at its own time
-                    if (counts.size < starts.size && kotlin.math.abs(tm - off - (starts[counts.size] - starts[0])) < 60_000) { counts.add(0); sizes.add(ex.sampleSize.toInt()) }
+                    if (counts.size < starts.size && kotlin.math.abs(tm - off - (starts[counts.size] - starts[0])) < tol) { counts.add(0); at.add(tm - off); sizes.add(ex.sampleSize.toInt()) }
                 }
                 if (counts.isEmpty()) return null
                 counts[counts.size - 1]++; total++
                 if (!ex.advance()) break
             }
             if (counts.size != starts.size) { Diag.note("repair.edges", "${counts.size} of ${starts.size} pieces found in the file"); null }
-            else Edges(counts, sizes, off, total * 1e6 / (lastT - off).coerceAtLeast(1))
+            else Edges(counts, sizes, off, total * 1e6 / (lastT - off).coerceAtLeast(1), at)
         } catch (e: Throwable) { CrashLog.record(e, "repair.edges"); null } finally { ex.release() }
     }
     private fun first(f: File): Pair<Int, Int> { val ex = MediaExtractor(); return try { ex.setDataSource(f.path); ex.selectTrack(video(ex)); val s = ex.sampleSize.toInt(); var c = 0
@@ -103,8 +108,8 @@ object Repair {
         fun no(why: String): Db.Qa? { Diag.count("repair.not_possible"); Diag.note("repair", why); return null }
         val way = st.x["w"]?.split(',')?.let { Fast.Way(it[0], it.getOrNull(1) == "true") } ?: return no("made by an earlier version")
         val counts = st.x["c"].orEmpty().split(',').mapNotNull { it.toIntOrNull() }
-        if (st.x["nf"] == "1") return no("pieces with their own frame rate")
-        if (n < 2 || counts.size != n) return no("not made in pieces")
+        if (bad.isNotEmpty() && st.x["nf"] == "1") return no("pieces with their own frame rate")
+        if (bad.isNotEmpty() && (n < 2 || counts.size != n)) return no("not made in pieces")
         val old = File(q.out); val dir = File(ctx.cacheDir, "workfix${item.id}").apply { deleteRecursively(); mkdirs() }
         if (Convert.freeBytes(dir) < old.length() * 2 + 300_000_000L) { dir.deleteRecursively(); return no("not enough free space") }
         val t0 = System.currentTimeMillis()

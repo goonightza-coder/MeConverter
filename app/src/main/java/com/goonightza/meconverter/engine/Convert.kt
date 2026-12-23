@@ -364,7 +364,7 @@ object Convert {
         var joinMs = -1L; var joinFound = 0
         val structMs = java.util.concurrent.atomic.AtomicLong(0); val structRuns = java.util.concurrent.atomic.AtomicInteger(0); var structFound = 0
         // every piece read clean and joined as it is: the joined file need not be read again (29 s for 2 h in 3.14)
-        var piecesClean = false; var timeCutAny = false; var stateNote = ""
+        var piecesClean = false; var timeCutAny = false; var stateNote = ""; var late = 0L; var lead2 = 0L
         // how busy each piece is ("src"/"mot" to its values; Scene), and the pieces already compared with the original in full
         var busy: Pair<String, List<Double>>? = null
         val seenOk: MutableSet<Int> = ConcurrentHashMap.newKeySet()
@@ -850,6 +850,15 @@ object Convert {
             if (plan.audio != "none" && a == null) Diag.count("audio.missing")
             onStage(Stage.VERIFY, 0f, t("รวมไฟล์", "Joining"))
             if (!join(ctx, dir, n, b, a, way, uri, out, lead = lead)) return@coroutineScope false
+            // 3.26: an original with edits of its own, or a file made in one pass: is it in step? (two short looks) Joined
+            // again where it belongs if not; whatever is still off is found and put right after converting
+            if (srcReadable && plan.hdr == "" && (own != null || onePass || Clock.edits(src) > 1)) try {
+                val ms = info.durMs; val l = listOf(ms / 4, ms * 3 / 4).mapNotNull { Align.at(src, out.path, plan.crop, it)?.ms }
+                if (l.isNotEmpty() && l.all { kotlin.math.abs(it) >= 20 } && l.max() - l.min() <= 20) { val more = l.average().toLong() * 1000
+                    Diag.count("clock.rejoined"); Diag.note("clock.rejoin", "${more / 1000} ms"); Care.did("time")
+                    late = if (n == 1) 0L else more; lead2 = lead + more
+                    if (!join(ctx, dir, n, if (n == 1) b else b.mapIndexed { i, v -> if (i == 0) 0L else v + more }, a, way, uri, out, lead = lead2)) return@coroutineScope false }
+            } catch (e: CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "clock.rejoin") }
             // learned: how far this encoder lands from the bits asked for
             val asked = (0 until n).sumOf { j.crfs.getOrElse(it) { j.crf0 }.toLong() * len(it) / 8000 }
             val got = (0 until n).sumOf { File(dir, pieceName(it)).length() }
@@ -937,7 +946,7 @@ object Convert {
         if (srcReadable && plan.hdr == "") {
             val outPath = saved.path.takeIf { it.isNotEmpty() && File(it).canRead() }
             val keep = if (outPath == null) File(File(ctx.filesDir, "qa").apply { mkdirs() }, "${item.id}.mp4").takeIf { out.renameTo(it) || out.copyTo(it, true).exists() } else null
-            if (outPath != null || keep != null) { Db.putQa(Db.Qa(item.id, Quality.QaState(plan.copy(k = plan.k * kRatio), b, seenOk.toSet(), if (skipQa) "vskip" else "",
+            if (outPath != null || keep != null) { Db.putQa(Db.Qa(item.id, Quality.QaState(plan.copy(k = plan.k * kRatio), if (late == 0L) b else b.mapIndexed { i, v -> if (i == 0) 0L else v + late }, seenOk.toSet(), if (skipQa) "vskip" else "",
                 buildMap { put("w", "${way.mime},${way.tuned}"); put("c", counts.joinToString(",")); put("kb", "$kbAsked"); if (stateNote.isNotEmpty()) put("s", stateNote); if (pf.any { it != null } || timeCutAny) put("nf", "1")
                     if (lead > 0) put("ld", "$lead")
                     if (measured.isNotEmpty()) put("p", measured.toSortedMap().entries.joinToString("/") { (k, v) -> String.format(Locale.US, "%d:%.1f:%.1f", k, v.first, v.second) }) }).enc(), src, outPath ?: keep!!.path, keep != null)); MeasureJob.ensure(ctx); vm = -1.0 }
@@ -1077,6 +1086,9 @@ object Convert {
         a += listOf("-c", "copy", "-map_metadata", "-1", "-map_chapters", "-1")
         // the original's first picture comes a little after its start: the first frame here is shown from the start and all
         // others keep their time (3.26; the whole first part came early)
+        // the other way round (frames hidden in the original were made too): the first moments are passed over at once
+        if (lead < 0) { val l = String.format(Locale.US, "%.6f", -lead / 1e6); fun g(x: String) = "if(lte($x,STARTPTS),$x,if(lt($x-STARTPTS,$l/TB),STARTPTS+($x-STARTPTS)*0.05,$x-$l*0.95/TB))"
+            a += listOf("-bsf:v", "setts=pts='${g("PTS")}':dts='${g("DTS")}'") }
         if (lead > 0) { val l = String.format(Locale.US, "%.6f", lead / 1e6); a += listOf("-bsf:v", "setts=pts='if(gt(N,0),PTS+$l/TB,PTS)':dts='if(gt(N,0),DTS+$l/TB,DTS)'") }
         date?.let { a += listOf("-metadata", "creation_time=$it") }
         loc?.let { a += listOf("-metadata", "location=$it") }
