@@ -672,7 +672,11 @@ class SmokeTest {
                 check("phone model works", Quality.phoneOk && ph != null)
             } catch (e: Throwable) { check("VMAF calibration", false, e.toString()) }
         }
+        // nothing converts here (the flag is the service's, a direct Convert.run leaves it set)
+        Jobs.finishing = false; val again0 = Diag.get("vmaf.broken_redo"); val rt0 = Diag.get("retime.done")
         measureAll()
+        log("what the checks did to ordinary files: " + listOf("align", "retime", "repair", "colour", "sound", "pic.found").joinToString(" · ") { "$it: ${Diag.noteOf(it)}" })
+        check("ordinary files: none taken for out of step, off in colour or sound", Diag.get("vmaf.broken_redo") == again0 && Diag.get("retime.done") == rt0 && Db.queued().isEmpty(), "made again ${Diag.get("vmaf.broken_redo") - again0} · retimed ${Diag.get("retime.done") - rt0} · queued ${Db.queued().map { it.name + " " + it.reason }} · " + Db.recent(60).filter { com.goonightza.meconverter.engine.Ai.of(it.id).contains("step") || com.goonightza.meconverter.engine.Ai.of(it.id).contains("again in one pass") }.joinToString { it.name + ": " + com.goonightza.meconverter.engine.Ai.of(it.id) })
         val vm = Db.recent(50).filter { it.status == "done" && it.name.startsWith("test_") }
         log("last spots: ${Quality.lastSpots}")
         log("quality: " + vm.joinToString(" · ") { "${it.name.removePrefix("test_").removeSuffix(".mp4")} ${if (it.vmaf > 0) f1(it.vmaf) else it.vmaf.toString()}" })
