@@ -201,8 +201,8 @@ class SmokeTest {
         if (want("convert")) convertSection()
         if (want("pieces")) piecesSection()
         if (want("care")) careSection()
-        if (want("match")) matchSection()
         if (want("quality")) qualitySection()
+        if (want("match")) matchSection()
         // one section stopping short must not hide what the next one would show
         if (want("replace")) try { replaceSection() } catch (e: Throwable) { check("replace section", false, e.toString()) }
         if (want("service")) serviceSection()

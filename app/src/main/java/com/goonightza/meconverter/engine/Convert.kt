@@ -732,7 +732,7 @@ object Convert {
                     if (single.size >= 3) { val one = single.drop(1).average(); if (one > dual * 1.05) { keepOne.set(true); Care.did("slow_one"); ai.add(t("ช่วงนี้บีบทีละชิ้นเร็วกว่า จึงเปลี่ยนให้", "One part at a time was faster here, so it changed")) }
                         Diag.note("care.slow", String.format(Locale.US, "two together %.1fx · one %.1fx", dual, one)); trial.set(false); trialDone = true } }
                 else if (!trialDone && all.size >= 6 && !careful.get() && !hot()) { val mid = all.sorted()[all.size * 3 / 4]; val last = all.takeLast(3)
-                    if (last.all { it < mid * 0.5 }) { dual = last.average() * 2; single.clear(); trial.set(true); Diag.count("care.slow_trial") } }
+                    if (last.all { it < mid * 0.5 }) { dual = last.average() * 2; single.clear(); trial.set(true); Diag.count("care.slow_trial"); Diag.note("care.slow", "trying one at a time from part ${all.size + 1} of $n") } }
             }
             suspend fun lanes(list: List<Int>, k: Int) = coroutineScope {
                 val q = ArrayDeque(list)
@@ -912,7 +912,8 @@ object Convert {
         onStage(Stage.VERIFY, 0.5f, "")
         val wantAudio = plan.audio != "none"
         // where its last picture has to be: the original's last frame, in the file's own time
-        val lastUs = if (frameTimes.isEmpty() || onePass) -1L else frameTimes.max() - (own?.by?.lastOrNull() ?: 0L)
+        // (an original with edits of its own leaves frames out: Android's last frame says nothing then)
+        val lastUs = if (frameTimes.isEmpty() || onePass || Clock.edits(src) > 1) -1L else frameTimes.max() - (own?.by?.lastOrNull() ?: 0L)
         val bySix = Complete.fault(out, lastUs, plan.fps ?: info.fps, plan.w.toDouble() / plan.h.coerceAtLeast(1))
         if (bySix != null) { Diag.count("verify.${bySix.substringBefore(' ')}"); Diag.note("verify", bySix); if (!safe) Care.did("whole")
             return Outcome("failed", t("ไฟล์ใหม่ไม่ครบเหมือนต้นฉบับ · เก็บต้นฉบับไว้", "The new file was not complete like its original · original kept"), again = !safe) }
