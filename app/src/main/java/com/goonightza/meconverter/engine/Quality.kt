@@ -158,8 +158,8 @@ object Quality {
         while (true) {
             val q = Db.qaNext() ?: return
             Convert.gate(0)
-            // 3.20: the file being finished first, and a warm phone rests (at most 10 minutes)
-            run { var w = 0; while (w < 300 && (Jobs.finishing || warmNow())) { if (w == 0) Diag.count("vmaf.bg_waited"); kotlinx.coroutines.delay(2000); w++ } }
+            // 3.20: the file being finished first, and a warm phone rests (at most 10 minutes; only while the queue runs)
+            run { var w = 0; while (w < 300 && Jobs.running && (Jobs.finishing || warmNow())) { if (w == 0) Diag.count("vmaf.bg_waited"); kotlinx.coroutines.delay(2000); w++ } }
             val item = Db.get(q.itemId)
             val p = Planner.dec(q.plan.substringBefore('|'))
             val starts = q.plan.substringAfter('|', "").split(',').mapNotNull { it.toLongOrNull()?.div(1000) }
