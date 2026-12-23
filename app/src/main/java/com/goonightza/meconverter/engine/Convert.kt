@@ -468,7 +468,7 @@ object Convert {
             val redo = java.util.concurrent.ConcurrentLinkedQueue<Int>(); val redone = ConcurrentHashMap<Int, Int>()
             val looked: MutableSet<Int> = ConcurrentHashMap.newKeySet(); val lookJobs = java.util.concurrent.ConcurrentLinkedQueue<kotlinx.coroutines.Job>()
             val badSpans = ConcurrentHashMap<Int, LongRange>(); val state = ConcurrentHashMap<Int, String>(); val stateTwo = ConcurrentHashMap<Int, Boolean>()
-            val badLog: MutableList<String> = java.util.Collections.synchronizedList(ArrayList()); val tries = ConcurrentHashMap<Int, Int>()
+            val badLog: MutableList<String> = java.util.Collections.synchronizedList(ArrayList()); val failed = ConcurrentHashMap<Int, Int>()
             lateinit var lookAt: (Int, String) -> Unit
             fun faulty(i: Int, how: String) {
                 if (!suspect.add(i)) return
@@ -514,7 +514,7 @@ object Convert {
             suspend fun again(i: Int, e: Throwable): Boolean {
                 if (e is NoGain) throw e
                 if (!sourceThere()) throw SourceGone()
-                val c = (tries[i] ?: 0) + 1; tries[i] = c
+                val c = (failed[i] ?: 0) + 1; failed[i] = c
                 if (c > (if (j.done.isEmpty()) 1 else 2)) return false
                 CrashLog.record(e, "encode.again"); Care.did("stuck"); if (n > 1) { careful.set(true); good.set(0) }
                 cuts.remove(i)?.cancel(); listOf("seg_%03d.mp4", "seg_%03d_t.mp4").forEach { File(dir, it.format(Locale.US, i)).delete() }
