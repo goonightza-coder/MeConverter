@@ -699,6 +699,7 @@ class SmokeTest {
         try { Thread.sleep(1000); tap("Home"); tap("Manage space"); shot("07b_space"); tap("Restore all"); var rw = 0
             while (rw < 30 && Originals.isTrashed(ctx, svc[0])) { Thread.sleep(1000); rw++ }
             check("original restored from the trash", !Originals.isTrashed(ctx, svc[0]), "after ${rw}s")
+            rule.onAllNodesWithContentDescription("Back").onLast().performClick(); rule.waitForIdle(); Thread.sleep(500)
             tap("History"); tap("Select"); rule.onAllNodesWithText("svc_c.mp4", substring = true).onLast().performClick(); rule.waitForIdle(); shot("07c_history_pick")
             check("history: picked file can be shared or removed", rule.onAllNodesWithText("Share 1").fetchSemanticsNodes().isNotEmpty() && rule.onAllNodesWithText("Remove 1", substring = true).fetchSemanticsNodes().isNotEmpty())
             tap("Cancel")
