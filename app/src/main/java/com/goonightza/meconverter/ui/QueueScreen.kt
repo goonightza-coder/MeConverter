@@ -123,12 +123,15 @@ fun QueueScreen(act: Act) {
         }
         if (qa.isNotEmpty()) {
             item { Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 4.dp)) {
-                Txt(t("ตรวจคุณภาพ ${qa.size}", "Quality check ${qa.size}"), 14, w = FontWeight.SemiBold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Txt(t("ตรวจคุณภาพ ${qa.size}", "Quality check ${qa.size}"), 14, w = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    Txt(t("ยกเลิกทั้งหมด", "Cancel all"), 13, MUT, modifier = Modifier.clickable(role = Role.Button) { val ids = qa.map { it.first.id }; appScope.launchSafe("check.cancel") { Quality.cancel(ids) } }.padding(horizontal = 8.dp, vertical = 11.dp))
+                }
                 Txt(t("ไฟล์ใหม่ดูได้แล้ว · ปิดแอปได้ จะตรวจต่อเอง", "The new files are ready to watch · the app can be closed, it carries on by itself"), 12, MUT) } }
             items(qa, key = { "m${it.first.id}" }) { (i, part0) ->
                 val on = Jobs.qaId == i.id; val part = if (on && Jobs.qaPart.isNotEmpty()) Jobs.qaPart else part0
                 val pic = if (part.isEmpty()) "" else t("ตรวจภาพ $part ชิ้น", "pictures $part")
-                Row(Modifier.fillMaxWidth().clickable { act.go(Scr.Compare(i.id)) }.padding(horizontal = 20.dp).heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.fillMaxWidth().clickable { act.go(Scr.Compare(i.id)) }.padding(start = 20.dp, end = 12.dp).heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Thumb(if (i.outUri.isNotEmpty()) Uri.parse(i.outUri) else null, Modifier.size(60.dp, 44.dp))
                     Column(Modifier.weight(1f)) {
                         Txt(i.name, 14, maxLines = 1)
@@ -140,6 +143,8 @@ fun QueueScreen(act: Act) {
                             else -> t("จะตรวจต่อเอง", "carries on by itself") }).joinToString(" · "), 12, if (on && Jobs.qaWait == "cool") WARNINK else MUT, maxLines = 2)
                     }
                     if (on && Jobs.qaWait.isEmpty()) Txt("${(Jobs.qaPct * 100).toInt()}%", 14, AC, FontWeight.Bold)
+                    // 3.27: only the check is given up; the new file and the original stay
+                    PlainIcon(Ic.close, t("ยกเลิกการตรวจไฟล์นี้", "Cancel this check"), MUT) { appScope.launchSafe("check.cancel") { Quality.cancel(listOf(i.id)) }; act.toast(t("ยกเลิกการตรวจแล้ว · ไฟล์อยู่ครบ", "Check cancelled · the files stay")) }
                 }
             }
         }

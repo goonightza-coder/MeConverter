@@ -78,6 +78,7 @@ object Fast {
     @Volatile var antiAlias = true
     /** Emulator test only: the next piece looks as if the chip had stopped. */
     @Volatile var testStill = false
+    @Volatile var testDropMs = 0L
     /** Work folders of files whose pieces were resized with softening (shown in each file's speed note). */
     val aaDirs: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     /** Encoder priority: 1 (as fast as possible) or 0 (realtime), whichever this phone's own test found faster. */
@@ -91,7 +92,7 @@ object Fast {
     @Volatile var qpMaxTry: Int? = null
     fun qpMinAdd() = qpMinTry ?: com.goonightza.meconverter.core.Prefs.int("qpMinAdd", 0)
     fun qpMaxAdd() = qpMaxTry ?: com.goonightza.meconverter.core.Prefs.int("qpMaxAdd", 0)
-    suspend fun piece(ctx: Context, input: android.net.Uri, info: Info, p: Plan, way: Way, bps: Long, out: File, gop: Float = gopS(), bf: Int = bFrames(), qpExtra: Int = 0, prio: Int = prio(), onP: (Float) -> Unit) = withContext(Dispatchers.Main) {
+    suspend fun piece(ctx: Context, input: android.net.Uri, info: Info, p: Plan, way: Way, bps: Long, out: File, gop: Float = gopS(), bf: Int = bFrames(), qpExtra: Int = 0, prio: Int = prio(), drop: Long = 0L, onP: (Float) -> Unit) = withContext(Dispatchers.Main) {
         NativeStep.run("encode_hw") {
             val fx = ArrayList<Effect>()
             // drop frames first: fewer frames for everything after it
@@ -111,7 +112,8 @@ object Fast {
             if (aa) { fx.add(AntiAlias(p.w, p.h)); out.parentFile?.path?.let { aaDirs.add(it) } }
             else fx.add(Presentation.createForWidthAndHeight(p.w, p.h, Presentation.LAYOUT_SCALE_TO_FIT))
             if (p.denoise > 0f && p.hdr == "") fx.add(Denoise(p.denoise))
-            val mi = MediaItem.fromUri(input)
+            // Emulator test only: a chip that gives nothing for the first moments after a jump
+            val mi = if (drop > 0) MediaItem.Builder().setUri(input).setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(drop).build()).build() else MediaItem.fromUri(input)
             val em = EditedMediaItem.Builder(mi).setRemoveAudio(true).setEffects(Effects(emptyList(), fx)).build()
             val enc = Enc(ctx, bps.toInt().coerceAtLeast(100_000), p.fps ?: info.fps, way.tuned, gop, bf, capQ = p.target == 0L, qpExtra = qpExtra, prio = prio)
             val dec = DefaultDecoderFactory.Builder(ctx.applicationContext).setShouldConfigureOperatingRate(true).setEnableDecoderFallback(true).build()

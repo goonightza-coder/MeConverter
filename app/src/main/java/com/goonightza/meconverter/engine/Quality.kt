@@ -7,6 +7,7 @@ import com.goonightza.meconverter.core.t
 import com.goonightza.meconverter.core.Prefs
 import com.goonightza.meconverter.core.appCtx
 import java.io.File
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 /**
@@ -81,10 +82,11 @@ object Quality {
         var worst = 101.0; val all = ArrayList<Double>()
         val each = ArrayList<String>()
         val starts = pieceStartsMs.filter { it > 0 }.toSet()
-        fun chain(skipOut: Int, skipRef: Int, byTime: Boolean = false, log: String = ""): String {
+        fun chain(skipOut: Int, skipRef: Int, byTime: Boolean = false, log: String = "", runUp: Boolean = false): String {
             // byTime: frames paired by their time instead of their number (videos whose frame rate varies)
             val ts = if (byTime) "settb=AVTB,setpts=PTS-STARTPTS" else "settb=1/1000,setpts=N"
             val ref = buildList {
+                if (runUp) add("trim=start=1,setpts=PTS-STARTPTS")
                 p.crop?.let { add("crop=${it.w}:${it.h}:${it.x}:${it.y}") }
                 addAll(scale); p.fps?.let { add("fps=" + String.format(Locale.US, "%.3f", it)) }
                 add("format=yuv420p"); if (skipRef > 0) add("trim=start_frame=$skipRef"); add(ts)
@@ -93,9 +95,10 @@ object Quality {
             return "[0:v]$dis[d];[1:v]$ref[r];[d][r]libvmaf=${model}n_subsample=2:n_threads=2" + (if (log.isNotEmpty()) ":log_path=$log:log_fmt=csv" else "")
         }
         // a measuring process that dies once (not a refused model: that ends cleanly) is started once more
-        suspend fun vmAt(st: Long, len: Long, c: String, more: Long = 0): Double? {
+        suspend fun vmAt(st: Long, len: Long, c: String, more: Long = 0, runUp: Boolean = false): Double? {
+            val up = if (runUp) minOf(1000L, st + refOffMs + more) else 0L; if (runUp && up < 1000) return null
             for (go in 0..1) { val r = Ff.run(listOf("-hide_banner", "-nostdin", "-threads", "2", "-ss", sec(st), "-t", sec(len), "-i", out,
-            "-ss", sec((st + refOffMs + more).coerceAtLeast(0)), "-t", sec(len), "-i", src, "-an", "-sn", "-dn", "-lavfi", c, "-f", "null", "-"), "vmaf")
+            "-ss", sec((st + refOffMs + more - up).coerceAtLeast(0)), "-t", sec(len + up), "-i", src, "-an", "-sn", "-dn", "-lavfi", c, "-f", "null", "-"), "vmaf")
                 if (r.vmaf != null || r.code < 128 || go == 1) return r.vmaf; Diag.count("vmaf.started_again") }
             return null }
         val spotList = at ?: spots(durMs, pieceStartsMs, places); val offs = LinkedHashMap<Long, Long>()
@@ -109,11 +112,13 @@ object Quality {
             if (v < Prefs.quality - 12 && refOffMs == 0L) {
                 val al = try { Align.at(src, out, p.crop, st) ?: (if (v < 50) Align.at(src, out, p.crop, st, wide = true) else null) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }
                 if (al != null) { offs[st] = al.ms; Diag.count(if (al.ms == 0L) "align.same" else "align.moved")
-                    if (al.ms != 0L) { var best = v
-                        for (d in listOf(0L, -1L, 1L)) { val fr = (d * 1000 / si.fps.coerceAtLeast(1f)).toLong(); val v2 = vmAt(st, len, chain(0, 0), al.ms + fr) ?: continue; if (v2 > best) best = v2; if (best >= Prefs.quality - 12) break }
+                    // 3.27: measured again at that moment, the original read from a second before (some hold their pictures
+                    // back for a few frames after a jump: that alone made good places read 8 to 40)
+                    run { var best = v
+                        for (d in listOf(0L, -1L, 1L)) { val fr = (d * 1000 / si.fps.coerceAtLeast(1f)).toLong(); val v2 = vmAt(st, len, chain(0, 0, runUp = true), al.ms + fr, runUp = true) ?: continue; if (v2 > best) best = v2; if (best >= Prefs.quality - 12) break }
                         Diag.note("align", (Diag.noteOf("align").split(" | ").filter { it.isNotBlank() }.takeLast(5) + String.format(Locale.US, "%ds: %+d ms, VMAF %.1f -> %.1f", st / 1000, al.ms, v, best)).joinToString(" | "))
                         // another moment counts only when it really fits there
-                        if (best > v + 3) v = best else offs.remove(st) } } }
+                        if (best > v + 3) v = best else if (al.ms != 0L) offs.remove(st) } } }
             if (v < Prefs.quality - 12) { val a = vm(chain(1, 0)) ?: 0.0; val b = vm(chain(0, 1)) ?: 0.0
                 if (maxOf(a, b) > v) { Diag.count("vmaf.realigned"); v = maxOf(a, b) }
                 // still low: pair the frames by time (2.7 on the OnePlus 10T: one spot of a 13-minute file read 28.8, the others 77–100)
@@ -212,7 +217,22 @@ object Quality {
         }
     }
 
-    private suspend fun next(gated: Boolean, pictures: Boolean, stop: () -> Boolean, onDone: (Long) -> Unit): Boolean {
+    @Volatile private var step: kotlinx.coroutines.Job? = null
+    /** The user takes files off the check (3.27): stops at once, never comes back; the new file and the original stay. */
+    fun cancel(ids: Collection<Long>) {
+        for (id in ids) { val row = Db.qaRows().firstOrNull { it.itemId == id }
+            Db.deleteQa(id); Diag.count("check.cancelled")
+            Db.get(id)?.let { i -> if (i.vmaf == -1.0) Db.save(i.copy(vmaf = row?.let { QaState.dec(it.plan).min() } ?: -2.0)) }
+            // not checked to the end: the app never removes its original by itself
+            Prefs.putBool("warn_$id", true) }
+        if (Jobs.qaId in ids) step?.cancel()
+        Jobs.tick++
+    }
+
+    private suspend fun next(gated: Boolean, pictures: Boolean, stop: () -> Boolean, onDone: (Long) -> Unit): Boolean = kotlinx.coroutines.coroutineScope {
+        var more = true
+        val j = launch { more = nextStep(gated, pictures, stop, onDone) }; step = j; j.join(); step = null; more }
+    private suspend fun nextStep(gated: Boolean, pictures: Boolean, stop: () -> Boolean, onDone: (Long) -> Unit): Boolean {
         val rows = Db.qaRows()
         val q = rows.firstOrNull { QaState.dec(it.plan).vm.isEmpty() } ?: (if (pictures) rows.firstOrNull() else null) ?: return false
         val st = QaState.dec(q.plan); val item = Db.get(q.itemId); val p = st.plan

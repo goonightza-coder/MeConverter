@@ -94,12 +94,17 @@ object Repair {
         while (ex.sampleTime >= 0) { c++; if (!ex.advance()) break }; s to c } catch (_: Throwable) { -1 to 0 } finally { ex.release() } }
 
     /** Is this piece's picture its original's? One frame, a far one confirmed with VMAF. */
-    suspend fun right(src: String, piece: File, p: Plan, startMs: Long, lenMs: Long): Boolean {
+    suspend fun right(src: String, piece: File, p: Plan, startMs: Long, lenMs: Long): Boolean = rightAt(src, piece, p, startMs, lenMs).first
+    /** With what the picture read (dB). 3.27: not alike at the same moment = looked for a little earlier and later; faulty only when it is nowhere. */
+    suspend fun rightAt(src: String, piece: File, p: Plan, startMs: Long, lenMs: Long): Pair<Boolean, Double> {
         val rel = if (lenMs >= 20_000) lenMs / 2 / 10_000 * 10_000 else 0L
-        val v = Convert.matchAt(src, piece.path, startMs + rel, p.crop, rel) ?: return false
-        if (v >= 18.0) return true
+        val v = Convert.matchAt(src, piece.path, startMs + rel, p.crop, rel) ?: return false to 0.0
+        if (v >= 18.0) return true to v
+        val near = rel.coerceIn(0, (lenMs - 1_400).coerceAtLeast(0)); val f = Align.look(src, piece.path, p.crop, near, srcMs = startMs + near)
+        if (f is Align.At || f === Align.Still) { Diag.count("look.elsewhere"); return true to v }
+        if (f === Align.Nowhere) return false to v
         val sc = Quality.score(src, piece.path, p, lenMs, emptyList(), at = listOf(rel.coerceAtMost((lenMs - 2_200).coerceAtLeast(0)) to 2_000L), refOffMs = startMs)
-        return sc != null && sc.min >= 30
+        return (sc != null && sc.min >= 30) to v
     }
 
     /**
@@ -131,7 +136,7 @@ object Repair {
             var k = 0
             while (k < n) {
                 if (k in bad) {
-                    val seg = Convert.cut(q.src, st.starts[k], counts[k], info.fps, File(dir, "src_%03d.mp4".format(Locale.US, k))) ?: return no("cut failed")
+                    val seg = Convert.cut(q.src, st.starts[k] - (if (k > 0) st.x["sh"]?.toLongOrNull() ?: 0L else 0L), counts[k], info.fps, File(dir, "src_%03d.mp4".format(Locale.US, k))) ?: return no("cut failed")
                     val f = slot(); var ok = false
                     for (attempt in 1..2) {
                         val part = File(dir, "new.part.mp4")
@@ -184,7 +189,7 @@ object Repair {
             val path = if (q.tmp) q.out.also { out.copyTo(File(it), true) } else try { Probe.read(ctx, newUri).path } catch (_: Throwable) { saved.path }
             val seen = st.seen - bad; val joins = st.joins() - bad - bad.map { it + 1 }.toSet()
             val nq = q.copy(out = path, plan = Quality.QaState(p, put, if (bad.isEmpty() && place == null) st.seen else if (place != null) emptySet() else seen, if (place != null) "" else st.vm,
-                st.x - "b" + (if (place != null) mapOf("t" to "${(st.x["t"]?.toIntOrNull() ?: 0) + 1}") else if (sound) emptyMap() else mapOf("f" to "${(st.x["f"]?.toIntOrNull() ?: 0) + 1}")) + mapOf( "js" to (if (forceTs) emptySet() else joins).sorted().joinToString("."))).enc())
+                st.x - "b" + (if (place != null) mapOf("sh" to "${(st.x["sh"]?.toLongOrNull() ?: 0L) + (put.getOrNull(n / 2) ?: 0L) - (st.starts.getOrNull(n / 2) ?: 0L)}", "t" to "${(st.x["t"]?.toIntOrNull() ?: 0) + 1}") else if (sound) emptyMap() else mapOf("f" to "${(st.x["f"]?.toIntOrNull() ?: 0) + 1}")) + mapOf( "js" to (if (forceTs) emptySet() else joins).sorted().joinToString("."))).enc())
             Db.putQa(nq)
             val ms = System.currentTimeMillis() - t0
             Diag.count(if (place != null) "retime.done" else if (sound) "repair.sound" else "repair.done"); Diag.time("repair", ms)

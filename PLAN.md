@@ -474,3 +474,15 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - Compare: the original follows by playing up to 15 % faster or slower, no more jumps every 0.1 s.
 - Left as it is: a one-pass file whose original has an edit in the middle can stay two frames off after that edit.
 - Test section "match".
+
+## 3.27
+- 3.26 on the OnePlus 10T, second film: hot and slow. 11 of 16 looks while converting said faulty, 5 good pieces were made
+  again, one at a time, 30 s of VMAF per look beside the chip. Clock had read every jump 167 ms (5 frames) late and the
+  pieces were moved by that number alone. Reproduced: some originals make readers hold pictures back after a jump.
+- Clock is only a hint now. Pieces are cut as in 3.25; where they belong is proven by finding three of them (and the
+  first) in the original by their pictures before joining (prove). Reads that look bad are repeated from 1 s before.
+- A look is never VMAF beside the chip: one picture, then Align. Time for looks: 15 s + 3 %, none on a hot phone. The same
+  piece made again and reading the same = the check is wrong: nothing more is made again for this file, counts taken back.
+- The frame-time check reads only the first two pieces (0.4 s each on the phone).
+- Checks can be cancelled in the Queue (one or all); files stay, and the app then never removes that original by itself.
+- fix327 undoes 3.26 once: counts against the phone, half-made files, its unfinished second look.

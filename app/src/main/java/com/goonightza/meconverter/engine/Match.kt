@@ -92,7 +92,11 @@ object Clock {
 /** Where a moment of the new file is in the original. */
 object Align {
     /** ms = original's time minus the new file's; same = that moment is there and nothing else fits better. */
-    class At(val ms: Long, val best: Double, val here: Double, val worst: Double)
+    sealed interface Found
+    class At(val ms: Long, val best: Double, val here: Double, val worst: Double) : Found
+    /** The picture hardly moves (it is there, when exactly cannot be told); nothing like it within reach. */
+    object Still : Found
+    object Nowhere : Found
     private const val W = 64; private const val H = 36; private const val RATE = 60
 
     private suspend fun grab(f: String, ms: Long, len: Long, pre: String, rate: Int): Array<IntArray>? {
@@ -118,11 +122,12 @@ object Align {
      * Compares 1.2 s of both, small and grey, at every shift of up to half a second (sixtieths of a second), both on the
      * files' own clocks. null = cannot tell (a still picture, or nothing fits). [wide]: up to 8 s either way, coarser.
      */
-    suspend fun at(src: String, out: String, crop: Crop?, ms: Long, wide: Boolean = false): At? {
-        val rate = if (wide) 15 else RATE; val len = if (wide) 3_000L else 1_200L; val room = minOf(if (wide) 8_000L else 500L, ms)
+    suspend fun at(src: String, out: String, crop: Crop?, ms: Long, wide: Boolean = false): At? = look(src, out, crop, ms, wide) as? At
+    suspend fun look(src: String, out: String, crop: Crop?, ms: Long, wide: Boolean = false, srcMs: Long = ms): Found? {
+        val rate = if (wide) 15 else RATE; val len = if (wide) 3_000L else 1_200L; val room = minOf(if (wide) 8_000L else 700L, srcMs)
         val pre = crop?.let { "crop=${it.w}:${it.h}:${it.x}:${it.y}," } ?: ""
         val a = grab(out, ms, len, "", rate) ?: return null
-        val s = grab(src, ms - room, len + room + (if (wide) 8_000L else 500L), pre, rate) ?: return null
+        val s = grab(src, srcMs - room, len + room + (if (wide) 8_000L else 700L), pre, rate) ?: return null
         val m = minOf(a.size, (len * rate / 1000).toInt() - 2); val zero = (room * rate / 1000).toInt()
         val e = ArrayList<Double>()
         for (k in 0..(s.size - m)) { var sum = 0L; for (i in 0 until m) { val x = s[k + i]; val y = a[i]; for (q in x.indices) { val d = x[q] - y[q]; sum += d * d } }; e.add(sum.toDouble() / m / (W * H)) }
@@ -130,8 +135,9 @@ object Align {
         val best = e.indices.minByOrNull { e[it] } ?: return null; val eb = e[best].coerceAtLeast(0.05)
         val r = At(Math.round((best - zero) * 1000.0 / rate), eb, e[zero], e.max())
         // a still picture fits everywhere; nothing like it anywhere fits nowhere
-        if (r.worst < eb * 1.6 || eb > 400) return null
-        return if (abs(best - zero) <= 1) At(0, eb, r.here, r.worst) else if (r.here < eb * 1.15) null else r
+        if (eb > 400) return Nowhere
+        if (r.worst < eb * 1.6) return Still
+        return if (abs(best - zero) <= 1) At(0, eb, r.here, r.worst) else if (r.here < eb * 1.15) Still else r
     }
 }
 

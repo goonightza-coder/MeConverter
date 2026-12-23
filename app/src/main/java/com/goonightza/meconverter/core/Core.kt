@@ -279,6 +279,13 @@ class App : Application() {
             com.goonightza.meconverter.engine.MeasureJob.ensure(this@App)
             // 3.25: the last measured run of 3.24, which it forgot to remember, is put into the memory once
             // 3.26: a file whose score was far too low is looked at again once: out of step, or really broken?
+            // 3.27: what 3.26 did wrongly is undone once: its count of faulty pieces against this phone, the half-made files with
+            // pieces placed by the wrong times (made again from the start), and its unfinished second look at a file
+            if (!Prefs.bool("fix327", false)) { Prefs.putBool("fix327", true); try {
+                if (Prefs.bool("fix326", false)) { com.goonightza.meconverter.engine.Care.reset()
+                    Db.queued().forEach { com.goonightza.meconverter.engine.Work.drop(this@App, it.id) }
+                    Db.qaRows().filter { com.goonightza.meconverter.engine.Quality.QaState.dec(it.plan).x["again"] == "1" }.forEach { q -> Db.deleteQa(q.itemId); Db.get(q.itemId)?.let { Db.save(it.copy(vmaf = 40.0)) } }
+                    com.goonightza.meconverter.engine.Quality.lookAgain(); com.goonightza.meconverter.engine.MeasureJob.ensure(this@App) } } catch (_: Throwable) {} }
             if (!Prefs.bool("fix326", false)) { Prefs.putBool("fix326", true); try { com.goonightza.meconverter.engine.Quality.lookAgain(); com.goonightza.meconverter.engine.MeasureJob.ensure(this@App) } catch (_: Throwable) {} }
             if (!Prefs.bool("fix325", false)) { Prefs.putBool("fix325", true); try { seedRuns() } catch (_: Throwable) {} }
         }
