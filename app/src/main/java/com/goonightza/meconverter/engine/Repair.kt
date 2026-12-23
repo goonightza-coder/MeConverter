@@ -127,13 +127,15 @@ object Repair {
             val saved = try { Probe.read(ctx, newUri) } catch (_: Throwable) { null }
             fun drop(u: Uri) = try { if (u.authority == MediaStore.AUTHORITY) ctx.contentResolver.delete(u, null, null) > 0 else DocumentsContract.deleteDocument(ctx.contentResolver, u) } catch (x: Throwable) { CrashLog.record(x, "repair.drop"); false }
             if (saved == null || saved.size != out.length()) { drop(newUri); return no("could not be saved") }
+            // the old file goes and the new one takes its name first: the place the checks read from is the final one (3.24 kept
+            // the name from before, found no file there, and skipped the last look)
+            if (drop(oldUri) && media) try { ctx.contentResolver.update(newUri, ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, at.name) }, null, null) } catch (_: Throwable) {}
             Db.save(now.copy(outUri = newUri.toString(), outSize = out.length(), outFp = Probe.fingerprintFile(out, info.durMs), crf = (out.length() * 8 / info.durMs.coerceAtLeast(1)).toInt()))
-            val path = if (q.tmp) q.out.also { out.copyTo(File(it), true) } else saved.path
+            val path = if (q.tmp) q.out.also { out.copyTo(File(it), true) } else try { Probe.read(ctx, newUri).path } catch (_: Throwable) { saved.path }
             val seen = st.seen - bad; val joins = st.joins() - bad - bad.map { it + 1 }.toSet()
             val nq = q.copy(out = path, plan = Quality.QaState(p, st.starts, if (bad.isEmpty()) st.seen else seen, st.vm,
                 st.x - "b" + mapOf("f" to "${(st.x["f"]?.toIntOrNull() ?: 0) + 1}", "js" to (if (forceTs) emptySet() else joins).sorted().joinToString("."))).enc())
             Db.putQa(nq)
-            if (drop(oldUri) && media) try { ctx.contentResolver.update(newUri, ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, at.name) }, null, null) } catch (_: Throwable) {}
             val ms = System.currentTimeMillis() - t0
             Diag.count("repair.done"); Diag.time("repair", ms)
             Diag.note("repair", String.format(Locale.US, "%d of %d parts (%s) in %.1f s · %.1f -> %.1f MB", bad.size, n, bad.sorted().joinToString(",") { "${it + 1}" }, ms / 1000.0, now.outSize / 1e6, out.length() / 1e6))

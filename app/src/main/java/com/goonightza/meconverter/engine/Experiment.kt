@@ -105,7 +105,7 @@ object Experiment {
                 Diag.note("exp.$k", String.format(Locale.US, "now %d KB VMAF %.1f · +%d: %d KB VMAF %.1f · score %+.2f (%d/%d)", a.first / 1000, va, step, b.first / 1000, vb, d, n, SIZE_RUNS))
                 if (n >= SIZE_RUNS) { val mean = sum / 100.0 / n
                     // kept only when clearly better and the quality did not fall far (learning would have to buy it back)
-                    if (mean > 0.3 && vb > va - 3) { Prefs.putInt("${k}Add", (if (k == "qpMin") Fast.qpMinAdd() else Fast.qpMaxAdd()) + step); Diag.count("exp.${k}_kept") }
+                    if (mean > 0.3 && vb > va - 3) { Care.changed("${k}Add", Prefs.int("${k}Add", 0)); Prefs.putInt("${k}Add", (if (k == "qpMin") Fast.qpMinAdd() else Fast.qpMaxAdd()) + step); Diag.count("exp.${k}_kept") }
                     else Diag.count("exp.${k}_not_kept")
                     Prefs.putBool("exp_${k}_done", true) }
             }

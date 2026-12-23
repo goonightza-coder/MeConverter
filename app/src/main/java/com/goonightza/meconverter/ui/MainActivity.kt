@@ -82,8 +82,8 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    override fun onStart() { super.onStart(); Jobs.visible = true }
-    override fun onStop() { super.onStop(); Jobs.visible = false }
+    override fun onStart() { super.onStart(); Jobs.visible = true; com.goonightza.meconverter.engine.Care.moved() }
+    override fun onStop() { super.onStop(); Jobs.visible = false; com.goonightza.meconverter.engine.Care.moved() }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handle(intent) }
     private fun handle(i: Intent?) {
         i?.getStringExtra("go")?.let { goTab = it }

@@ -200,6 +200,7 @@ class SmokeTest {
         log("sections: ${only ?: "all"}")
         if (want("convert")) convertSection()
         if (want("pieces")) piecesSection()
+        if (want("care")) careSection()
         if (want("quality")) qualitySection()
         // one section stopping short must not hide what the next one would show
         if (want("replace")) try { replaceSection() } catch (e: Throwable) { check("replace section", false, e.toString()) }
@@ -528,6 +529,56 @@ class SmokeTest {
         Convert.pieceMaxMs = 40_000; Convert.pieceLenMs = 60_000
     }
 
+    /** A file whose content was converted before, made to look new. */
+    private fun fresh(asset: String, name: String): Pair<Long, Uri> { val x = row(asset, name); val i = Probe.read(ctx, x.second); val fp = Probe.fingerprint(ctx, x.second, i.size, i.durMs)
+        var g = 0; while (g++ < 9) { val d = Db.doneFor(fp) ?: break; Db.save(d.copy(fp = "old_" + d.fp)) }; return x }
+    private fun same(o: Outcome, u: Uri): Boolean = o.status == "done" && frames(Probe.read(ctx, Uri.parse(o.outUri)).path).substringBefore(' ') == frames(Probe.read(ctx, u).path).substringBefore(' ')
+
+    /** 3.25: every trouble the playbook (Care) knows is made to happen, and the file still has to come out right. */
+    private fun careSection() {
+        val C = com.goonightza.meconverter.engine.Care; val pm = Convert.pieceMaxMs; val pl = Convert.pieceLenMs
+        Convert.pieceMaxMs = 8_000; Convert.pieceLenMs = 6_000; Planner.calmFps = false; Learn.lanesOverride = 2
+        fun one(label: String, asset: String, act: (Long, Uri) -> Unit = { _, _ -> }, verdict: (Outcome, Uri) -> Boolean, info: () -> String) {
+            try { val (id, u) = fresh(asset, "care_${label.filter { it.isLetter() }.take(12)}.mp4")
+                val d = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).async { Convert.run(ctx, Db.get(id)!!) }
+                act(id, u); val o = runBlocking { d.await() }; store(id, o)
+                check("care: $label", verdict(o, u), "${o.status} ${o.reason} · ${info()} · AI ${com.goonightza.meconverter.engine.Ai.of(id)}")
+            } catch (e: Throwable) { check("care: $label", false, e.toString()) } }
+        fun waitPieces(id: Long, n: Int) { var w = 0; while (w < 600 && (Db.job(id)?.done?.size ?: 0) < n) { Thread.sleep(100); w++ } }
+        run { val way0 = Diag.get("encode.next_way"); val s0 = Diag.get("care.stuck"); val t0 = Prefs.bool("tunedOk", true); Convert.testFault.clear(); Convert.testFault[1] = "stuck"
+            one("the chip stands still at one piece", "l2.mp4", verdict = { o, u -> same(o, u) && Diag.get("care.stuck") == s0 + 1 && Diag.get("encode.next_way") == way0 && Prefs.bool("tunedOk", true) == t0 }) { "tried again ${Diag.get("care.stuck") - s0} · next way ${Diag.get("encode.next_way") - way0}" } }
+        run { val s0 = Diag.get("care.redo"); C.moved(); Convert.testFault.clear(); Convert.testFault[0] = "bad"
+            one("a faulty piece is made again while converting", "l3.mp4", act = { _, _ -> Thread.sleep(500); C.moved() }, verdict = { o, u -> same(o, u) && Diag.get("care.redo") == s0 + 1 && Diag.noteOf("care.broken").contains("part 1") }) { "redone ${Diag.get("care.redo") - s0} · looks after a change ${Diag.get("look.moved")}, neighbours ${Diag.get("look.together")}, again ${Diag.get("look.again")} · ${Diag.noteOf("care.broken")}" } }
+        run { val m0 = Diag.get("look.moved"); val f0 = Diag.get("look.faulty")
+            one("screen off or another app: the pieces of that moment are looked at", "l2.mp4", act = { id, _ -> waitPieces(id, 1); C.moved() }, verdict = { o, u -> same(o, u) && Diag.get("look.moved") > m0 && Diag.get("look.faulty") == f0 }) { "looked at ${Diag.get("look.moved") - m0}, faulty ${Diag.get("look.faulty") - f0}" } }
+        run { val s0 = Diag.get("care.safe"); Convert.testCrash = true
+            one("an unknown error: once more in safe mode", "l3.mp4", verdict = { o, u -> same(o, u) && Diag.get("care.safe") == s0 + 1 && Diag.get("convert.safe_mode") > 0 }) { "safe mode ${Diag.get("care.safe") - s0} · looked at ${Diag.get("look.careful")}" } }
+        run { Convert.testNoGain = true
+            one("no smaller: stopped early, nothing left behind", "l2.mp4", verdict = { o, _ -> o.status == "skipped" && o.reason.contains("stopped early") }) { Diag.noteOf("care.no_gain") }; Convert.testNoGain = false }
+        run { val m0 = Diag.get("care.moved"); Learn.lanesOverride = 1; Convert.testPieceDelayMs = 2500
+            one("the original is renamed while converting", "l3.mp4", act = { id, u -> waitPieces(id, 1); ctx.contentResolver.update(u, ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, "care_renamed.mp4") }, null, null) },
+                verdict = { o, u -> same(o, u) && Diag.get("care.moved") > m0 }) { "followed ${Diag.get("care.moved") - m0}" }
+            one("the original is deleted while converting", "l2.mp4", act = { id, u -> waitPieces(id, 1); ctx.contentResolver.delete(u, null, null) }, verdict = { o, _ -> o.status == "failed" && o.reason.contains("moved or deleted") }) { "gone ${Diag.get("care.gone")}" }
+            Convert.testPieceDelayMs = 0 }
+        // a file that takes the app down again and again is left alone after three without progress; progress or an ordinary end starts over
+        run { val u = "content://care/1"; C.clear(u); val a = (1..4).map { C.start(u, 2) }; C.clear(u); val b = listOf(C.start(u, 1), C.start(u, 2), C.start(u, 3), C.start(u, 4), C.start(u, 5)); C.ended(u); val c = C.start(u, 0); C.notAFault(); val d = (1..3).all { C.start(u, 0) }; C.ended(u)
+            check("care: crash after crash is stopped, progress is not", a == listOf(true, true, true, false) && b.all { it } && c && d, "$a $b") }
+        // conditions that break pieces on this phone are learned, and taken back when working one at a time does not help
+        run { C.reset(); C.count("front", false, 200, 1); C.count("off", false, 60, 1); C.decide(); val no = !Prefs.bool("care_one_off", false); C.count("off", false, 40, 7); C.decide(); val yes = Prefs.bool("care_one_off", false)
+            C.count("off", true, 60, 6); C.decide(); val back = !Prefs.bool("care_one_off", false) && Prefs.bool("care_one_off_no", false); val note = Diag.noteOf("care.when"); C.reset()
+            check("care: learns what breaks pieces here, and lets go when it does not help", no && yes && back, note) }
+        run { val q0 = Prefs.int("qpMinAdd", 0); C.changed("qpMinAdd", q0); Prefs.putInt("qpMinAdd", q0 + 4); C.afterFile(40, 1); val stays = Prefs.int("qpMinAdd", 0) == q0 + 4; val said = C.afterFile(40, 5); val taken = Prefs.int("qpMinAdd", 0) == q0; Prefs.putInt("qpMinAdd", q0)
+            check("care: its own chip setting is taken back when pieces break more often", stays && taken && said != null, "$said") }
+        run { val t0 = System.currentTimeMillis(); C.moved(); val b = C.bucket(t0..System.currentTimeMillis()); check("care: knows what the phone was doing", b in listOf("front", "back", "off") && C.changedIn(t0..System.currentTimeMillis()) && !C.changedIn(1000L..2000L), b) }
+        // 3.24's forgotten run, put into the memory from its notes
+        run { val keepR = Diag.noteOf("runs"); val keepV = Diag.noteOf("vmaf.files"); val d = Db.done().firstOrNull { it.fp.isNotEmpty() && it.outW > 0 }
+            if (d != null) { Db.save(d.copy(vmaf = 84.71)); Diag.note("runs", "378 kbps 0 MB VMAF 91.9 / 84.7 (target 92)"); Diag.note("vmaf.files", "720p general lowest 88.3 average 91.9 (520s 88.3 · 1568s 93.2) | older (0s 1.0)")
+                val had = com.goonightza.meconverter.engine.Runs.of(d.fp).size; val ok = com.goonightza.meconverter.core.seedRuns(); val rr = com.goonightza.meconverter.engine.Runs.of(d.fp)
+                check("the forgotten run is remembered", if (had > 0) !ok else ok && rr.size == 1 && rr[0].kbps == 378 && rr[0].size == d.outSize && rr[0].spots[520_000L] == 88.3, "$ok $rr"); Db.save(d); Diag.note("runs", keepR); Diag.note("vmaf.files", keepV) } }
+        log("care: ${C.summary()}")
+        Learn.lanesOverride = null; Convert.pieceMaxMs = pm; Convert.pieceLenMs = pl; Convert.testFault.clear()
+    }
+
     /** Quality measured for every finished file, learning, speed numbers. */
     private fun qualitySection() {
         // the measuring itself: a 1080p clip made 512×288 by the GPU at a very high bitrate is nearly perfect, so VMAF must
@@ -608,7 +659,7 @@ class SmokeTest {
             val id = Db.save(Item(mediaId = ai.mediaId, uri = alt.toString(), name = ai.name, relPath = ai.relPath, size = ai.size, durMs = ai.durMs, status = "done", fp = "fix$viaVmaf", outUri = outU.toString(), outSize = oi.size, vmaf = -1.0, outW = oi.dw, outH = oi.dh, ts = System.currentTimeMillis()))
             val st = Quality.QaState(pl, listOf(0L, 6_000_000L, 11_000_000L, 16_000_000L), emptySet(), if (viaVmaf) "" else "v91.00", mapOf("w" to "${way.mime},${way.tuned}", "c" to "180,150,150,120", "kb" to "400"))
             Db.putQa(Db.Qa(id, st.enc(), ai.path, oi.path, false))
-            val r0 = Diag.get("repair.done"); val t0 = System.currentTimeMillis()
+            val r0 = Diag.get("repair.done"); val pf0 = Diag.get("pic.files"); val t0 = System.currentTimeMillis()
             runBlocking { Quality.drain(gated = false) { } }
             val row = Db.get(id)!!; val ni = Probe.read(ctx, Uri.parse(row.outUri))
             val vm = runBlocking { Ff.run(listOf("-hide_banner", "-nostdin", "-i", ni.path, "-i", ai.path, "-lavfi", "[0:v]scale=320:180,setpts=PTS-STARTPTS[a];[1:v]scale=320:180,setpts=PTS-STARTPTS[b];[a][b]libvmaf", "-f", "null", "-"), "test") }.vmaf ?: 0.0
@@ -618,6 +669,7 @@ class SmokeTest {
                 "${Diag.noteOf("repair")} · VMAF ${f1(was)} -> ${f1(vm)} · frames ${frames(ni.path)} of ${frames(good)} · ${ni.aMime} · ${ni.durMs} vs ${oi.durMs} ms · ${ni.name} · quality ${row.vmaf} · ${System.currentTimeMillis() - t0} ms · ${Diag.noteOf("pic.found")}")
             val gone = try { ctx.contentResolver.openFileDescriptor(outU, "r")?.use { true } ?: false } catch (_: Throwable) { false }
             check("repair: the file with the wrong piece is gone, no copy left", !gone)
+            check("repair: looked at once more to the end", Diag.get("pic.files") == pf0 + 1, "${Diag.get("pic.files") - pf0}")
             Db.hide(listOf(id))
         } catch (e: Throwable) { check("repair", false, e.toString()); Db.qaRows().forEach { Db.deleteQa(it.itemId) } }
         // sound left out of every file in Settings, kept for one file
@@ -679,22 +731,23 @@ class SmokeTest {
             val pl = com.goonightza.meconverter.engine.Planner.make(inf, null)
             Db.save(it0.copy(vmaf = -1.0)); Db.putQa(Db.Qa(it0.id, com.goonightza.meconverter.engine.Planner.enc(pl) + "|0", inf.path, inf.path, false)); Jobs.tick++
             check("measuring left: in the queue, not in History", Db.qaItems().any { it.id == it0.id } && Db.finished().none { it.id == it0.id })
-            log("warm: " + sh("cmd thermalservice override-status 1").trim()); Thread.sleep(1000)
-            val warm = Quality.warmNow(); log("warm now: $warm")
+            log("hot: " + sh("cmd thermalservice override-status 2").trim()); Thread.sleep(1000)
+            val warm = Quality.hotNow(); log("hot now: $warm")
             J.on = true; J.ensure(ctx)
             fun runJob() = sh("cmd jobscheduler run -f ${ctx.packageName} 7302").trim()
             val w0 = Diag.get("measurejob.warm")
             log("job: " + runJob()); var w = 0; while (w < 30 && Diag.get("measurejob.warm") == w0) { Thread.sleep(500); w++ }
-            check("warm phone: the job waits", !warm || (Diag.get("measurejob.warm") > w0 && Db.qaCount() > 0), "warm $warm · looks ${Diag.get("measurejob.warm") - w0} · left ${Db.qaCount()}")
+            check("hot phone: the job waits", !warm || (Diag.get("measurejob.warm") > w0 && Db.qaCount() > 0), "warm $warm · looks ${Diag.get("measurejob.warm") - w0} · left ${Db.qaCount()}")
             tap("Queue"); Thread.sleep(800); shot("11_queue_measuring")
             check("queue shows the file being checked", rule.onAllNodesWithText("Quality check", substring = true).fetchSemanticsNodes().isNotEmpty())
-            log("cool: " + sh("cmd thermalservice override-status 0").trim()); Thread.sleep(1500)
+            // 3.25: a merely warm phone is good enough
+            log("warm: " + sh("cmd thermalservice override-status 1").trim()); Thread.sleep(1500)
             // asked for again by itself after the warm look
             val js = ctx.getSystemService(android.app.job.JobScheduler::class.java)
             check("the job is asked for again", js.getPendingJob(7302) != null)
             log("job: " + runJob()); w = 0; while (w < 120 && Db.qaCount() > 0) { Thread.sleep(1000); w++ }
             val r = Db.get(it0.id)
-            check("measured by the job, without the converter", Db.qaCount() == 0 && (r?.vmaf ?: 0.0) > 0 && !Jobs.running, "vmaf ${r?.vmaf} after ${w}s · runs ${Diag.get("measurejob.run")}")
+            check("measured by the job on a warm phone, without the converter", Db.qaCount() == 0 && (r?.vmaf ?: 0.0) > 0 && !Jobs.running, "vmaf ${r?.vmaf} after ${w}s · runs ${Diag.get("measurejob.run")}")
             check("then in History", Db.finished().any { it.id == it0.id })
         } catch (e: Throwable) { check("measure job", false, e.toString()) }
         finally { sh("cmd thermalservice reset"); J.on = false; Db.deleteQa(it0.id); Db.save(it0); Jobs.tick++ }
@@ -718,6 +771,7 @@ class SmokeTest {
         while (waited < 900) { Thread.sleep(2000); waited += 2; if (!Jobs.running && waited > 6) break }
         val rows = (svc + su).map { Db.byUri(it.toString()) }
         check("service converted all 5", rows.all { it?.status == "done" }, rows.joinToString { "${it?.name} ${it?.status} ${it?.reason}" } + " · ${waited}s")
+        check("each run is remembered", rows.all { it != null && com.goonightza.meconverter.engine.Runs.of(it.fp).lastOrNull()?.let { x -> x.kbps > 0 && x.size == it.outSize } == true }, rows.joinToString { "${it?.name} ${com.goonightza.meconverter.engine.Runs.of(it?.fp ?: "").map { x -> "${x.kbps} kbps ${x.size}" }}" })
         check("service measured their quality", rows.all { (it?.vmaf ?: 0.0) > 0 }, rows.joinToString { f1(it?.vmaf ?: 0.0) })
         log("two at once: ${Diag.noteOf("parallel")} · x1 n=${Prefs.int("x1_n", 0)} x2 n=${Prefs.int("x2_n", 0)} · decided ${Prefs.int("par", 0)}")
         check("share notice posted", Diag.get("share.ready") > sh0)
@@ -733,6 +787,12 @@ class SmokeTest {
         check("share sheet opened by the app", sheets > 0)
         if (sheets > 0) { InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("input keyevent 4").close(); Thread.sleep(1500) }
         front(); log("on top after: ${top()}")
+        // storage almost full: waits, then carries on by itself when there is room again
+        try { val (sid, su2) = fresh("c.mp4", "svc_space.mp4"); Db.delete(sid); Convert.testFree = 1000; Library.enqueueUri(ctx, su2, "v2;1101100;0;0;-1"); rule.runOnUiThread { ConvertService.start(ctx) }
+            var w2 = 0; while (w2 < 40 && Jobs.waiting != "space") { Thread.sleep(500); w2++ }; val waited2 = Jobs.waiting; Convert.testFree = null
+            w2 = 0; while (w2 < 120 && Db.byUri(su2.toString())?.status != "done") { Thread.sleep(1000); w2++ }
+            check("storage almost full: waits, then carries on", waited2 == "space" && Db.byUri(su2.toString())?.status == "done", "$waited2 → ${Db.byUri(su2.toString())?.status} ${Db.byUri(su2.toString())?.reason}")
+            w2 = 0; while (w2 < 60 && Jobs.running) { Thread.sleep(1000); w2++ } } catch (e: Throwable) { check("storage almost full", false, e.toString()) } finally { Convert.testFree = null }
         // a new video: Home offers to convert it
         Library.seenNew()
         add("n.mp4", "new_video.mp4")

@@ -127,16 +127,19 @@ object Fast {
             val t0 = System.currentTimeMillis()
             tr.start(comp, out.path)
             try {
-                val ph = ProgressHolder()
+                val ph = ProgressHolder(); var seen = -1; var still = 0
                 while (!done.isCompleted) {
                     if (Jobs.paused) { tr.cancel(); out.delete(); throw PausedEx() }
                     if (tr.getProgress(ph) == Transformer.PROGRESS_STATE_AVAILABLE) onP(ph.progress / 100f)
+                    // 3.25: no step forward for a minute of its own time (Media3 notices most such cases after 10 s): given up
+                    if (ph.progress != seen) { seen = ph.progress; still = 0 } else if (++still > 240) throw IllegalStateException("stood still at ${ph.progress} %")
                     delay(250)
                 }
                 done.await()
                 Diag.time("encode.piece", System.currentTimeMillis() - t0)
                 Diag.note("encoder", "${enc.used} ${Caps.name(way.mime)}${if (enc.tunedUsed) " tuned" else ""}")
             } catch (e: CancellationException) { tr.cancel(); throw e }
+            catch (e: IllegalStateException) { try { tr.cancel() } catch (_: Throwable) {}; throw e }
         }
     }
 

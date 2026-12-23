@@ -433,3 +433,20 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - Slow stretches: noted with the reason the phone gives; the in-file measuring rests meanwhile. Storage warning up front.
 - Screens: sound saving in %, resolution boxes with the size / "original" under the number, sort menu as a popup behind an
   icon, no "more options", pictures on Home play the video, time for everything above the button, phone warmth in Queue.
+
+## 3.25
+- 3.24 on the OnePlus 10T: 508.1 MB at 10.2x, VMAF 91.9 (8 places); parts 21–25 broken in a row (21–24 made again before
+  joining, 25 repaired alone afterwards in 78 s). The user had left the app or switched the screen off (probable cause,
+  not proven). 3.24 remembered nothing (the entry was read before the converter had saved it: no fingerprint) and skipped
+  the last look after a repair (it kept the file's name from before the rename). Both fixed; that run is seeded once.
+- Care, the playbook: screen/app changes are followed; pieces made at such a moment, of an odd size, beside a faulty one,
+  or made again are looked at as soon as they are done (one frame, one core, beside the chip). A faulty one is made again at
+  once, one at a time until two in a row are right. What the phone was doing is counted per condition: pieces that clearly
+  break more often with the screen off / in the background -> one at a time then; taken back if that does not help.
+- A failing piece is made again the same way (twice) before the next way restarts the video; Fast gives up on a chip that
+  stands still for a minute. A long slow stretch tries one at a time. No smaller after 8+ pieces = stopped early. A moved
+  original is followed, a deleted one ends cleanly. Three crashes without progress = the file is left alone. An unknown error
+  or a failed check = once more in safe mode (one at a time, standard settings, all pieces looked at). A chip setting the
+  app chose itself is taken back when pieces break more often after it.
+- Checks after converting wait for a hot phone only (thermal MODERATE), a warm one gets a breath between pieces.
+- Test section "care": each of these made to happen.

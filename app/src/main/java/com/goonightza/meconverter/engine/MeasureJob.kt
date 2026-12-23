@@ -88,7 +88,7 @@ class MeasureJob : JobService() {
             if (Jobs.running || Prefs.paused) return true
             val looks = Prefs.int("qaWarmLooks", 0)
             val patient = looks < WARM_LOOKS
-            if (Quality.warmNow() && patient) {
+            if (Quality.hotNow() && patient) {
                 Prefs.putInt("qaWarmLooks", looks + 1); Diag.count("measurejob.warm")
                 note(ctx, t("รอเครื่องเย็น แล้วจะตรวจต่อเอง · ไฟล์ใหม่ใช้ดูได้แล้ว", "Waiting for the phone to cool, then it carries on · the new file is ready to watch"), false)
                 return true
@@ -97,7 +97,7 @@ class MeasureJob : JobService() {
             val before = Db.nextQueued()   // waiting files only: one being made has its converter
             note(ctx, t("กำลังตรวจ… ต้นฉบับยังอยู่ครบ", "Checking… the originals are still in place"), true)
             // the picture check stops at a warm phone or a new file and carries on at the next look
-            Quality.drain(gated = false, stop = { Jobs.running || Prefs.paused || (patient && Quality.warmNow()) }) { id -> Db.get(id)?.let { Originals.mark(it) }; Originals.trySilent(ctx); Jobs.tick++ }
+            Quality.drain(gated = false, stop = { Jobs.running || Prefs.paused || (patient && Quality.hotNow()) }) { id -> Db.get(id)?.let { Originals.mark(it) }; Originals.trySilent(ctx); Jobs.tick++ }
             val left = Db.qaCount() > 0
             if (!left) { done(ctx); ConvertService.notifyTrashWaiting(ctx) }
             // a file off its original was queued to be made again: started here only when nothing else was waiting (a queue

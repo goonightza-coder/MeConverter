@@ -161,6 +161,9 @@ object Quality {
 
     fun warmNow() = try { (com.goonightza.meconverter.core.appCtx.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager).currentThermalStatus >= android.os.PowerManager.THERMAL_STATUS_LIGHT } catch (_: Throwable) { false }
 
+    /** 3.25: checks wait for a hot phone (it makes one piece at a time then), no longer for a merely warm one. */
+    fun hotNow() = Care.heat() >= android.os.PowerManager.THERMAL_STATUS_MODERATE
+
     /** One file at a time, whoever asks (the converter, or MeasureJob when the converter is gone). */
     private val one = kotlinx.coroutines.sync.Mutex()
 
@@ -204,6 +207,9 @@ object Quality {
         val st = QaState.dec(q.plan); val item = Db.get(q.itemId); val p = st.plan
         fun off() { Db.deleteQa(q.itemId); if (q.tmp) File(q.out).delete() }
         if (item == null) { off(); return true }
+        // an original moved meanwhile is followed to its new place
+        if (p != null && !File(q.src).canRead() && File(q.out).canRead()) try { val now = Probe.read(appCtx, Uri.parse(item.uri))
+            if (now.path.isNotEmpty() && File(now.path).canRead() && now.size == item.size) { Db.putQa(q.copy(src = now.path)); Care.did("moved"); return true } } catch (_: Throwable) {}
         if (p == null || !File(q.src).canRead() || !File(q.out).canRead()) {
             Db.save((Db.get(item.id) ?: item).copy(vmaf = st.min() ?: -2.0)); off(); Diag.count("vmaf.not_measured"); onDone(item.id); return true }
         return if (st.vm.isEmpty()) vmafStep(q, st, item, p, gated, onDone, ::off) else pictureStep(q, st, item, p, gated, stop, onDone, ::off)
@@ -214,12 +220,12 @@ object Quality {
         if (gated) Convert.gate(0)
         // 3.20: the file being finished first, and a warm phone rests (at most 10 minutes; only while the queue runs)
         if (gated) { var w = 0; while (w < 300 && Jobs.running) {
-            val why = if (Jobs.finishing) "busy" else if (warmNow()) "cool" else break
+            val why = if (Jobs.finishing) "busy" else if (hotNow()) "cool" else break
             Jobs.qaWait = why; if (w == 0) Diag.count("vmaf.bg_waited"); kotlinx.coroutines.delay(2000); w++ }
             Jobs.qaWait = "" }
         val t0 = System.currentTimeMillis()
         // more places when nothing else is going on and the phone is cool (3.24); next to a conversion four, as before
-        val calm = Jobs.slots.none { it.itemId != 0L } && Db.nextQueued() == null && !warmNow()
+        val calm = Jobs.slots.none { it.itemId != 0L } && Db.nextQueued() == null && !hotNow()
         val sc = try { score(q.src, q.out, p, item.durMs, st.starts.map { it / 1000 }, places = if (calm) 8 else 4) { f -> Jobs.qaPct = f } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }
         Diag.time("vmaf.file", System.currentTimeMillis() - t0)
         val spots = if (sc == null) emptyList() else lastSpotTimes
@@ -235,23 +241,26 @@ object Quality {
         val good = spots.filter { it.second >= 30 }; val pcs = st.pieces()
         var low = sc?.min; var avg = 0.0
         if (sc != null) {
+            // the entry as it is now: read before the converter had saved it, it had no fingerprint and no size, and 3.24
+            // remembered nothing
+            val cur = Db.get(item.id) ?: item; val fp = cur.fp
             val short = minOf(p.w, p.h); val target = Over.dec(item.over).q()
             // what this same video read in earlier runs: places that do not answer to more bits are left out of the average
-            val before = Runs.of(item.fp); val map = good.associate { it.first to it.second }
+            val before = Runs.of(fp); val map = good.associate { it.first to it.second }
             val kb = st.x["kb"]?.toIntOrNull() ?: 0
-            val here = Runs.Run(kb, item.outSize, short, target, 0.0, 0.0, map)
+            val here = Runs.Run(kb, File(q.out).length(), short, target, 0.0, 0.0, map)
             val stuck = Runs.stuck(before + here, short)
             avg = Runs.average(map, pcs.map { it.second }, stuck)
             low = (good.map { it.second } + pcs.map { it.third }).minOrNull() ?: sc.min
             // the weakest quarter counts too, a little: no video is made worse and worse because most of it is easy
-            val weak = map.filterKeys { it !in stuck }.values.sorted().let { l -> l.take((l.size + 3) / 4) }
+            val weak = map.filterKeys { k -> stuck.none { kotlin.math.abs(it - k) < 1500 } }.values.sorted().let { l -> l.take((l.size + 3) / 4) }
             val learn = if (weak.isEmpty()) avg else minOf(avg, weak.average() + 8)
             if (off30.isNotEmpty()) Diag.count("learn.skipped_broken")
             // a video made before says nothing new about other videos (3.23: the same film three times moved the bits for all
             // of them); its own runs decide its next one
             else if (before.isNotEmpty()) Diag.count("learn.same_video")
             else Learn.update(p.kind, short, p.k, learn, target.toDouble())
-            if (off30.isEmpty()) Runs.add(item.fp, here.copy(mean = avg, low = low))
+            if (off30.isEmpty()) Runs.add(fp, here.copy(mean = avg, low = low))
             if (stuck.isNotEmpty()) { Diag.note("runs.stuck", stuck.sorted().joinToString(" · ") { "${it / 1000}s" }); Diag.count("runs.stuck_places", stuck.size) }
             note(p, sc, avg)
             Diag.note("runs", (before + here.copy(mean = avg, low = low)).joinToString(" | ") { String.format(Locale.US, "%d kbps %.0f MB VMAF %.1f / %.1f (target %d)", it.kbps, it.size / 1e6, it.mean, it.low, it.q) })
@@ -295,7 +304,7 @@ object Quality {
                 if (gated && (Db.nextQueued() != null || Jobs.slots.any { it.itemId != 0L })) { Diag.count("pic.left_for_queue"); return false }
                 if (stop()) return false
                 if (gated && Jobs.paused) { kotlinx.coroutines.delay(1000); continue }
-                if (!gated || !warmNow()) break
+                if (!gated || !hotNow()) { if (warmNow()) kotlinx.coroutines.delay(800); break }   // a warm phone gets a breath between pieces
                 // the converter does not stay up for a warm phone longer than 10 minutes: MeasureJob carries on later
                 if (warmed == 0) Diag.count("pic.waited_warm")
                 if (warmed >= 300) { Diag.count("pic.left_for_job"); return false }
@@ -313,7 +322,9 @@ object Quality {
                 if (v != null) { lows.add(at to v)
                     if (v < 18.0) { Diag.count("piece.match_confirm"); val lo = low(k, at)
                         Diag.note("piece.match", String.format(Locale.US, "part %d of %d: %.1f dB, VMAF %.1f", k + 1, n, v, lo ?: -1.0))
-                        if (lo != null && lo < 30) bad[k] = lo } }
+                        if (lo != null && lo < 30) { bad[k] = lo
+                            val b0 = when (st.x["s"]?.getOrNull(k)) { 'o' -> "off"; 'b' -> "back"; else -> "front" }
+                            Care.count(b0, false, 0, 1); Diag.note("care.broken_later", "part ${k + 1} of $n: made with ${if (b0 == "off") "the screen off" else if (b0 == "back") "the app in the background" else "the app in front"}") } } }
             }
             if (join && k !in bad) {
                 val t0 = System.currentTimeMillis()

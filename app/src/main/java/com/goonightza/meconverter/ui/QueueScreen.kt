@@ -181,8 +181,8 @@ fun QueueScreen(act: Act) {
         kotlinx.coroutines.delay(4000) } }
     val (word, does, c) = when {
         level >= 3 -> Triple(t("ร้อนมาก", "Very hot"), t("หยุดพักรอให้เย็น", "resting until it cools"), RED)
-        level == 2 -> Triple(t("ร้อน", "Hot"), t("บีบทีละชิ้น", "one part at a time"), WARN)
-        level == 1 -> Triple(t("อุ่น", "Warm"), t("พักงานตรวจไว้ก่อน", "checks wait"), androidx.compose.ui.graphics.Color(0xFFFFD166))
+        level == 2 -> Triple(t("ร้อน", "Hot"), t("บีบทีละชิ้น · งานตรวจรอ", "one part at a time · checks wait"), WARN)
+        level == 1 -> Triple(t("อุ่น", "Warm"), t("ลดงานตรวจลง", "fewer checks"), androidx.compose.ui.graphics.Color(0xFFFFD166))
         else -> Triple(t("เครื่องปกติ", "Phone normal"), "", AC) }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Ico(Ic.temp, 16.dp, c); Txt(word, 13, c, FontWeight.SemiBold)

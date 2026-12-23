@@ -188,6 +188,8 @@ object Diag {
             note("exit_${i.timestamp}", "$why · ${i.pss / 1024} MB · ${i.description ?: ""}" + if (running.isNotEmpty()) " · running: $running" else "")
             if (i.reason == 5 && Build.VERSION.SDK_INT >= 31) try {
                 i.traceInputStream?.use { ins -> CrashLog.recordNative(i.timestamp, (if (running.isNotEmpty()) "running: $running\n" else "") + tombstone(ins.readBytes())) } } catch (_: Throwable) {}
+            // only a crash, a freeze or no memory counts against the file that was being made (Care.start)
+            if (i.timestamp == list.maxOf { it.timestamp } && i.reason !in listOf(3, 4, 5, 6)) com.goonightza.meconverter.engine.Care.notAFault()
             count("exit.$why"); if (i.timestamp > newest) newest = i.timestamp
         }
         Prefs.lastExit = newest
@@ -234,6 +236,16 @@ object Diag {
     private fun dirMb(f: File) = f.walkTopDown().filter { it.isFile }.sumOf { it.length() } / 1048576
 }
 
+/** The run noted by 3.24 ("378 kbps … VMAF 91.9 / 84.7") belongs to the newest file whose lowest score is that one. */
+internal fun seedRuns(): Boolean {
+    val m = Regex("(\\d+) kbps .*?VMAF ([\\d.]+) / ([\\d.]+) \\(target (\\d+)\\)").findAll(Diag.noteOf("runs")).lastOrNull() ?: return false
+    val low = m.groupValues[3].toDouble(); val i = Db.done().firstOrNull { it.fp.isNotEmpty() && kotlin.math.abs(it.vmaf - low) < 0.06 && it.outW > 0 } ?: return false
+    if (com.goonightza.meconverter.engine.Runs.of(i.fp).isNotEmpty()) return false
+    val spots = Regex("(\\d+)s(?: piece start)? ([\\d.]+)").findAll(Diag.noteOf("vmaf.files").substringBefore(" | ").substringAfter('(')).associate { it.groupValues[1].toLong() * 1000 to it.groupValues[2].toDouble() }
+    com.goonightza.meconverter.engine.Runs.add(i.fp, com.goonightza.meconverter.engine.Runs.Run(m.groupValues[1].toInt(), i.outSize, minOf(i.outW, i.outH), m.groupValues[4].toInt(), m.groupValues[2].toDouble(), low, spots))
+    Diag.count("runs.seeded"); return true
+}
+
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -252,10 +264,12 @@ class App : Application() {
         if (!Prefs.bool("fix316", false)) { if (Prefs.long("k3_general_720", 1000) in 231..299) Prefs.putLong("k3_general_720", 220); Prefs.putBool("fix316", true) }
         if (!Prefs.bool("fix312", false)) { Prefs.putInt("lanesFail", 0); Prefs.putBool("fix312", true) }
         if (!Prefs.bool("fix31", false)) { if (Prefs.long("k3_general_720", 1000) > 370) Prefs.putLong("k3_general_720", 370); Prefs.putBool("fix31", true) }
+        com.goonightza.meconverter.engine.Care.listen(this)
         com.goonightza.meconverter.engine.NewVideos.schedule(this)
         com.goonightza.meconverter.engine.Jobs.paused = Prefs.paused
         appScope.launchSafe("start") {
             // a new process means no converter is running: a file left "running" by a killed run waits in the queue again
+            Diag.readExitReasons(this@App)
             Db.requeueRunning()
             // temporary files from a run that was killed: hidden names in the cache, never the user's videos
             cacheDir.listFiles()?.filter { it.name.startsWith(".") || it.name.startsWith("work") }?.forEach { it.deleteRecursively() }
@@ -263,7 +277,8 @@ class App : Application() {
             com.goonightza.meconverter.engine.Work.cleanup(this@App)
             Db.unstickQa()
             com.goonightza.meconverter.engine.MeasureJob.ensure(this@App)
-            Diag.readExitReasons(this@App)
+            // 3.25: the last measured run of 3.24, which it forgot to remember, is put into the memory once
+            if (!Prefs.bool("fix325", false)) { Prefs.putBool("fix325", true); try { seedRuns() } catch (_: Throwable) {} }
         }
         Diag.count("app.start")
     }

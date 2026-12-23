@@ -42,7 +42,7 @@ object Runs {
     /** Places (ms) that read the same with clearly more bits, and not because they are perfect already. */
     fun stuck(l: List<Run>, short: Int): Set<Long> {
         val rs = l.filter { it.short == short }; val out = HashSet<Long>()
-        for (a in rs) for (b in rs) if (b.kbps >= a.kbps * APART) for ((at, va) in a.spots) { val vb = b.spots[at] ?: continue
+        for (a in rs) for (b in rs) if (b.kbps >= a.kbps * APART) for ((at, va) in a.spots) { val vb = b.spots.entries.filter { abs(it.key - at) < 1500 }.minByOrNull { abs(it.key - at) }?.value ?: continue
             if (va < 97 && vb < 97 && abs(vb - va) < 0.5) out.add(at) }
         return out
     }
@@ -63,7 +63,7 @@ object Runs {
             if (hi.mean - lo.mean < expected * 0.25) { val s = rs.filter { it.mean >= hi.mean - 0.7 }.minByOrNull { it.kbps } ?: lo
                 return Advice(s.kbps, t("ไม่เพิ่ม bitrate เพราะรอบก่อนเพิ่มแล้วคุณภาพแทบไม่ขึ้น", "No more bits: last time they brought almost no quality"), true) }
         }
-        return Advice((hi.kbps * 2.0.pow((q + 0.5 - hi.mean) / 5).coerceIn(1.0, 1.2)).toInt(), t("รอบก่อนคุณภาพยังไม่ถึงเป้า จึงเพิ่ม bitrate", "The last run was below the target, so more bits"), false)
+        return Advice((hi.kbps * 2.0.pow((q - 0.5 - hi.mean) / 5).coerceIn(1.0, 1.2)).toInt(), t("รอบก่อนคุณภาพยังไม่ถึงเป้า จึงเพิ่ม bitrate", "The last run was below the target, so more bits"), false)
     }
 
     /**
@@ -71,7 +71,7 @@ object Runs {
      * others remain) and the pieces measured while converting (three places each). What learning goes by.
      */
     fun average(spots: Map<Long, Double>, pieces: List<Double>, stuck: Set<Long>): Double {
-        val open = spots.filterKeys { it !in stuck }.ifEmpty { spots }
+        val open = spots.filterKeys { k -> stuck.none { abs(it - k) < 1500 } }.ifEmpty { spots }
         val w = open.size + pieces.size * 3; if (w == 0) return 0.0
         return (open.values.sum() + pieces.sum() * 3) / w
     }
