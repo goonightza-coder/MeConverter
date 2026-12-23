@@ -426,6 +426,14 @@ class SmokeTest {
             val w480 = inf?.let { com.goonightza.meconverter.engine.Planner.make(it, null, maxShort = 480) }
             check("resolution kept per file and used by the plan", r1.r() == 480 && q0.r() == Prefs.maxShort && (w480 == null || minOf(w480.w, w480.h) <= 480),
                 "r ${r1.r()} · old ${q0.r()} · plan ${w480?.w}x${w480?.h}")
+            // 3.20: a check that finds nothing in ten files while costing time switches itself off, and comes back on a problem
+            run { val C = com.goonightza.meconverter.engine.Checks
+                C.reset(); repeat(9) { C.record(C.JOIN, 20_000, 0, 600_000) }; val stillOn = C.on(C.JOIN)
+                C.record(C.JOIN, 20_000, 0, 600_000); val off = !C.on(C.JOIN)
+                repeat(12) { C.record(C.STRUCT, 100, 0, 600_000) }; val cheapStays = C.on(C.STRUCT)
+                C.reopen(C.JOIN, "test"); val back = C.on(C.JOIN); val sum = C.summary()
+                C.reset()
+                check("AI switches a costly quiet check off, keeps a cheap one, brings it back on a problem", stillOn && off && cheapStays && back && sum.size >= 3, sum.joinToString(" | ")) }
             log("picture check: off for slowness ${Diag.get("match.off_slow")} · confirmed with VMAF ${Diag.get("piece.match_confirm")} · skipped warm ${Diag.get("match.skipped_warm")}")
             check("no normal piece flagged by the piece checks", Diag.get("piece.bad") == 0 && Diag.get("piece.check_systematic") == 0 && Diag.get("piece.match_low") == 0 && Diag.get("piece.match_systematic") == 0,
                 "bad ${Diag.get("piece.bad")} · systematic ${Diag.get("piece.check_systematic")} · far ${Diag.get("piece.match_low")}/${Diag.get("piece.match_systematic")} · ${Diag.noteOf("piece.bad")} ${Diag.noteOf("piece.match")}")

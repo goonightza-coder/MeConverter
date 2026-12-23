@@ -152,10 +152,14 @@ object Quality {
     }
 
     /** Measures every waiting file (called by the service next to the converters). Returns when none is left. */
+    private fun warmNow() = try { (com.goonightza.meconverter.core.appCtx.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager).currentThermalStatus >= android.os.PowerManager.THERMAL_STATUS_LIGHT } catch (_: Throwable) { false }
+
     suspend fun drain(onDone: (Long) -> Unit) {
         while (true) {
             val q = Db.qaNext() ?: return
             Convert.gate(0)
+            // 3.20: the file being finished first, and a warm phone rests (at most 10 minutes)
+            run { var w = 0; while (w < 300 && (Jobs.finishing || warmNow())) { if (w == 0) Diag.count("vmaf.bg_waited"); kotlinx.coroutines.delay(2000); w++ } }
             val item = Db.get(q.itemId)
             val p = Planner.dec(q.plan.substringBefore('|'))
             val starts = q.plan.substringAfter('|', "").split(',').mapNotNull { it.toLongOrNull()?.div(1000) }
@@ -175,6 +179,8 @@ object Quality {
                 // 3.16: places under 30 mean the new picture does not match the original there (a cut in the wrong place),
                 // not low quality: nothing learned from it; made again in one pass once (the original is kept meanwhile)
                 val broken = sc != null && sc.min < 30
+                if (broken) { Checks.reopen(Checks.JOIN, t("ไฟล์ผลลัพธ์ภาพไม่ตรงต้นฉบับ", "A new file did not match its original"))
+                    Checks.reopen(Checks.PICTURE, t("ไฟล์ผลลัพธ์ภาพไม่ตรงต้นฉบับ", "A new file did not match its original")) }
                 val key = "onePass_" + item.uri.hashCode()
                 if (broken && now.origTrashed == 0 && now.outUri.isNotEmpty() && !Prefs.bool(key, false)) {
                     Diag.count("vmaf.broken_redo"); Prefs.putBool(key, true)

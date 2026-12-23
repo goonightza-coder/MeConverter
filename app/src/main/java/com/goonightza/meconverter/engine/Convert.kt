@@ -316,6 +316,10 @@ object Convert {
         var anyLow = false
         // 3.19: what the app decided by itself for this file, in plain words (shown in History)
         val ai: MutableList<String> = java.util.Collections.synchronizedList(ArrayList())
+        // 3.20: what each optional check cost on this file and what it found (Checks decides whether it stays on)
+        var joinMs = -1L; var joinFound = 0
+        val picMs = java.util.concurrent.atomic.AtomicLong(0); val picRuns = java.util.concurrent.atomic.AtomicInteger(0); val picFound = java.util.concurrent.atomic.AtomicInteger(0)
+        val structMs = java.util.concurrent.atomic.AtomicLong(0); val structRuns = java.util.concurrent.atomic.AtomicInteger(0); var structFound = 0
         // every piece read clean and joined as it is: the joined file need not be read again (29 s for 2 h in 3.14)
         var piecesClean = false
         var plan: Plan; var way: Fast.Way
@@ -404,7 +408,9 @@ object Convert {
             // parameter sets between slices are what FFmpeg-based players show as green; they are taken out after the join
             val pieceNal = ConcurrentHashMap<Int, Nal.Rep>()
             fun checkPiece(i: Int, fin: File) { pieceChecks[i] = async(Dispatchers.IO) { checkSlots.withPermit {
-                try { val t0 = System.currentTimeMillis(); Nal.scan(fin)?.let { pieceNal[i] = it }; Diag.time("nal.piece", System.currentTimeMillis() - t0); 0 }
+                try { if (!Checks.on(Checks.STRUCT)) return@withPermit 0
+                    val t0 = System.currentTimeMillis(); Nal.scan(fin)?.let { pieceNal[i] = it }
+                    val ms = System.currentTimeMillis() - t0; Diag.time("nal.piece", ms); structMs.addAndGet(ms); structRuns.incrementAndGet(); 0 }
                 catch (e: CancellationException) { throw e } catch (_: Throwable) { 0 } } } }
             var systematic = false
             // pictures not changed in a way that would read as a mismatch (cropping, fewer frames, HDR made SDR)
@@ -426,6 +432,7 @@ object Convert {
                             Quality.score(ref.path, piece.path, pp(i), len(i) / 1000, emptyList()).also { s2 -> Diag.count(if (s2 != null && s2.low >= 30) "infile.remeasured_ok" else "infile.remeasured_low") } ?: sc0
                         } else sc0
                         if (sc != null && sc.low < 30) { suspect.add(i); Diag.count("infile.broken")
+                            Checks.reopen(Checks.PICTURE, t("VMAF เจอชิ้นเสีย", "VMAF found a faulty part"))
                             Diag.note("infile", (Diag.noteOf("infile").split(" | ").filter { it.startsWith("part") }.takeLast(4) +
                                 String.format(Locale.US, "part %d: VMAF %.1f (lowest %.1f) -> broken, made again", i + 1, sc.learn, sc.low)).joinToString(" | "))
                         } else if (sc != null) {
@@ -464,13 +471,13 @@ object Convert {
                 // 3.18: the other pieces compared with their part of the original at a few moments (3.17 on the OnePlus 10T:
                 // part 43 read VMAF < 30 twice and 98 once made again; only one piece in three was measured)
                 val seg = segs.firstOrNull { it.exists() }
-                if (seg != null && matchOn && !matchOff.get()) {
+                if (seg != null && matchOn && !matchOff.get() && Checks.on(Checks.PICTURE)) {
                     if (warm()) { Diag.count("match.skipped_warm"); if (!warmNoted) { warmNoted = true; ai.add(t("เครื่องอุ่น · ลดงานตรวจลง", "Phone warm · fewer checks")) } }
                     else { val keep = File(dir, "chk_%03d.mp4".format(Locale.US, i)); keep.delete()
                     if (seg.renameTo(keep)) matchChecks[i] = async(Dispatchers.IO) { checkSlots.withPermit {
                         try { val t0 = System.currentTimeMillis()
                             val v = matches(keep, fin, len(i) / 1000.0)
-                            val ms = System.currentTimeMillis() - t0; Diag.time("match.piece", ms)
+                            val ms = System.currentTimeMillis() - t0; Diag.time("match.piece", ms); picMs.addAndGet(ms); picRuns.incrementAndGet()
                             // its own cost watched: over 1.5 s a piece on average over the first five = off for this file
                             synchronized(matchMs) { matchMs.add(ms); if (matchMs.size == 5 && matchMs.average() > 1500 && !matchOff.get()) { matchOff.set(true)
                                 Diag.count("match.off_slow"); ai.add(t("ปิดการตรวจภาพย่อ เพื่อไม่ให้บีบช้าลง", "Picture check off so converting stays fast"))
@@ -479,7 +486,7 @@ object Convert {
                             // were made again; a broken piece reads VMAF under 30)
                             if (v != null && v < 18.0) { Diag.count("piece.match_confirm")
                                 val sc = Quality.score(keep.path, fin.path, pp(i), len(i) / 1000, emptyList())
-                                if (sc != null && sc.low < 30) v else 99.0 } else v }
+                                if (sc != null && sc.low < 30) { picFound.incrementAndGet(); v } else 99.0 } else v }
                         catch (e: CancellationException) { throw e } catch (_: Throwable) { null } finally { keep.delete() } } } } }
                 segs.forEach { it.delete() }
             }
@@ -668,6 +675,7 @@ object Convert {
                 }
             }
             piecesClean = n > 1 && (0 until n).all { pieceNal[it]?.clean == true }
+            structFound = pieceNal.values.count { !it.clean }
             if (remade > 0) ai.add(t("ซ่อมชิ้นเสีย $remade ชิ้น", "Repaired $remade faulty parts") + " (" + t("นาทีที่ ", "minute ") +
                 remadeAt.take(4).joinToString(", ") { "${b[it] / 60_000_000}" } + ")")
             if (!matchOff.get() && matchMs.size >= 5) Prefs.putInt("matchSlow", 0)
@@ -706,8 +714,10 @@ object Convert {
             // ---- the new file decoded for real around every join and a few keyframes (3.6 on the OnePlus 10T: green
             // flashes now and then in another player). A fault: joined again the safer way; still faulty: made again
             // with Media3's own encoder settings; still faulty: not saved (the original is untouched)
-            onStage(Stage.VERIFY, 0f, t("ตรวจภาพทุกรอยต่อ", "Checking every join"))
-            var bad = decodeCheck(out, b, info.durMs)
+            Jobs.finishing = true
+            var bad = if (Checks.on(Checks.JOIN)) { onStage(Stage.VERIFY, 0f, t("ตรวจภาพทุกรอยต่อ", "Checking every join"))
+                val tj = System.currentTimeMillis(); decodeCheck(out, b, info.durMs).also { joinMs = System.currentTimeMillis() - tj; joinFound = it.size } }
+                else { Diag.count("check.join_skipped"); emptyList() }
             if (bad.isNotEmpty() && n > 1 && !Prefs.bool("joinTs", false)) {
                 Diag.count("check.rejoin_ts")
                 if (!join(ctx, dir, n, b, a, way, uri, out, forceTs = true)) return@coroutineScope false
@@ -729,7 +739,7 @@ object Convert {
             true
         }
         if (!r) return Outcome("failed", t("ชิปเครื่องบีบไฟล์นี้ไม่ได้", "The phone's encoder could not make this file"))
-        if (piecesClean) Diag.count("nal.pieces_clean") else cleanPs(out, onStage)
+        if (piecesClean) Diag.count("nal.pieces_clean") else if (Checks.on(Checks.STRUCT)) cleanPs(out, onStage) else Diag.count("nal.skipped_off")
         onStage(Stage.VERIFY, 0.5f, "")
         val wantAudio = plan.audio != "none"
         when (verify(out, info, wantAudio)) {
@@ -761,6 +771,9 @@ object Convert {
         val frames = info.durMs / 1000.0 * (plan.fps ?: info.fps)
         val wall = System.currentTimeMillis() - t0
         Diag.count("convert.ok.${Caps.name(way.mime)}"); Diag.time("convert.file", wall)
+        if (joinMs >= 0) Checks.record(Checks.JOIN, joinMs, joinFound, wall)
+        if (picRuns.get() > 0) Checks.record(Checks.PICTURE, picMs.get() / 2, picFound.get(), wall)   // two at a time, beside the chip
+        if (structRuns.get() > 0) Checks.record(Checks.STRUCT, structMs.get() / 2, structFound, wall)
         // real speed on this phone, last 5 files (numbers only)
         val line = String.format(Locale.US, "%dp→%dp %.0fs video in %.1fs = %.1fx (encode %.1fs, waited sound %.1fs, analysis %.1fs, %d part%s) · %.1f→%.1f MB, %d kbps (asked %d)",
             info.short, minOf(plan.w, plan.h), info.durMs / 1000.0, wall / 1000.0, info.durMs / wall.coerceAtLeast(1).toDouble(), encMs / 1000.0, waitAudio / 1000.0,

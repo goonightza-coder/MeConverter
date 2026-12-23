@@ -50,6 +50,8 @@ class Slot {
 
 /** What the queue is doing right now, for the screens (Compose state). */
 object Jobs {
+    /** The file being made is joining, checking or saving: background measuring of earlier files waits (3.20). */
+    @Volatile var finishing = false
     var running by mutableStateOf(false)
     var paused by mutableStateOf(false)
     /** "" · "charge" (waiting for the charger) · "hot" (phone too warm) · "space" (storage almost full) · "battery" (low, not charging) */
@@ -148,8 +150,10 @@ class ConvertService : Service() {
         val sl = Jobs.slots[slot]
         sl.name = item.name; sl.stage = Stage.ANALYZE; sl.pct = Db.job(item.id)?.pct ?: 0f; sl.detail = ""; sl.itemId = item.id; Jobs.tick++
         val t0 = System.currentTimeMillis(); var tog = together()
+        Jobs.finishing = false
         val o = try { Convert.run(this, item) { s, p, d -> sl.stage = s; sl.pct = p; if (d.isNotEmpty()) sl.detail = d; tog = tog && together(); notifyStage(item.name, s, p) } }
-            catch (e: CancellationException) { sl.clear(); Jobs.tick++; throw e }
+            catch (e: CancellationException) { sl.clear(); Jobs.tick++; Jobs.finishing = false; throw e }
+            finally { Jobs.finishing = false }
         val wall = System.currentTimeMillis() - t0
         val now = Db.get(item.id) ?: item
         // sound left out by the "all files" setting: noted on the file, so its original is kept

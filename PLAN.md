@@ -360,3 +360,13 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - Two at once: broken parts counted across files; more than 1 in 20 over 140+ parts = one at a time from then on.
 - What the app decided for a file is kept in plain words and shown in History ("AI · …"): repaired parts and their
   minutes, one pass for a trimmed original, standard settings after repeated faults, checks reduced for heat or speed.
+
+## 3.20
+- Checks: each optional check (join decode, picture, structure) earns its place on this phone. After every file it is
+  told what it cost and what it found; ten files in a row with nothing found while costing over 1 % of the file's time
+  = off, reason kept in plain words. Back on by itself when a problem of its kind shows up another way (VMAF finds a
+  broken piece → picture check; a whole file off its original → join and picture checks). The whole-file quality
+  before an original is touched is not in there.
+- Background measuring of earlier files waits while the current file joins/checks/saves and while the phone is warm
+  (at most 10 min); 3.19's third back-to-back run: join check 65 s instead of ~12 s.
+- Settings: "What the AI decided on this phone" (checks, two at once, chip settings) and "Start these decisions over".

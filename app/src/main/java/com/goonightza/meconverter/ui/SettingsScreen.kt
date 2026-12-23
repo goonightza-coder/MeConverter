@@ -124,6 +124,20 @@ fun SettingsScreen(act: Act) {
                     Ghost(t("ลบทั้งหมด", "Delete all"), Ic.trash, WARNINK, Modifier.weight(1f)) { jobs.forEach { (j, _, _) -> Work.drop(ctx, j.itemId); Db.delete(j.itemId) }; reload++ }
                 }
             }
+            // 3.20: what the app decided by itself on this phone, in plain words
+            Card(pad = 16.dp) {
+                var reset by remember { mutableStateOf(false) }; var tickAi by remember { mutableStateOf(0) }
+                Txt(t("สิ่งที่ AI ตัดสินใจบนเครื่องนี้", "What the AI decided on this phone"), 15, w = FontWeight.SemiBold)
+                Txt(t("งานตรวจที่ไม่เคยเจอปัญหาและกินเวลา AI ปิดเอง เจอปัญหาจากทางอื่นก็เปิดกลับเอง · การป้องกันต้นฉบับเปิดตลอด",
+                    "Checks that never find anything and cost time are switched off by the AI, and back on when a problem shows up another way · protection of originals is always on"), 12, MUT)
+                key(tickAi) { com.goonightza.meconverter.engine.Checks.summary().forEach { Txt("· $it", 13, SUB) } }
+                Ghost(t("เริ่มเรียนรู้ใหม่", "Start these decisions over"), Ic.refresh, modifier = Modifier.fillMaxWidth()) { reset = true }
+                if (reset) androidx.compose.material3.AlertDialog(onDismissRequest = { reset = false }, containerColor = CARD,
+                    title = { Txt(t("เริ่มเรียนรู้ใหม่?", "Start over?"), 17, w = FontWeight.SemiBold) },
+                    text = { Txt(t("งานตรวจทุกอย่างกลับมาเปิด และ AI จะเก็บสถิติใหม่ · ค่าคุณภาพที่เรียนรู้ไว้ยังอยู่", "Every check comes back on and the AI counts again · the quality it learned is kept"), 14, SUB) },
+                    confirmButton = { Ghost(t("เริ่มใหม่", "Start over"), color = AC) { com.goonightza.meconverter.engine.Checks.reset(); reset = false; tickAi++ } },
+                    dismissButton = { Ghost(t("ยกเลิก", "Cancel")) { reset = false } })
+            }
             // 3.15: "Check converted files" taken out: none of its checks found the green flashes (3.14 on the OnePlus 10T
             // reported every file clean, the flashing ones too), so "no faulty files" misled. Files are made again from Home.
             Card(pad = 16.dp) {
