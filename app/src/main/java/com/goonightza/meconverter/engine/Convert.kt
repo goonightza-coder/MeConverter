@@ -693,7 +693,7 @@ object Convert {
                     catch (e: Throwable) { part.delete(); live.remove(i); if (!again(i, e)) throw e }
                 }
             }
-            // a long slow stretch (four pieces under half the usual speed, phone not hot): two pieces are made one at a time;
+            // a long slow stretch (three pieces in a row under half the usual speed, phone not hot; usual = the faster quarter): two pieces are made one at a time;
             // kept that way for this file when that is faster than two together were (3.25)
             val trial = java.util.concurrent.atomic.AtomicBoolean(false); val keepOne = java.util.concurrent.atomic.AtomicBoolean(false); var trialDone = false; var dual = 0.0; val single = ArrayList<Double>()
             fun slowTrial() {
@@ -701,7 +701,7 @@ object Convert {
                 if (trial.get()) { if (all.isNotEmpty()) single.add(all.last())
                     if (single.size >= 3) { val one = single.drop(1).average(); if (one > dual * 1.05) { keepOne.set(true); Care.did("slow_one"); ai.add(t("ช่วงนี้บีบทีละชิ้นเร็วกว่า จึงเปลี่ยนให้", "One part at a time was faster here, so it changed")) }
                         Diag.note("care.slow", String.format(Locale.US, "two together %.1fx · one %.1fx", dual, one)); trial.set(false); trialDone = true } }
-                else if (!trialDone && all.size >= 8 && !careful.get() && !hot()) { val mid = all.sorted()[all.size / 2]; val last = all.takeLast(4)
+                else if (!trialDone && all.size >= 6 && !careful.get() && !hot()) { val mid = all.sorted()[all.size * 3 / 4]; val last = all.takeLast(3)
                     if (last.all { it < mid * 0.5 }) { dual = last.average() * 2; single.clear(); trial.set(true); Diag.count("care.slow_trial") } }
             }
             suspend fun lanes(list: List<Int>, k: Int) = coroutineScope {
