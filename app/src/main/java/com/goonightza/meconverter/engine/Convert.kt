@@ -348,6 +348,7 @@ object Convert {
         if (job == null) Work.drop(ctx, item.id)
         if (safe) Diag.count("convert.safe_mode")
         var feat: Feat? = null; var waitAnalyze = 0L; var waitAudio = 0L; var encMs = 0L
+        val oneOnly = java.util.concurrent.atomic.AtomicBoolean(false)
         val rates = java.util.concurrent.ConcurrentLinkedQueue<Double>(); var lanesUsed = false; var lanesK = 1
         // phone warmth at the start and end (Android's levels: 0 none, 1 light, 2 moderate, 3 severe…)
         fun heat() = try { (ctx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).currentThermalStatus } catch (_: Throwable) { -1 }
@@ -417,6 +418,7 @@ object Convert {
         val lead = if (job == null) (own?.lead ?: 0L).also { Prefs.putLong("lead_${item.id}", it) } else Prefs.long("lead_${item.id}", 0)
         if (own != null && !own.whole) ai.add(t("เวลาในต้นฉบับไม่ตรง · จัดภาพให้ตรงแล้ว", "The original's times were uneven · put in step"))
         val b = if (onePass) listOf(0L) else own?.takeIf { !it.whole }?.b ?: b0; val counts = if (onePass) emptyList() else c0
+        val cutOut = if (src.isEmpty()) 0L else Clock.shown(src).let { (k, us) -> if (k > 1 && us < info.durMs * 1000 - 200_000) us else 0L }
         val frameTimes = if (job == null) lastTimes else LongArray(0)
         val firstOf = IntArray(counts.size + 1).also { a -> counts.forEachIndexed { i, c -> a[i + 1] = a[i] + c } }
         if (job == null && lastOdd) { anyLow = true; Diag.count("vmaf.forced_odd_source") }
@@ -624,9 +626,10 @@ object Convert {
                     // optional measuring rests until it is over
                     val mid = rates.toList().sorted().let { if (it.size < 4) 0.0 else it[it.size / 2] }
                     val isSlow = mid > 0 && rate < mid * 0.5; slowNow.set(isSlow); if (isSlow) slow[i] = slowWhy(ctx)
-                    rates.add(testRate?.invoke(rates.size, live.size <= 1) ?: rate)
+                    rates.add(testRate?.invoke(rates.size, oneOnly.get()) ?: rate)
                     if (!part.exists() || part.length() < 200) throw IllegalStateException("piece not written")
-                    val want = len(i); val last = i == n - 1
+                    // (an original with parts left out by an editor: as long as what it shows)
+                    val want = if (n == 1 && cutOut > 0) cutOut else len(i); val last = i == n - 1
                     var got = videoUs(part); var inUs = if (viaCut) videoUs(File(input.path!!)) else -1L
                     if (testBadPiece == i) { testBadPiece = null; got = want + 10_000_000 }
                     if (testLongSource == i) { testLongSource = null; got = want + 10_000_000; inUs = got }
@@ -730,9 +733,9 @@ object Convert {
                 val all = rates.toList()
                 if (trial.get()) { if (all.isNotEmpty()) single.add(all.last())
                     if (single.size >= 3) { val one = single.drop(1).average(); if (one > dual * 1.05) { keepOne.set(true); Care.did("slow_one"); ai.add(t("ช่วงนี้บีบทีละชิ้นเร็วกว่า จึงเปลี่ยนให้", "One part at a time was faster here, so it changed")) }
-                        Diag.note("care.slow", String.format(Locale.US, "two together %.1fx · one %.1fx", dual, one)); trial.set(false); trialDone = true } }
+                        Diag.note("care.slow", String.format(Locale.US, "two together %.1fx · one %.1fx", dual, one)); trial.set(false); trialDone = true; oneOnly.set(keepOne.get()) } }
                 else if (!trialDone && all.size >= 6 && !careful.get() && !hot()) { val mid = all.sorted()[all.size * 3 / 4]; val last = all.takeLast(3)
-                    if (last.all { it < mid * 0.5 }) { dual = last.average() * 2; single.clear(); trial.set(true); Diag.count("care.slow_trial"); Diag.note("care.slow", "trying one at a time from part ${all.size + 1} of $n") } }
+                    if (last.all { it < mid * 0.5 }) { dual = last.average() * 2; single.clear(); trial.set(true); oneOnly.set(true); Diag.count("care.slow_trial"); Diag.note("care.slow", "trying one at a time from part ${all.size + 1} of $n") } }
             }
             suspend fun lanes(list: List<Int>, k: Int) = coroutineScope {
                 val q = ArrayDeque(list)

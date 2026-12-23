@@ -545,10 +545,11 @@ class SmokeTest {
         fun sound(u: Uri, o: Uri) = runBlocking { S.check(Probe.read(ctx, u).path, Probe.read(ctx, o).path, Probe.read(ctx, u).durMs) }
         fun drain() = runBlocking { Quality.drain(gated = false) { } }
         // files with times of their own
+        var lastMade = ""
         for ((asset, what) in listOf("mv.mp4" to "plain", "mvl.mp4" to "picture 0.2 s after the sound", "mva.mp4" to "sound 0.3 s after the picture", "mve.mp4" to "edits Android does not follow", "mvc.mp4" to "a part left out in the middle")) try {
             clean(); val edited = asset == "mve.mp4" || asset == "mvc.mp4"; val near = if (edited) 70 else 25; val c0 = Diag.get("clock.moved"); Diag.note("clock", ""); val (id, u) = fresh(asset, "m6_$asset"); val i = Probe.read(ctx, u)
             val (pb, _) = Convert.pieces(ctx, i); val keys = runBlocking { pb.map { K.keyAt(i.path, it, i.fps)?.div(1000) } }
-            val o = runBlocking { Convert.run(ctx, Db.get(id)!!) }; store(id, o)
+            val o = runBlocking { Convert.run(ctx, Db.get(id)!!) }; store(id, o); lastMade = "${o.status} ${o.reason}"
             val of = offs(u, Uri.parse(o.outUri)); val sd = sound(u, Uri.parse(o.outUri))
             val t0 = Diag.get("retime.done"); drain(); val now = Db.get(id)!!; val of2 = if (now.outUri.isEmpty()) emptyList<Long?>() else offs(u, Uri.parse(now.outUri)); val sd2 = if (now.outUri.isEmpty()) null else sound(u, Uri.parse(now.outUri))
             val info = "Android's pieces ${pb.map { it / 1000 }}, their keyframes by the file's own time $keys · edits ${K.edits(i.path)} · clock ${Diag.get("clock.moved") - c0} ${Diag.noteOf("clock")} · rejoined ${Diag.noteOf("clock.rejoin")} · new file off by $of ms, sound ${sd?.text} · after the checks $of2, ${sd2?.text} · retimed ${Diag.get("retime.done") - t0} · ${now.status} vmaf ${now.vmaf} · AI ${com.goonightza.meconverter.engine.Ai.of(id)}"
@@ -557,7 +558,7 @@ class SmokeTest {
             // parts left out in the middle: in step, or made again and said so; never quietly wrong
             if (asset == "mvc.mp4") check("times: $what: in step, or said so", (now.status == "done" && of2.all { it == null || kotlin.math.abs(it) <= near }) || com.goonightza.meconverter.engine.Ai.of(id).isNotEmpty(), "${now.status} $of2 · ${com.goonightza.meconverter.engine.Ai.of(id)}")
             else check("times: $what: right at the end, sound too", now.status == "done" && of2.count { it != null } >= 3 && of2.all { it == null || kotlin.math.abs(it) <= near } && (edited || of2.count { it == null || kotlin.math.abs(it) < 25 } >= 3) && sd2 != null && sd2.wrong == 0 && now.vmaf > 75, "$of2 ${sd2?.text} vmaf ${now.vmaf}")
-        } catch (e: Throwable) { check("times: $what", false, "$e · ${Diag.noteOf("clock")} · ${Diag.noteOf("retime")} · ${Diag.noteOf("repair")} · ${Diag.noteOf("align")}") }
+        } catch (e: Throwable) { check("times: $what", false, "$e at ${e.stackTrace.firstOrNull { "SmokeTest" in it.className }?.lineNumber} · made: $lastMade · ${Diag.noteOf("clock")} · ${Diag.noteOf("retime")} · ${Diag.noteOf("repair")} · ${Diag.noteOf("align")}") }
         fun made(name: String): Triple<Long, Uri, Outcome> { val (id, u) = fresh("mv.mp4", name); val o = runBlocking { Convert.run(ctx, Db.get(id)!!) }; store(id, o); return Triple(id, u, o) }
         // the finished file out of step, whatever the cause: put right without converting again
         for (ms in listOf(120, -70)) try { clean(); Convert.testShiftUs = ms * 1000L; val (id, u, o) = made("m6_shift$ms.mp4"); val was = offs(u, Uri.parse(o.outUri)); val r0 = Diag.get("retime.done"); val e0 = Diag.get("time.piece_off"); val rm = Diag.get("vmaf.broken_redo"); val t0 = System.currentTimeMillis(); drain()

@@ -51,18 +51,23 @@ object Clock {
         return Line(nb, lead, by)
     }
 
-    /** How many edits with a picture the file's picture track has (1 = an ordinary .mp4, 0 = none or another kind of file). */
-    fun edits(path: String): Int = try { java.io.RandomAccessFile(path, "r").use { r ->
-        var most = 0; val len = r.length(); var budget = 4000
+    /** The picture track's edits: how many show something (1 = an ordinary .mp4, 0 = none or another kind of file), and for how long in all (µs). */
+    fun shown(path: String): Pair<Int, Long> = try { java.io.RandomAccessFile(path, "r").use { r ->
+        val len = r.length(); var budget = 4000; var scale = 0L; var here = 0 to 0L; var video = false; var found = 0 to 0L
         fun walk(from: Long, to: Long) { var p = from
             while (p + 8 <= to && budget-- > 0) { r.seek(p); var n = r.readInt().toLong() and 0xffffffffL; val t = ByteArray(4).also { r.readFully(it) }.toString(Charsets.ISO_8859_1); var h = 8L
                 if (n == 1L) { n = r.readLong(); h = 16L } else if (n == 0L) n = to - p
                 if (n < h) return
-                when (t) { "moov", "trak", "edts" -> walk(p + h, minOf(p + n, to))
-                    "elst" -> { r.seek(p + h); val v = r.readInt() ushr 24; val c = r.readInt().coerceIn(0, 1000); var k = 0
-                        repeat(c) { val m = if (v == 1) { r.readLong(); r.readLong() } else { r.readInt(); r.readInt().toLong() }; r.readInt(); if (m >= 0) k++ }; most = maxOf(most, k) } }
+                when (t) {
+                    "moov", "edts", "mdia" -> walk(p + h, minOf(p + n, to))
+                    "trak" -> { here = 0 to 0L; video = false; walk(p + h, minOf(p + n, to)); if (video && here.first > found.first) found = here }
+                    "mvhd" -> { r.seek(p + h); val v = r.readInt() ushr 24; r.seek(p + h + (if (v == 1) 20 else 12)); scale = r.readInt().toLong() and 0xffffffffL }
+                    "hdlr" -> { r.seek(p + h + 8); if (ByteArray(4).also { r.readFully(it) }.toString(Charsets.ISO_8859_1) == "vide") video = true }
+                    "elst" -> { r.seek(p + h); val v = r.readInt() ushr 24; val c = r.readInt().coerceIn(0, 1000); var k = 0; var sum = 0L
+                        repeat(c) { val d = if (v == 1) r.readLong() else r.readInt().toLong() and 0xffffffffL; val m = if (v == 1) r.readLong() else r.readInt().toLong(); r.readInt(); if (m >= 0) { k++; sum += d } }; here = k to sum } }
                 p += n } }
-        walk(0, len); most } } catch (_: Throwable) { 0 }
+        walk(0, len); found.first to (if (scale > 0) found.second * 1_000_000 / scale else 0L) } } catch (_: Throwable) { 0 to 0L }
+    fun edits(path: String): Int = shown(path).first
 
     private fun times(f: String): LongArray? { val ex = MediaExtractor()
         return try { ex.setDataSource(f)
