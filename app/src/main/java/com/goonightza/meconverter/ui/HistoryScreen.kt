@@ -8,6 +8,7 @@ import android.provider.MediaStore
 import android.os.Build
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -59,7 +60,9 @@ fun HistoryScreen(act: Act) {
     var savedAll by remember { mutableLongStateOf(0L) }; var countAll by remember { mutableIntStateOf(0) }
     // read in the background, handed to the screen on the main thread (3.18: written from the background while the list
     // was being drawn, it crashed with "Index 3, size 3" after two entries were deleted)
-    LaunchedEffect(tick, refresh) { val r = withContext(Dispatchers.IO) { Triple(Db.finished(), Db.savedBytes(), Db.count("done")) }
+    var qaLeft by remember { mutableIntStateOf(0) }   // still in the queue: their quality is being checked (3.22)
+    LaunchedEffect(tick, refresh) { qaLeft = withContext(Dispatchers.IO) { Db.qaCount() }
+        val r = withContext(Dispatchers.IO) { Triple(Db.finished(), Db.savedBytes(), Db.count("done")) }
         all = r.first; savedAll = r.second; countAll = r.third }
     val origs = done.filter { it.origTrashed == 0 && it.mediaId > 0 }
     val measuring = origs.filter { it.vmaf == -1.0 }
@@ -85,7 +88,7 @@ fun HistoryScreen(act: Act) {
                 Txt(t("ได้พื้นที่คืนแล้ว", "Space freed"), 14, MUT)
                 Txt(mb(savedAll), 36, AC, FontWeight.Bold)
                 Txt(t("$countAll ไฟล์ · ต้นฉบับยังอยู่ ${origs.size} ไฟล์ (${mb(origs.sumOf { it.size })})", "$countAll files · ${origs.size} originals still kept (${mb(origs.sumOf { it.size })})"), 13, SUB)
-                if (measuring.isNotEmpty()) Txt(t("${measuring.size} ไฟล์กำลังวัดคุณภาพ ต้นฉบับยังต้องใช้", "${measuring.size} files are being measured; their originals are still needed"), 12, MUT)
+                if (qaLeft > 0) Txt(t("อีก $qaLeft ไฟล์กำลังตรวจคุณภาพ · ดูในหน้าคิวงาน", "$qaLeft more are having their quality checked · see Queue"), 12, MUT, modifier = Modifier.clickable { act.go(Scr.Queue) })
                 val q = done.filter { it.vmaf > 0 }
                 if (q.isNotEmpty()) Txt(t("คุณภาพเฉลี่ย VMAF %.1f (เป้าหมาย ${Prefs.quality}) จาก ${q.size} ไฟล์", "Average quality VMAF %.1f (target ${Prefs.quality}) over ${q.size} files").format(Locale.US, q.map { it.vmaf }.average()), 12, ACINK)
                 if (canTrash.isNotEmpty() && Build.VERSION.SDK_INT >= 30)

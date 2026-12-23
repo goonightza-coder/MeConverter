@@ -381,3 +381,14 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
   part of three different long videos, made twice at the same bits; score = VMAF gained + 4 per halving of size; kept
   when the mean is > 0.3 better. Shown in "What the AI decided". Piece length and measuring frequency are not A/B
   tested (no fair comparison within a file); heat decides the measuring instead.
+
+## 3.22
+- 3.21 report (11:53): 2 h file 524.4 MB at 9.8x on a warm phone; its quality was still waiting for a cool phone
+  (vmaf.bg_waited 1, nothing measured). The swipe at 11:21 in that report was before 3.21 was installed, not the cause.
+- A file whose quality is still to be measured stays on the Queue screen ("Quality check": waiting to cool / checking n %)
+  and goes to History when it is done. The converter's notification says so too. Stats in the report: measuring=n.
+- MeasureJob (JobScheduler, persisted, battery not low): measures what is left when the converter is gone (swiped away,
+  closed by the phone, restarted), without a foreground service. Warm: looks again every 10 min, after 6 looks measured
+  anyway. One file at a time whoever asks (mutex). RECEIVE_BOOT_COMPLETED added (needed for persisted jobs).
+- The measuring list entry goes only after the result is saved; rows left "being measured" by the old order are freed at start.
+- Opening the app with a queue the user stopped no longer starts that queue just because a measurement was left.

@@ -138,7 +138,12 @@ class SmokeTest {
     /** Quality of every waiting file, measured now (what the service does next to the converters). */
     private fun measureAll() = runBlocking { Quality.drain { } }
 
+    private fun sh(cmd: String): String = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(cmd)
+        .let { pfd -> android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).bufferedReader().readText() }
+
     private fun basics() = runBlocking {
+        // the tests look at the measuring list themselves; the background job has its own test (measureJobTest)
+        com.goonightza.meconverter.engine.MeasureJob.on = false
         Prefs.set("lang", "en")
         log("device ${Build.MODEL} API ${Build.VERSION.SDK_INT} abis ${Build.SUPPORTED_ABIS.joinToString()}")
         check("ffmpeg file present", Ff.available(), Ff.bin.path)
@@ -558,6 +563,41 @@ class SmokeTest {
 
     }
 
+    /**
+     * 3.22: quality left to measure when the converter is gone. The file stays in the queue (not in History); a warm phone
+     * makes Android's job wait and come back; a cool one gets it measured without the converter; then it is in History.
+     */
+    private fun measureJobTest() {
+        val J = com.goonightza.meconverter.engine.MeasureJob
+        val it0 = Db.history().firstOrNull { it.name == "svc_c.mp4" && it.outUri.isNotEmpty() }
+        if (it0 == null) { check("measure job: a finished file to use", false); return }
+        try {
+            // the file as it is right after converting: made, its quality still to come
+            val inf = Probe.read(ctx, Uri.parse(it0.outUri))
+            val pl = com.goonightza.meconverter.engine.Planner.make(inf, null)
+            Db.save(it0.copy(vmaf = -1.0)); Db.putQa(Db.Qa(it0.id, com.goonightza.meconverter.engine.Planner.enc(pl) + "|0", inf.path, inf.path, false)); Jobs.tick++
+            check("measuring left: in the queue, not in History", Db.qaItems().any { it.id == it0.id } && Db.finished().none { it.id == it0.id })
+            log("warm: " + sh("cmd thermalservice override-status 1").trim()); Thread.sleep(1000)
+            val warm = Quality.warmNow(); log("warm now: $warm")
+            J.on = true; J.ensure(ctx)
+            fun runJob() = sh("cmd jobscheduler run -f ${ctx.packageName} 7302").trim()
+            val w0 = Diag.get("measurejob.warm")
+            log("job: " + runJob()); var w = 0; while (w < 30 && Diag.get("measurejob.warm") == w0) { Thread.sleep(500); w++ }
+            check("warm phone: the job waits", !warm || (Diag.get("measurejob.warm") > w0 && Db.qaCount() > 0), "warm $warm · looks ${Diag.get("measurejob.warm") - w0} · left ${Db.qaCount()}")
+            tap("Queue"); Thread.sleep(800); shot("11_queue_measuring")
+            check("queue shows the file being checked", rule.onAllNodesWithText("Quality check", substring = true).fetchSemanticsNodes().isNotEmpty())
+            log("cool: " + sh("cmd thermalservice override-status 0").trim()); Thread.sleep(1500)
+            // asked for again by itself after the warm look
+            val js = ctx.getSystemService(android.app.job.JobScheduler::class.java)
+            check("the job is asked for again", js.getPendingJob(7302) != null)
+            log("job: " + runJob()); w = 0; while (w < 120 && Db.qaCount() > 0) { Thread.sleep(1000); w++ }
+            val r = Db.get(it0.id)
+            check("measured by the job, without the converter", Db.qaCount() == 0 && (r?.vmaf ?: 0.0) > 0 && !Jobs.running, "vmaf ${r?.vmaf} after ${w}s · runs ${Diag.get("measurejob.run")}")
+            check("then in History", Db.finished().any { it.id == it0.id })
+        } catch (e: Throwable) { check("measure job", false, e.toString()) }
+        finally { sh("cmd thermalservice reset"); J.on = false; Db.deleteQa(it0.id); Db.save(it0); Jobs.tick++ }
+    }
+
     /** The queue service, share, new videos, screens, restore, full-screen compare, settings, a video of another app. */
     private fun serviceSection() {
         // the queue service: 4 files, delete-original (trash) on, "convert and share" for one, the 2-at-once trial
@@ -617,6 +657,7 @@ class SmokeTest {
             check("frame step", Diag.get("compare.step") > st0)
             rule.onAllNodesWithContentDescription("Close").onLast().performClick(); rule.waitForIdle(); Thread.sleep(800)
             tap("Keep both") } catch (e: Throwable) { check("compare screen", false, e.toString()) }
+        measureJobTest()
         tap("Settings"); shot("09_settings")
         // the resolution chips wrap instead of squeezing the last one ("Keep" must lie flat)
         try { val k = rule.onAllNodesWithText("Keep").onLast(); k.performScrollTo(); rule.waitForIdle(); shot("09b_settings_chips")

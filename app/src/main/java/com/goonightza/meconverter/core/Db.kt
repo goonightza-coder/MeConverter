@@ -49,7 +49,8 @@ object Db : SQLiteOpenHelper(appCtxOrNull(), "mc.db", null, 4) {
         writableDatabase.execSQL("UPDATE files SET hidden=1 WHERE id IN (${ids.joinToString(",")})") }
     fun history(): List<Item> = q("status='done' AND hidden=0", order = "ts DESC")
     /** Everything finished, for History (3.14): converted, skipped and failed (the queue shows only work in hand). */
-    fun finished(): List<Item> = q("status IN ('done','skipped','failed','dup') AND hidden=0", order = "ts DESC")
+    // 3.22: not while its quality is still to be measured (it stays in the queue until then)
+    fun finished(): List<Item> = q("status IN ('done','skipped','failed','dup') AND hidden=0 AND id NOT IN (SELECT item_id FROM qa)", order = "ts DESC")
     /**
      * Lets a video be converted again: its earlier entries keep their rows (and out_fp, so the app's own files are still
      * known) but lose the fingerprint match ("old:" in front). keep: an entry that keeps its fingerprint (the one queued again).
@@ -68,6 +69,12 @@ object Db : SQLiteOpenHelper(appCtxOrNull(), "mc.db", null, 4) {
         put("item_id", q.itemId); put("plan", q.plan); put("src", q.src); put("out", q.out); put("tmp", if (q.tmp) 1 else 0); put("ts", System.currentTimeMillis()) }, SQLiteDatabase.CONFLICT_REPLACE) }
     fun qaNext(): Qa? = readableDatabase.rawQuery("SELECT item_id,plan,src,out,tmp FROM qa ORDER BY ts ASC LIMIT 1", null).use { c ->
         if (!c.moveToFirst()) null else Qa(c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getString(3) ?: "", c.getInt(4) == 1) }
+    /** Files whose quality is still to be measured, in the order they are taken (the Queue screen shows them). */
+    fun qaItems(): List<Item> = q("id IN (SELECT item_id FROM qa)").let { l ->
+        val order = readableDatabase.rawQuery("SELECT item_id FROM qa ORDER BY ts ASC", null).use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }
+        l.sortedBy { order.indexOf(it.id) } }
+    /** At app start: files marked "being measured" that are on no list any more (closed at a bad moment before 3.22). */
+    @Synchronized fun unstickQa() = writableDatabase.execSQL("UPDATE files SET vmaf=-2 WHERE vmaf=-1 AND status='done' AND id NOT IN (SELECT item_id FROM qa)")
     fun qaCount(): Int = readableDatabase.rawQuery("SELECT COUNT(*) FROM qa", null).use { it.moveToFirst(); it.getInt(0) }
     @Synchronized fun deleteQa(itemId: Long) { writableDatabase.delete("qa", "item_id=?", arrayOf("$itemId")) }
 

@@ -775,7 +775,7 @@ object Convert {
         if (srcReadable && plan.hdr == "" && !skipQa) {
             val outPath = saved.path.takeIf { it.isNotEmpty() && File(it).canRead() }
             val keep = if (outPath == null) File(File(ctx.filesDir, "qa").apply { mkdirs() }, "${item.id}.mp4").takeIf { out.renameTo(it) || out.copyTo(it, true).exists() } else null
-            if (outPath != null || keep != null) { Db.putQa(Db.Qa(item.id, Planner.enc(plan.copy(k = plan.k * kRatio)) + "|" + b.joinToString(","), src, outPath ?: keep!!.path, keep != null)); vm = -1.0 }
+            if (outPath != null || keep != null) { Db.putQa(Db.Qa(item.id, Planner.enc(plan.copy(k = plan.k * kRatio)) + "|" + b.joinToString(","), src, outPath ?: keep!!.path, keep != null)); MeasureJob.ensure(ctx); vm = -1.0 }
         }
         val frames = info.durMs / 1000.0 * (plan.fps ?: info.fps)
         val wall = System.currentTimeMillis() - t0

@@ -39,12 +39,14 @@ fun QueueScreen(act: Act) {
     var doneAll by remember { mutableIntStateOf(0) }
     var saved by remember { mutableLongStateOf(0L) }
     var work by remember { mutableStateOf<List<com.goonightza.meconverter.core.Job>>(emptyList()) }
+    // made, but their quality is still to be measured: they go to History when that is done (3.22)
+    var qa by remember { mutableStateOf<List<Item>>(emptyList()) }
     var askClear by remember { mutableStateOf(false) }
     // long-press selection: waiting files (taken out of the queue) and recent entries (taken out of the list)
     var sel by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var askCancel by remember { mutableStateOf<Pair<Long, String>?>(null) }
-    LaunchedEffect(tick, Jobs.running, Jobs.paused) { val q = withContext(Dispatchers.IO) { listOf(Db.queued(), Db.count("done"), Db.savedBytes(), Db.jobs()) }
-        @Suppress("UNCHECKED_CAST") run { queued = q[0] as List<Item>; doneAll = q[1] as Int; saved = q[2] as Long; work = q[3] as List<com.goonightza.meconverter.core.Job> } }
+    LaunchedEffect(tick, Jobs.running, Jobs.paused) { val q = withContext(Dispatchers.IO) { listOf(Db.queued(), Db.count("done"), Db.savedBytes(), Db.jobs(), Db.qaItems()) }
+        @Suppress("UNCHECKED_CAST") run { queued = q[0] as List<Item>; doneAll = q[1] as Int; saved = q[2] as Long; work = q[3] as List<com.goonightza.meconverter.core.Job>; qa = q[4] as List<Item> } }
     // unfinished work while nothing runs (paused, stopped, or closed by the phone): one tap carries on
     val old = if (!Jobs.running || Jobs.paused) work else emptyList()
     val stale = old.any { System.currentTimeMillis() - it.ts > 7 * 86_400_000L }
@@ -92,7 +94,6 @@ fun QueueScreen(act: Act) {
                 if (Jobs.waiting == "hot") Chip(t("เครื่องร้อน · พักรอ", "Phone is hot · resting"), WARNBG, WARNINK, Color(0xFF4A3820))
                 if (Jobs.waiting == "space") Chip(t("พื้นที่ใกล้เต็ม · พักรอ", "Storage almost full · waiting"), WARNBG, WARNINK, Color(0xFF4A3820))
                 if (Jobs.waiting == "battery") Chip(t("แบตต่ำกว่า ${Prefs.batLow}% · พักรอ", "Battery under ${Prefs.batLow}% · waiting"), WARNBG, WARNINK, Color(0xFF4A3820))
-                if (Jobs.measuring > 0) Chip(t("วัดคุณภาพ ${Jobs.measuring} ไฟล์", "Measuring quality · ${Jobs.measuring}"), CARD, SUB, LINE, Ic.check)
             }
         }
         // waiting for the charger or a fuller battery: the user can say "go now"
@@ -125,7 +126,30 @@ fun QueueScreen(act: Act) {
                 if (active.size == 2) Txt(t("บีบ 2 ไฟล์พร้อมกัน (เครื่องนี้ทำแบบนี้ได้เร็วกว่า)", "2 files at once (faster on this phone)"), 12, MUT)
             }
         }
-        if (!Jobs.running && left.isEmpty() && Jobs.doneThisRun == 0) item { Txt(t("คิวว่าง · กลับไปหน้าหลักเพื่อเริ่มบีบ", "Queue is empty · start from Home"), 14, MUT, modifier = Modifier.padding(20.dp)) }
+        if (qa.isNotEmpty()) {
+            item { Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 4.dp)) {
+                Txt(t("ตรวจคุณภาพ ${qa.size}", "Quality check ${qa.size}"), 14, w = FontWeight.SemiBold)
+                Txt(t("ไฟล์ใหม่ดูได้แล้ว · ต้นฉบับยังอยู่จนกว่าจะตรวจเสร็จ · ปิดแอปได้ จะตรวจต่อเอง", "The new files are ready to watch · originals stay until this is done · you can close the app, it carries on by itself"), 12, MUT) } }
+            items(qa, key = { "m${it.id}" }) { i ->
+                val on = Jobs.qaId == i.id
+                Card(Modifier.padding(horizontal = 20.dp, vertical = 5.dp).clickable { act.go(Scr.Compare(i.id)) }, pad = 14.dp) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Txt(i.name, 14, w = FontWeight.Medium, maxLines = 1)
+                            Txt("${mb(i.size)} → ${mb(i.outSize)} · " + when {
+                                on && Jobs.qaWait == "cool" -> t("รอเครื่องเย็น", "waiting for the phone to cool")
+                                on && Jobs.qaWait == "busy" -> t("รอไฟล์ที่กำลังบีบเสร็จก่อน", "after the file being finished")
+                                on -> t("กำลังตรวจ", "checking")
+                                Jobs.running -> t("รอตรวจ", "waiting its turn")
+                                else -> t("จะตรวจต่อเอง", "carries on by itself") }, 12, if (on && Jobs.qaWait == "cool") WARNINK else MUT, maxLines = 2)
+                        }
+                        if (on && Jobs.qaWait.isEmpty()) Txt("${(Jobs.qaPct * 100).toInt()}%", 16, AC, FontWeight.Bold)
+                    }
+                    if (on && Jobs.qaWait.isEmpty()) Bar(Jobs.qaPct, 6.dp)
+                }
+            }
+        }
+        if (!Jobs.running && left.isEmpty() && qa.isEmpty() && Jobs.doneThisRun == 0) item { Txt(t("คิวว่าง · กลับไปหน้าหลักเพื่อเริ่มบีบ", "Queue is empty · start from Home"), 14, MUT, modifier = Modifier.padding(20.dp)) }
         if (left.isNotEmpty()) item {
             Row(Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Txt(t("รอคิว ${left.size}", "Waiting ${left.size}"), 14, w = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -135,7 +159,7 @@ fun QueueScreen(act: Act) {
         }
         items(left, key = { "q${it.id}" }) { item -> Selectable(item.id in sel, { sel = if (item.id in sel) sel - item.id else sel + item.id }, { sel = sel + item.id }, sel.isNotEmpty(), null) { ItemRow(item, null) } }
         // 3.14: finished, skipped and failed files are in History only
-        if (Jobs.doneThisRun > 0 && left.isEmpty() && !Jobs.running) item {
+        if (Jobs.doneThisRun > 0 && left.isEmpty() && qa.isEmpty() && !Jobs.running) item {
             Txt(t("เสร็จแล้ว ${Jobs.doneThisRun} ไฟล์ · ดูในหน้าประวัติ", "${Jobs.doneThisRun} done · see History"), 13, AC,
                 modifier = Modifier.clickable { act.go(Scr.History) }.padding(20.dp))
         }

@@ -61,6 +61,12 @@ object Jobs {
     val slots = listOf(Slot(), Slot())
     /** Quality measuring in progress (files left). */
     var measuring by mutableIntStateOf(0)
+    /** The file being measured (0 = none), how far, and what it waits for: "" · "cool" (warm phone) · "busy" (a file being finished). */
+    var qaId by mutableLongStateOf(0L)
+    var qaPct by mutableFloatStateOf(0f)
+    var qaWait by mutableStateOf("")
+    /** Every file is made; only quality measuring is left. */
+    var onlyMeasuring by mutableStateOf(false)
     // the first converter, for screens that show one file
     val name get() = slots[0].name.ifEmpty { slots[1].name }
     val stage get() = slots[0].stage ?: slots[1].stage
@@ -226,7 +232,13 @@ class ConvertService : Service() {
                         // last files' quality; a file queued meanwhile starts at once (3.10: it waited for the measuring,
                         // then the loop ended and the file sat in the queue)
                         startQa()
-                        while (qa?.isActive == true && Db.nextQueued() == null) delay(400)
+                        // 3.22: said plainly instead of leaving the last file's text up while it waits for a cool phone
+                        if (qa?.isActive == true) { Jobs.onlyMeasuring = true; var said = ""
+                            while (qa?.isActive == true && Db.nextQueued() == null) {
+                                val s = if (Jobs.waiting.isNotEmpty() || Jobs.paused) "" else measuringText()
+                                if (s.isEmpty()) said = "" else if (s != said) { said = s; notifyText(s, if (Jobs.qaWait.isEmpty()) (Jobs.qaPct * 100).toInt() else -1) }
+                                delay(400) }
+                            Jobs.onlyMeasuring = false }
                         if (Db.nextQueued() != null) { Diag.count("queue.joined_late"); continue }
                         // the phone's one-time keyframe test, only now that nothing waits (never delays a file)
                         try { Experiment.runIfReady() } catch (e: CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "exp") }
@@ -241,7 +253,8 @@ class ConvertService : Service() {
         } catch (e: CancellationException) { Db.requeueRunning(); throw e }
         catch (e: Throwable) { CrashLog.record(e, "queue"); Db.requeueRunning() }
         finally {
-            Jobs.running = false; Jobs.slots.forEach { it.clear() }; Jobs.waiting = ""; Jobs.override = false; Jobs.measuring = 0; Jobs.tick++
+            Jobs.running = false; Jobs.slots.forEach { it.clear() }; Jobs.waiting = ""; Jobs.override = false; Jobs.measuring = 0; Jobs.onlyMeasuring = false; Jobs.tick++
+            MeasureJob.ensure(this)   // stopped with measuring left: Android takes it up later
             Convert.ahead.values.forEach { it.cancel() }; Convert.ahead.clear()
             try { wake?.release() } catch (_: Throwable) {}
             // the loop ends only when nothing is left (or on stop): a paused queue keeps waiting inside gate()
@@ -283,19 +296,10 @@ class ConvertService : Service() {
             Stage.VERIFY -> t("ตรวจไฟล์", "Checking"); Stage.SAVE -> t("บันทึก", "Saving") }
         notifyText("${Jobs.doneThisRun + 1}/${Jobs.totalThisRun.coerceAtLeast(Jobs.doneThisRun + 1)} · $st ${(p * 100).toInt()}% · $name", (p * 100).toInt())
     }
-    /**
-     * Android lets an app move other apps' videos to the trash only while it is on screen. Originals still waiting get
-     * one tap-to-finish notification; opening the app does it (no dialog when "Media management" is allowed).
-     */
-    private fun notifyTrashWaiting() {
-        val n = Db.trashPending().size + Db.replacePending().size; if (n == 0) return
-        val note = Notification.Builder(this, "convert").setSmallIcon(R.drawable.ic_notif)
-            .setContentTitle(if (Db.replacePending().isNotEmpty()) t("ต้นฉบับ $n ไฟล์รอแทนที่ด้วยไฟล์ใหม่", "$n originals waiting to be replaced")
-                else t("ต้นฉบับ $n ไฟล์รอย้ายไปถังขยะ", "$n originals waiting for the trash"))
-            .setContentText(t("แตะเพื่อเปิดแอปแล้วย้ายให้เสร็จ", "Tap to open the app and finish")).setAutoCancel(true)
-            .setContentIntent(PendingIntent.getActivity(this, 3, Intent(this, MainActivity::class.java).putExtra("go", "history"), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build()
-        nm.notify(3, note); Diag.count("trash.waiting_note")
-    }
+    private fun measuringText() = t("บีบเสร็จแล้ว · ", "Converted · ") + when (Jobs.qaWait) {
+        "cool" -> t("รอเครื่องเย็นเพื่อตรวจคุณภาพ", "waiting for the phone to cool to check quality")
+        else -> t("ตรวจคุณภาพ ${(Jobs.qaPct * 100).toInt()}%", "checking quality ${(Jobs.qaPct * 100).toInt()}%") }
+    private fun notifyTrashWaiting() = notifyTrashWaiting(this)
     /** "Convert and share": done → one tap opens Android's share sheet with the new file. */
     private fun notifyShare(it: Item) {
         val send = Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, Uri.parse(it.outUri)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -315,6 +319,19 @@ class ConvertService : Service() {
     }
 
     companion object {
+        /**
+         * Android lets an app move other apps' videos to the trash only while it is on screen. Originals still waiting get
+         * one tap-to-finish notification; opening the app does it (no dialog when "Media management" is allowed).
+         */
+        fun notifyTrashWaiting(ctx: Context) {
+            val n = Db.trashPending().size + Db.replacePending().size; if (n == 0) return
+            val note = Notification.Builder(ctx, "convert").setSmallIcon(R.drawable.ic_notif)
+                .setContentTitle(if (Db.replacePending().isNotEmpty()) t("ต้นฉบับ $n ไฟล์รอแทนที่ด้วยไฟล์ใหม่", "$n originals waiting to be replaced")
+                    else t("ต้นฉบับ $n ไฟล์รอย้ายไปถังขยะ", "$n originals waiting for the trash"))
+                .setContentText(t("แตะเพื่อเปิดแอปแล้วย้ายให้เสร็จ", "Tap to open the app and finish")).setAutoCancel(true)
+                .setContentIntent(PendingIntent.getActivity(ctx, 3, Intent(ctx, MainActivity::class.java).putExtra("go", "history"), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build()
+            ctx.getSystemService(NotificationManager::class.java).notify(3, note); Diag.count("trash.waiting_note")
+        }
         fun cancelFile(ctx: Context, itemId: Long) {
             ctx.startForegroundService(Intent(ctx, ConvertService::class.java).setAction("cancel").putExtra("id", itemId))
         }

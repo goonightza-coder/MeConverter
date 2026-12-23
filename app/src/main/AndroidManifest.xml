@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- quality measuring still waiting is taken up again after a restart (MeasureJob) -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- asks once to be left out of battery saving, so phone makers' own savers (OnePlus "o-kill") stop killing a run -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- "Media management" (Android 12+, the user allows it in Settings): move originals to the trash without asking each time -->
@@ -49,6 +51,10 @@
             android:name=".engine.CheckService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <service
+            android:name=".engine.MeasureJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
         <service
             android:name=".engine.NewVideos"
             android:exported="false"

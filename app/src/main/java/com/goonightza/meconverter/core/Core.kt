@@ -254,6 +254,8 @@ class App : Application() {
             cacheDir.listFiles()?.filter { it.name.startsWith(".") || it.name.startsWith("work") }?.forEach { it.deleteRecursively() }
             // unfinished-work folders that no queued video needs any more
             com.goonightza.meconverter.engine.Work.cleanup(this@App)
+            Db.unstickQa()
+            com.goonightza.meconverter.engine.MeasureJob.ensure(this@App)
             Diag.readExitReasons(this@App)
         }
         Diag.count("app.start")
