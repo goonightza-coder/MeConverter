@@ -201,7 +201,8 @@ class SmokeTest {
         if (want("convert")) convertSection()
         if (want("pieces")) piecesSection()
         if (want("quality")) qualitySection()
-        if (want("replace")) replaceSection()
+        // one section stopping short must not hide what the next one would show
+        if (want("replace")) try { replaceSection() } catch (e: Throwable) { check("replace section", false, e.toString()) }
         if (want("service")) serviceSection()
         log("RESULT full ${if (fails == 0) "ALL PASS" else "$fails FAILED"}")
         assertEquals("failed checks (see report)", 0, fails)
@@ -774,8 +775,11 @@ class SmokeTest {
         // Android does not allow videos (Download) it only takes the name
         run {
             fun made(n: String) = add("e.mp4", n).toString()
-            val i1 = Item(name = "holiday.mkv", relPath = "Movies/MCPlace/", outUri = made("holiday_mc.mp4")); val w1 = Originals.takePlace(ctx, i1); val r1 = Probe.read(ctx, Uri.parse(i1.outUri))
-            val i2 = Item(name = "clip.mp4", relPath = "Download/", outUri = made("clip_mc.mp4")); val w2 = Originals.takePlace(ctx, i2); val r2 = Probe.read(ctx, Uri.parse(i2.outUri))
+            val i1 = Item(name = "holiday.mkv", relPath = "Movies/MCPlace/", outUri = made("holiday_mc.mp4")); val i2 = Item(name = "clip.mp4", relPath = "Download/", outUri = made("clip_mc.mp4"))
+            // Android scans a file just written once more; in the app the new file is minutes old by then
+            Thread.sleep(4000)
+            val w1 = Originals.takePlace(ctx, i1); val w2 = Originals.takePlace(ctx, i2); Thread.sleep(1500)
+            val r1 = Probe.read(ctx, Uri.parse(i1.outUri)); val r2 = Probe.read(ctx, Uri.parse(i2.outUri))
             check("compare replace: place and name", w1 == "folder" && r1.relPath == "Movies/MCPlace/" && r1.name == "holiday.mp4", "$w1 · ${r1.relPath}${r1.name}")
             check("compare replace: from Download, name only", w2 == "name" && r2.name == "clip.mp4", "$w2 · ${r2.relPath}${r2.name}")
         }
