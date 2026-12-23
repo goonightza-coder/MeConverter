@@ -693,8 +693,8 @@ object Convert {
                     catch (e: Throwable) { part.delete(); live.remove(i); if (!again(i, e)) throw e }
                 }
             }
-            // a long slow stretch (three pieces in a row under half the usual speed, phone not hot; usual = the faster quarter): two pieces are made one at a time;
-            // kept that way for this file when that is faster than two together were (3.25)
+            // a long slow stretch (three pieces in a row under half the usual speed, phone not hot; usual = the
+            // faster quarter): pieces are made one at a time to see; kept that way for this file when that is faster than two together were (3.25)
             val trial = java.util.concurrent.atomic.AtomicBoolean(false); val keepOne = java.util.concurrent.atomic.AtomicBoolean(false); var trialDone = false; var dual = 0.0; val single = ArrayList<Double>()
             fun slowTrial() {
                 val all = rates.toList()
