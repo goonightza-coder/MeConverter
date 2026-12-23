@@ -127,7 +127,8 @@ fun HistoryScreen(act: Act) {
                 .combinedClickable(
                     onClick = { if (sel.isEmpty()) { if (item.status == "done") act.go(Scr.Compare(item.id)) else if (item.origTrashed == 0 && item.uri.isNotEmpty()) act.go(Scr.Analysis(Uri.parse(item.uri))) }
                         else if (!busy(item)) sel = if (on) sel - item.id else sel + item.id },
-                    onLongClick = { if (!busy(item)) sel = sel + item.id })) { ItemRow(item, null, again, if (item.status == "failed") t("ลองใหม่", "Try again") else t("บีบอีกครั้ง", "Convert again")) }
+                    onLongClick = { if (!busy(item)) sel = sel + item.id })) { ItemRow(item, null, again, if (item.status == "failed") t("ลองใหม่", "Try again") else t("บีบอีกครั้ง", "Convert again"),
+                        com.goonightza.meconverter.core.Prefs.string("ai_${item.id}", "")) }
         }
     }
     if (askRemove) RemoveDialog(all.filter { it.id in sel }, act, { askRemove = false }) { sel = emptySet(); refresh++ }

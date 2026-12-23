@@ -350,3 +350,13 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - Deleting new files: the app deletes (or trashes) its own files itself; Android's "Deleting videos…" window hung.
   Originals still go through Android.
 - An original with frames past its end is always measured as a whole (3.16's safety net had been skipped as "settled").
+
+## 3.19
+- 3.18 on the OnePlus 10T: 9.3x instead of 11.6x (four-moment check: 12 s a piece; encode and VMAF slowed by the load);
+  five pieces at 16–18 dB made again needlessly; part 10 truly broken (VMAF < 30 twice, 97.7 once made again).
+- The picture check is one frame a piece (middle keyframe, one thread). Under 18 dB it is confirmed with VMAF first;
+  only VMAF < 30 makes a piece again. It watches its own cost: over 1.5 s a piece over the first five = off for the file
+  (twice in a row = off on this phone); a warm phone skips it.
+- Two at once: broken parts counted across files; more than 1 in 20 over 140+ parts = one at a time from then on.
+- What the app decided for a file is kept in plain words and shown in History ("AI · …"): repaired parts and their
+  minutes, one pass for a trimmed original, standard settings after repeated faults, checks reduced for heat or speed.

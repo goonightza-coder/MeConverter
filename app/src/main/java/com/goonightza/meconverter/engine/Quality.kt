@@ -178,6 +178,7 @@ object Quality {
                 val key = "onePass_" + item.uri.hashCode()
                 if (broken && now.origTrashed == 0 && now.outUri.isNotEmpty() && !Prefs.bool(key, false)) {
                     Diag.count("vmaf.broken_redo"); Prefs.putBool(key, true)
+                    Prefs.putString("ai_${now.id}", t("ภาพไม่ตรงต้นฉบับบางช่วง · บีบใหม่แบบรอบเดียวให้เอง", "Picture off its original in places · made again in one pass"))
                     try { com.goonightza.meconverter.core.appCtx.contentResolver.delete(android.net.Uri.parse(now.outUri), null, null) } catch (_: Throwable) {}
                     Db.save(now.copy(vmaf = v ?: -2.0, status = "failed", outUri = "", reason = t("ภาพไม่ตรงต้นฉบับบางช่วง · บีบใหม่แบบรอบเดียว", "Picture off its original in places · made again in one pass")))
                     Library.enqueueUri(com.goonightza.meconverter.core.appCtx, android.net.Uri.parse(item.uri), item.over)

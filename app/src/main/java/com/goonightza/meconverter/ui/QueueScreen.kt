@@ -188,7 +188,7 @@ fun QueueScreen(act: Act) {
     FlowRow(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
 
 @Composable
-fun ItemRow(it: Item, onClick: (() -> Unit)?, onAgain: (() -> Unit)? = null, againText: String = t("บีบอีกครั้ง", "Convert again")) {
+fun ItemRow(it: Item, onClick: (() -> Unit)?, onAgain: (() -> Unit)? = null, againText: String = t("บีบอีกครั้ง", "Convert again"), note: String = "") {
     val (icon, bg, fg) = when (it.status) {
         "done" -> Triple("✓", ACBG, AC); "skipped" -> Triple("–", Color(0xFF222934), MUT); "failed" -> Triple("!", Color(0xFF2E1A1A), RED)
         "dup" -> Triple("!", WARNBG, WARN); else -> Triple("·", Color(0xFF222934), MUT) }
@@ -204,6 +204,8 @@ fun ItemRow(it: Item, onClick: (() -> Unit)?, onAgain: (() -> Unit)? = null, aga
                 "running" -> t("กำลังทำ", "Working")
                 else -> it.reason.ifEmpty { it.status }
             }, 12, MUT, maxLines = 1)
+            // what the app's AI did for this file (3.19)
+            if (note.isNotEmpty()) Txt("AI · $note", 11, ACINK, maxLines = 2)
         }
         if (it.status == "done") Txt("−${((1 - it.outSize.toDouble() / it.size.coerceAtLeast(1)) * 100).toInt()}%", 13, AC, FontWeight.SemiBold)
         else if (onAgain != null) Txt(againText, 13, AC, FontWeight.SemiBold, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onAgain).padding(8.dp))
