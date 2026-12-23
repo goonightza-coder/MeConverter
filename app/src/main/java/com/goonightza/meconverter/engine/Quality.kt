@@ -38,7 +38,9 @@ object Quality {
 
     /** Lowest and average score of the parts compared. */
     /** low = the weakest spot that is trusted (a lone odd spot left out): what in-file control and learning go by. */
-    data class Score(val min: Double, val mean: Double, val learn: Double = mean, val low: Double = min)
+    data class Score(val min: Double, val mean: Double, val learn: Double = mean, val low: Double = min,
+                     /** each place and its score; places that are another moment of the original (ms, 0 = the same one) */
+                     val places: List<Pair<Long, Double>> = emptyList(), val offs: Map<Long, Long> = emptyMap())
 
     /** VMAF of out against src for one finished file, or null when it cannot be measured. */
     /**
@@ -91,18 +93,27 @@ object Quality {
             return "[0:v]$dis[d];[1:v]$ref[r];[d][r]libvmaf=${model}n_subsample=2:n_threads=2" + (if (log.isNotEmpty()) ":log_path=$log:log_fmt=csv" else "")
         }
         // a measuring process that dies once (not a refused model: that ends cleanly) is started once more
-        suspend fun vmAt(st: Long, len: Long, c: String): Double? {
+        suspend fun vmAt(st: Long, len: Long, c: String, more: Long = 0): Double? {
             for (go in 0..1) { val r = Ff.run(listOf("-hide_banner", "-nostdin", "-threads", "2", "-ss", sec(st), "-t", sec(len), "-i", out,
-            "-ss", sec(st + refOffMs), "-t", sec(len), "-i", src, "-an", "-sn", "-dn", "-lavfi", c, "-f", "null", "-"), "vmaf")
+            "-ss", sec((st + refOffMs + more).coerceAtLeast(0)), "-t", sec(len), "-i", src, "-an", "-sn", "-dn", "-lavfi", c, "-f", "null", "-"), "vmaf")
                 if (r.vmaf != null || r.code < 128 || go == 1) return r.vmaf; Diag.count("vmaf.started_again") }
             return null }
-        val spotList = at ?: spots(durMs, pieceStartsMs, places)
+        val spotList = at ?: spots(durMs, pieceStartsMs, places); val offs = LinkedHashMap<Long, Long>()
         for ((st, len) in spotList) {
             suspend fun vm(c: String) = vmAt(st, len, c)
             var v = vm(chain(0, 0))
             if (v == null && model.isNotEmpty()) { phoneOk = false; Diag.count("vmaf.phone_model_failed"); return score(src, out, p, durMs, pieceStartsMs, false, legacyRef, mode, at, refOffMs, places, onP) }
             if (v == null) return null
             // frames out of step by one (container time rounding) look like bad quality: check both neighbours once
+            // 3.26: first of all, is it the same moment? (3.25 took a few frames early or late for a broken picture)
+            if (v < Prefs.quality - 12 && refOffMs == 0L) {
+                val al = try { Align.at(src, out, p.crop, st) ?: (if (v < 50) Align.at(src, out, p.crop, st, wide = true) else null) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }
+                if (al != null) { offs[st] = al.ms; Diag.count(if (al.ms == 0L) "align.same" else "align.moved")
+                    if (al.ms != 0L) { var best = v
+                        for (d in listOf(0L, -1L, 1L)) { val fr = (d * 1000 / si.fps.coerceAtLeast(1f)).toLong(); val v2 = vmAt(st, len, chain(0, 0), al.ms + fr) ?: continue; if (v2 > best) best = v2; if (best >= Prefs.quality - 12) break }
+                        Diag.note("align", (Diag.noteOf("align").split(" | ").filter { it.isNotBlank() }.takeLast(5) + String.format(Locale.US, "%ds: %+d ms, VMAF %.1f -> %.1f", st / 1000, al.ms, v, best)).joinToString(" | "))
+                        // another moment counts only when it really fits there
+                        if (best > v + 3) v = best else offs.remove(st) } } }
             if (v < Prefs.quality - 12) { val a = vm(chain(1, 0)) ?: 0.0; val b = vm(chain(0, 1)) ?: 0.0
                 if (maxOf(a, b) > v) { Diag.count("vmaf.realigned"); v = maxOf(a, b) }
                 // still low: pair the frames by time (2.7 on the OnePlus 10T: one spot of a 13-minute file read 28.8, the others 77–100)
@@ -125,7 +136,7 @@ object Quality {
             catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) {} }
         // the learning hears about weak parts too: the average, but never more than 6 above the weakest spot it trusts
         val learnV = if (odd) minOf(rest.average(), rest.min() + 6) else minOf(all.average(), all.min() + 6)
-        return Score(worst.coerceAtMost(100.0), all.average(), learnV, if (odd) rest.min() else worst.coerceAtMost(100.0))
+        return Score(worst.coerceAtMost(100.0), all.average(), learnV, if (odd) rest.min() else worst.coerceAtMost(100.0), spotList.map { it.first }.zip(all), offs)
     }
 
     /**
@@ -220,25 +231,40 @@ object Quality {
         if (gated) Convert.gate(0)
         // 3.20: the file being finished first, and a warm phone rests (at most 10 minutes; only while the queue runs)
         if (gated) { var w = 0; while (w < 300 && Jobs.running) {
-            val why = if (Jobs.finishing) "busy" else if (hotNow()) "cool" else break
+            // 3.26: next to a conversion only while the phone is cool: converting comes first
+            val why = if (Jobs.finishing) "busy" else if (hotNow() || (warmNow() && Jobs.slots.any { it.itemId != 0L })) "cool" else break
             Jobs.qaWait = why; if (w == 0) Diag.count("vmaf.bg_waited"); kotlinx.coroutines.delay(2000); w++ }
             Jobs.qaWait = "" }
         val t0 = System.currentTimeMillis()
         // more places when nothing else is going on and the phone is cool (3.24); next to a conversion four, as before
         val calm = Jobs.slots.none { it.itemId != 0L } && Db.nextQueued() == null && !hotNow()
         val sc = try { score(q.src, q.out, p, item.durMs, st.starts.map { it / 1000 }, places = if (calm) 8 else 4) { f -> Jobs.qaPct = f } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }
-        Diag.time("vmaf.file", System.currentTimeMillis() - t0)
-        val spots = if (sc == null) emptyList() else lastSpotTimes
+        val took = System.currentTimeMillis() - t0; Diag.time("vmaf.file", took)
+        val spots = sc?.places ?: emptyList()
         fun pieceOf(at: Long) = st.starts.indexOfLast { it / 1000 <= at + 200 }.coerceAtLeast(0)
         // 3.16: places under 30 mean the new picture does not match the original there, not low quality: nothing learned
         // from them. One or a few pieces: repaired in the picture step (3.24); more than that: made again as a whole
-        val off30 = spots.filter { it.second < 30 }.map { pieceOf(it.first) }.toSet()
+        // 3.26: only when it is the same moment (or its moment is nowhere): a file whose timing is off is put in step instead
+        val offs = sc?.offs ?: emptyMap(); val tried = st.x["t"]?.toIntOrNull() ?: 0
+        val late = offs.filterValues { kotlin.math.abs(it) >= 25 }
+        if (late.isNotEmpty() && tried < 2 && st.starts.size > 1) {
+            Diag.count("time.off"); Jobs.qaPart = t("แก้เวลาภาพ", "putting in step")
+            val fixed = try { Repair.retime(appCtx, item, q, st, late, offs) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Throwable) { com.goonightza.meconverter.core.CrashLog.record(e, "retime"); null }
+            if (fixed != null) { Care.did("time"); Ai.say(item.id, t("แก้เวลาภาพให้ตรงต้นฉบับ (${late.values.first()} ms) โดยไม่บีบใหม่", "Put in step with the original (${late.values.first()} ms), nothing converted again")); Jobs.tick++; return true } }
+        // still out of step: made again once, in one pass; after that kept, with the original
+        if (late.isNotEmpty() && late.values.any { kotlin.math.abs(it) >= 60 }) { note(p, sc!!, sc.mean)
+            Diag.count("time.not_fixed"); off(); remake(item, sc.min, onePass = true, why = t("เวลาภาพไม่ตรงต้นฉบับ", "Out of step with the original")); Diag.count("vmaf.measured"); onDone(item.id); return true }
+        // the same moment, and far from it in the picture: part of the piece is broken (30 to 50, all others fine)
+        val mid = spots.map { it.second }.sorted().let { if (it.isEmpty()) 0.0 else it[it.size / 2] }
+        fun broken(e: Pair<Long, Double>) = e.second < 30 || (e.second < 50 && offs[e.first] == 0L && mid > e.second + 35)
+        val off30 = spots.filter { broken(it) }.map { pieceOf(it.first) }.toSet()
+        for (k in off30) { val b0 = when (st.x["s"]?.getOrNull(k)) { 'o' -> "off"; 'b' -> "back"; else -> "front" }; Care.count(b0, false, 0, 1) }
         if (off30.isNotEmpty() && (st.starts.size < 2 || off30.size > 2)) {
             Checks.reopen(Checks.JOIN, t("ไฟล์ผลลัพธ์ภาพไม่ตรงต้นฉบับ", "A new file did not match its original"))
             Diag.count("learn.skipped_broken"); note(p, sc!!, sc.mean); off()
             remake(item, sc.min, onePass = true); Diag.count("vmaf.measured"); onDone(item.id); return true
         }
-        val good = spots.filter { it.second >= 30 }; val pcs = st.pieces()
+        val good = spots.filter { !broken(it) }; val pcs = st.pieces()
         var low = sc?.min; var avg = 0.0
         if (sc != null) {
             // the entry as it is now: read before the converter had saved it, it had no fingerprint and no size, and 3.24
@@ -258,9 +284,9 @@ object Quality {
             if (off30.isNotEmpty()) Diag.count("learn.skipped_broken")
             // a video made before says nothing new about other videos (3.23: the same film three times moved the bits for all
             // of them); its own runs decide its next one
-            else if (before.isNotEmpty()) Diag.count("learn.same_video")
+            else if (before.isNotEmpty() || st.x["again"] == "1") Diag.count("learn.same_video")
             else Learn.update(p.kind, short, p.k, learn, target.toDouble())
-            if (off30.isEmpty()) Runs.add(fp, here.copy(mean = avg, low = low))
+            if (off30.isEmpty() && kb > 0) Runs.add(fp, here.copy(mean = avg, low = low))
             if (stuck.isNotEmpty()) { Diag.note("runs.stuck", stuck.sorted().joinToString(" · ") { "${it / 1000}s" }); Diag.count("runs.stuck_places", stuck.size) }
             note(p, sc, avg)
             Diag.note("runs", (before + here.copy(mean = avg, low = low)).joinToString(" | ") { String.format(Locale.US, "%d kbps %.0f MB VMAF %.1f / %.1f (target %d)", it.kbps, it.size / 1e6, it.mean, it.low, it.q) })
@@ -271,7 +297,7 @@ object Quality {
         // the pieces these places lie in are seen; the result waits with the file until its pictures are checked too
         val seen = st.seen + good.map { pieceOf(it.first) } - off30
         Db.setQaPlan(q.itemId, QaState(p, st.starts, seen, low?.let { String.format(Locale.US, "v%.2f", it) } ?: "vskip",
-            if (off30.isEmpty()) st.x else st.x + ("b" to off30.sorted().joinToString("."))).enc())
+            st.x + ("ct" to "${(st.x["ct"]?.toLongOrNull() ?: 0) + took}") + (if (off30.isEmpty()) emptyMap() else mapOf("b" to off30.sorted().joinToString("."), "rp" to spots.filter { broken(it) }.joinToString(".") { "${it.first}" }))).enc())
         return true
     }
 
@@ -288,6 +314,8 @@ object Quality {
         show()
         if (gated) Convert.gate(0)
         val lows = ArrayList<Pair<Long, Double>>(); var warmed = 0
+        var spent = st.x["ct"]?.toLongOrNull() ?: 0L; val most = 30_000L + durMs / 40   // checks stay a small part of the video's length
+        var toned = st.x["cl"]?.split('.')?.mapNotNull { it.toIntOrNull() }?.takeIf { it.size == 2 }?.let { it[0] to it[1] } ?: (0 to 0)   // pictures seen, with the colours off
         val bad = LinkedHashMap<Int, Double>(); val joinBad = LinkedHashSet<Int>()
         suspend fun low(k: Int, at: Long): Double? { val a = st.starts[k] / 1000; val e = st.starts.getOrNull(k + 1)?.div(1000) ?: durMs
             val last = (e - 2_200).coerceAtLeast(a)
@@ -298,7 +326,8 @@ object Quality {
         st.x["b"].orEmpty().split('.').mapNotNull { it.toIntOrNull() }.filter { it < n }.forEach { bad[it] = 0.0 }
         for (k in 0 until n) {
             if (k in bad) continue
-            val picture = k !in st.seen; val join = k !in st.joins()
+            // over its share of time: the joins still left are not decoded any more (every picture still is looked at)
+            val picture = k !in st.seen; val join = k !in st.joins() && (spent < most || n <= 8).also { if (!it) Diag.count("check.over_budget") }
             if (!picture && !join) continue
             while (true) {
                 if (gated && (Db.nextQueued() != null || Jobs.slots.any { it.itemId != 0L })) { Diag.count("pic.left_for_queue"); return false }
@@ -316,9 +345,11 @@ object Quality {
                 // a keyframe of the new file (every 10 s from the piece's start), near the piece's middle
                 val at = a + (if (e - a >= 20_000) (e - a) / 2 / 10_000 * 10_000 else 0L)
                 val t0 = System.currentTimeMillis()
-                var v = try { Convert.matchAt(q.src, q.out, at, p.crop) } catch (x: kotlinx.coroutines.CancellationException) { throw x } catch (_: Throwable) { null }
+                val all = try { Convert.matchAll(q.src, q.out, at, p.crop) } catch (x: kotlinx.coroutines.CancellationException) { throw x } catch (_: Throwable) { null }
+                var v = all?.get(0)
+                if (all != null && all[1] >= 24) toned = (toned.first + 1) to (toned.second + (if (minOf(all[2], all[3]) < 20) 1 else 0))
                 if (testFarPiece == k) { testFarPiece = null; v = 5.0 }
-                Diag.time("match.piece", System.currentTimeMillis() - t0)
+                (System.currentTimeMillis() - t0).let { Diag.time("match.piece", it); spent += it }
                 if (v != null) { lows.add(at to v)
                     if (v < 18.0) { Diag.count("piece.match_confirm"); val lo = low(k, at)
                         Diag.note("piece.match", String.format(Locale.US, "part %d of %d: %.1f dB, VMAF %.1f", k + 1, n, v, lo ?: -1.0))
@@ -329,14 +360,14 @@ object Quality {
             if (join && k !in bad) {
                 val t0 = System.currentTimeMillis()
                 val c = try { Convert.frameCheck(File(q.out), a / 1000.0 + 0.05, 1.5, step = "join") } catch (x: kotlinx.coroutines.CancellationException) { throw x } catch (_: Throwable) { 0 }
-                Diag.time("join.piece", System.currentTimeMillis() - t0)
+                (System.currentTimeMillis() - t0).let { Diag.time("join.piece", it); spent += it }
                 // green or unreadable right after a join: a faulty piece if its picture is wrong too, else the joining itself
                 if (c != 0) { Diag.count("join.faulty"); val lo = low(k, a); if (lo != null && lo < 30) bad[k] = lo else joinBad.add(k) }
             }
             // enough is wrong to stop looking: the whole video is made again
             if (bad.size > maxOf(3, n / 6)) break
             // a faulty piece stays unseen: if the app is closed before the repair, it is found again
-            if (k !in bad) { st = QaState(p, st.starts, st.seen + k, st.vm, st.x + ("js" to (st.joins() + k).sorted().joinToString("."))); Db.setQaPlan(q.itemId, st.enc()); show() }
+            if (k !in bad) { st = QaState(p, st.starts, st.seen + k, st.vm, st.x + ("ct" to "$spent") + ("cl" to "${toned.first}.${toned.second}") + ("js" to (st.joins() + k).sorted().joinToString("."))); Db.setQaPlan(q.itemId, st.enc()); show() }
         }
         if (bad.isNotEmpty() || joinBad.isNotEmpty()) {
             val tries = st.x["f"]?.toIntOrNull() ?: 0
@@ -357,6 +388,30 @@ object Quality {
             // only the joins, and joining again did not help: the picture is right there, so the file stays; noted
             Diag.count("join.kept"); Prefs.putBool("joinTsTry", false)
         } else if (Prefs.bool("joinTsTry", false)) { Prefs.putBool("joinTsTry", false); Prefs.putBool("joinTs", true); Diag.count("learn.join_ts") }
+        // ---- 3.26: colours, the same way off in most pictures: made again once, in one pass
+        if (toned.first >= 3 && toned.second * 10 >= toned.first * 6) { Diag.count("colour.off"); Diag.note("colour", "${toned.second} of ${toned.first} pictures"); Care.did("colour")
+            off(); remake(item, st.min() ?: -2.0, onePass = true, why = t("สีไม่ตรงต้นฉบับ", "Colours off its original")); onDone(item.id); return true }
+        // ---- the sound: three places against the original's. Wrong: made again and put in, the picture untouched
+        if (p.audio != "none" && st.x["so"] != "9") {
+            val t0 = System.currentTimeMillis(); val had = try { Probe.read(appCtx, Uri.fromFile(File(q.src))).aMime != null } catch (_: Throwable) { false }
+            val lk = if (had) try { Sound.check(q.src, q.out, durMs) } catch (x: kotlinx.coroutines.CancellationException) { throw x } catch (_: Throwable) { null } else null
+            (System.currentTimeMillis() - t0).let { Diag.time("sound.file", it); spent += it }
+            Diag.count(if (lk == null) "sound.nothing_to_say" else if (lk.wrong * 2 > lk.places) "sound.off" else "sound.right"); lk?.let { Diag.note("sound", it.text) }
+            if (lk != null && lk.wrong * 2 > lk.places) {
+                val again = st.x["so"] == "1"; val fixed = if (again) null else { Jobs.qaPart = t("ซ่อมเสียง", "repairing the sound"); Repair.run(appCtx, item, q, QaState(p, st.starts, st.seen, st.vm, st.x + ("so" to "1")), emptySet(), sound = true) }
+                if (fixed != null) { Care.did("sound"); Ai.say(item.id, t("แก้เสียงให้ตรงต้นฉบับ", "Sound put right")); return true }
+                warn(item, t("⚠ เสียงไม่ตรงต้นฉบับ · เก็บต้นฉบับไว้", "⚠ Sound off its original · original kept")) }
+            st = QaState(p, st.starts, st.seen, st.vm, st.x + ("so" to "9") + ("ct" to "$spent")); Db.setQaPlan(q.itemId, st.enc())
+        }
+        // ---- what was faulty and repaired is measured again at the same places; the score in History is the file's now
+        st.x["rp"]?.split('.')?.mapNotNull { it.toLongOrNull() }?.takeIf { it.isNotEmpty() && (st.x["f"]?.toIntOrNull() ?: 0) > 0 }?.let { at ->
+            val sc = try { score(q.src, q.out, p, durMs, emptyList(), at = at.take(4).map { it to 2000L }) } catch (x: kotlinx.coroutines.CancellationException) { throw x } catch (_: Throwable) { null }
+            if (sc != null) { Diag.count("repair.measured"); Diag.note("repair.after", at.joinToString(" · ") { "${it / 1000}s" } + String.format(Locale.US, ": lowest %.1f", sc.min))
+                val low = minOf(st.min() ?: 100.0, sc.min); st = QaState(p, st.starts, st.seen, String.format(Locale.US, "v%.2f", low), st.x - "rp")
+                Prefs.string("vavg_${item.id}", "").toDoubleOrNull()?.let { a -> Prefs.putString("vavg_${item.id}", String.format(Locale.US, "%.1f", (a * 7 + sc.mean) / 8)) }
+                if (sc.min < 30) warn(item, t("⚠ ภาพไม่ตรงต้นฉบับบางช่วง · เก็บต้นฉบับไว้", "⚠ Picture off its original in places · original kept")) } }
+        Diag.time("check.file", spent); Diag.note("check.files", (listOf(String.format(Locale.US, "%.0f s of checks for %.0f s of video, after converting", spent / 1000.0, durMs / 1000.0)) + Diag.noteOf("check.files").split(" | ").filter { it.isNotBlank() }).take(4).joinToString(" | "))
+        Prefs.putInt("sixFiles", Prefs.int("sixFiles", 0) + 1)
         Prefs.putInt("picFiles", Prefs.int("picFiles", 0) + 1); Diag.count("pic.files")
         // places worth a look in the player: the weakest measured ones first, then the two frames furthest off
         val had = Prefs.string("spots_${item.id}", "").split(',').mapNotNull { it.toLongOrNull() }
@@ -380,19 +435,42 @@ object Quality {
      * faulty piece (the chip) as before the first time, else in one pass. Found again after that: kept, with a warning.
      * The original is never touched.
      */
-    private fun remake(item: com.goonightza.meconverter.core.Item, v: Double, onePass: Boolean, minute: Long = -1) {
+    /** Kept as it is, said so, and its original never removed by the app. */
+    private fun warn(item: com.goonightza.meconverter.core.Item, text: String) { Prefs.putBool("warn_${item.id}", true); Diag.count("check.warned"); Db.save((Db.get(item.id) ?: item).copy(reason = text)) }
+
+    /**
+     * 3.26, once after the update: files made before whose measured quality is far below the target, original and new file
+     * still here: looked at again, and put in step if that was all (3.25 took a shift of a few frames for low quality).
+     * The pieces are worked out again the same way as when it was made.
+     */
+    suspend fun lookAgain() {
+        for (i in Db.done().filter { it.status == "done" && it.vmaf in 0.5..(Over.dec(it.over).q() - 12.0) && it.origTrashed == 0 && it.outUri.isNotEmpty() && it.durMs > 60_000 }.take(3)) try {
+            val info = Probe.read(appCtx, Uri.parse(i.uri)); val o = Probe.read(appCtx, Uri.parse(i.outUri)); if (info.path.isEmpty() || o.path.isEmpty() || !File(info.path).canRead() || !File(o.path).canRead() || info.hdr != 0) continue
+            // cut to its picture (black bars): how is not known any more
+            if (kotlin.math.abs(o.dw.toDouble() / o.dh / (info.dw.toDouble() / info.dh) - 1) > 0.02) continue
+            val (b, c) = Convert.pieces(appCtx, info); if (b.size < 2) continue
+            val p = Planner.make(info, null, Over.dec(i.over).o, 0, q = Over.dec(i.over).q(), maxShort = Over.dec(i.over).r()).copy(skip = null, w = o.w, h = o.h, crop = null, fps = null, denoise = 0f, hdr = "", target = 0, audio = if (o.aMime == null) "none" else "opus")
+            // the bits it was asked for, when the last note still says so
+            val kb = Regex("(\\d+) kbps .*?/ ([\\d.]+) \\(").findAll(Diag.noteOf("runs")).lastOrNull { r -> kotlin.math.abs(r.groupValues[2].toDouble() - i.vmaf) < 0.06 }?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            val mime = when (i.outCodec) { "HEVC" -> "video/hevc"; "H.264" -> "video/avc"; "AV1" -> "video/av01"; else -> continue }
+            Db.putQa(Db.Qa(i.id, QaState(p, b, emptySet(), "", mapOf("w" to "$mime,true", "c" to c.joinToString(","), "kb" to "$kb", "again" to "1")).enc(), info.path, o.path, false))
+            Db.save(i.copy(vmaf = -1.0)); Diag.count("check.again")
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Throwable) { com.goonightza.meconverter.core.CrashLog.record(e, "look.again") }
+    }
+
+    private fun remake(item: com.goonightza.meconverter.core.Item, v: Double, onePass: Boolean, minute: Long = -1, why: String? = null) {
         val now = Db.get(item.id) ?: item; val h = item.uri.hashCode()
         val once = "onePass_$h"; val again = "redoPic_$h"
         val key = if (!onePass && !Prefs.bool(again, false)) again else once
         if (now.origTrashed != 0 || now.outUri.isEmpty() || Prefs.bool(key, false)) {
-            Diag.count("vmaf.broken_kept")
-            Db.save(now.copy(vmaf = v, reason = t("⚠ ภาพไม่ตรงต้นฉบับบางช่วง · เก็บต้นฉบับไว้", "⚠ Picture off its original in places · original kept"))); return }
+            Diag.count("vmaf.broken_kept"); Prefs.putBool("warn_${now.id}", true)
+            Db.save(now.copy(vmaf = v, reason = why?.let { "⚠ $it" + t(" · เก็บต้นฉบับไว้", " · original kept") } ?: t("⚠ ภาพไม่ตรงต้นฉบับบางช่วง · เก็บต้นฉบับไว้", "⚠ Picture off its original in places · original kept"))); return }
         Diag.count("vmaf.broken_redo"); Prefs.putBool(key, true)
-        val why = if (key == once) t("ภาพไม่ตรงต้นฉบับบางช่วง · บีบใหม่แบบรอบเดียวให้เอง", "Picture off its original in places · made again in one pass")
+        val said = if (why != null) why + t(" · บีบใหม่แบบรอบเดียวให้เอง", " · made again in one pass") else if (key == once) t("ภาพไม่ตรงต้นฉบับบางช่วง · บีบใหม่แบบรอบเดียวให้เอง", "Picture off its original in places · made again in one pass")
             else t("เจอชิ้นภาพเสียที่นาที $minute · บีบใหม่ให้เอง", "A faulty part at minute $minute · made again")
-        Ai.say(now.id, why)
+        Ai.say(now.id, said)
         try { appCtx.contentResolver.delete(Uri.parse(now.outUri), null, null) } catch (_: Throwable) {}
-        Db.save(now.copy(vmaf = v, status = "failed", outUri = "", reason = why))
+        Db.save(now.copy(vmaf = v, status = "failed", outUri = "", reason = said))
         Library.enqueueUri(appCtx, Uri.parse(item.uri), item.over)
     }
 }

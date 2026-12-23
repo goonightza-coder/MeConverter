@@ -113,14 +113,19 @@ object Convert {
      * thread. Null when it could not be read. 3.23: used after converting, on every piece (Quality), no longer while
      * converting (3.18: it made converting slower and the phone warm).
      */
-    suspend fun matchAt(src: String, out: String, atMs: Long, crop: Crop?, outAtMs: Long = atMs): Double? {
+    suspend fun matchAt(src: String, out: String, atMs: Long, crop: Crop?, outAtMs: Long = atMs): Double? = matchAll(src, out, atMs, crop, outAtMs)?.get(0)
+    /** The same with its parts: all, light, and the two colour channels. */
+    suspend fun matchAll(src: String, out: String, atMs: Long, crop: Crop?, outAtMs: Long = atMs): DoubleArray? {
         val ss = String.format(Locale.US, "%.3f", atMs / 1000.0 + 0.05); val so = String.format(Locale.US, "%.3f", outAtMs / 1000.0 + 0.05)
         val c = crop?.let { "crop=${it.w}:${it.h}:${it.x}:${it.y}," } ?: ""
         val r = Ff.run(listOf("-hide_banner", "-nostdin", "-nostats", "-v", "info", "-threads", "1", "-ss", so, "-i", out, "-threads", "1", "-ss", ss, "-i", src,
             "-filter_threads", "1", "-an", "-sn", "-dn", "-lavfi", "[0:v]trim=end_frame=1,setpts=PTS-STARTPTS,scale=160:90,format=yuv420p[a];[1:v]trim=end_frame=1,setpts=PTS-STARTPTS,${c}scale=160:90,format=yuv420p[b];[a][b]psnr",
             "-f", "null", "-"), "match", keepLines = 20)
         val line = r.tail.lines().lastOrNull { it.contains("PSNR y:") } ?: return null
-        return Regex("average:(inf|[0-9.]+)").find(line)?.groupValues?.get(1)?.let { if (it == "inf") 99.0 else it.toDoubleOrNull() }
+        fun part(k: String) = Regex("$k:(inf|[0-9.]+)").find(line)?.groupValues?.get(1)?.let { if (it == "inf") 99.0 else it.toDoubleOrNull() }
+        val all = part("average") ?: return null; val y = part("y") ?: all
+        if (testColour > 0) { testColour--; return doubleArrayOf(all, y, 12.0, 12.0) }
+        return doubleArrayOf(all, y, part("u") ?: 99.0, part("v") ?: 99.0)
     }
     private fun hot() = try { (appCtx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).currentThermalStatus >= android.os.PowerManager.THERMAL_STATUS_MODERATE } catch (_: Throwable) { false }
     private fun warm() = try { (appCtx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).currentThermalStatus >= android.os.PowerManager.THERMAL_STATUS_LIGHT } catch (_: Throwable) { false }
@@ -129,6 +134,8 @@ object Convert {
     @Volatile private var lastBytes: List<Long> = emptyList()
     /** Size of the keyframe each piece starts on, as Android reads the original (same pass). */
     @Volatile private var lastKeySize: List<Int> = emptyList()
+    /** When each of its frames is shown (µs, file order, same pass): the pieces are checked against them (3.26). */
+    @Volatile private var lastTimes = LongArray(0)
 
     /**
      * 3.16: does FFmpeg's cut land on the same keyframe Android's reading put each piece on? A file trimmed by a gallery
@@ -151,8 +158,8 @@ object Convert {
     }
     /** The original had frames past its end (trimmed by an app): the whole new file is measured, never skipped (3.18). */
     @Volatile private var lastOdd = false
-    private fun pieces(ctx: Context, info: Info): Pair<List<Long>, List<Int>> {
-        lastBytes = emptyList(); lastOdd = false
+    internal fun pieces(ctx: Context, info: Info): Pair<List<Long>, List<Int>> {
+        lastBytes = emptyList(); lastOdd = false; lastTimes = LongArray(0)
         if (info.durMs <= pieceMaxMs) return listOf(0L) to emptyList()
         // videos of 12 minutes and more: pieces of 2 minutes (each piece costs about half a second to start the chip;
         // shorter videos keep 1-minute pieces so they still have enough pieces for 2 or 3 at once)
@@ -170,7 +177,7 @@ object Convert {
             // Only frames inside the length the original plays are counted: a file cut short by a gallery or editor app
             // (without making it again) can keep the cut-off frames (OnePlus 10T, 2.5/2.6: 108 s extra at the end).
             val b = arrayListOf(0L); val counts = arrayListOf(0); var syncN = 0; var beyond = 0; var maxT = 0L
-            val bytes = arrayListOf(0L); val keySize = arrayListOf(-1)
+            val bytes = arrayListOf(0L); val keySize = arrayListOf(-1); var tm = LongArray(((info.durMs / 1000.0 * info.fps).toInt() + 1000).coerceIn(1000, 4_000_000)); var tn = 0
             while (ex.sampleTime >= 0) {
                 val st = ex.sampleTime
                 val sync = ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
@@ -178,6 +185,7 @@ object Convert {
                 else {
                     if (sync) { syncN++
                         if (b.size < n && st >= d * b.size / n - 1000 && st > b.last() + 2_000_000 && st < d - 2_000_000) { b.add(st); counts.add(0); bytes.add(0L); keySize.add(ex.sampleSize.toInt()) } }
+                    if (tn == tm.size) tm = tm.copyOf(tn * 2); tm[tn++] = st
                     counts[counts.size - 1]++; bytes[bytes.size - 1] += ex.sampleSize.coerceAtLeast(0)
                 }
                 if (!ex.advance()) break
@@ -186,7 +194,7 @@ object Convert {
             lastOdd = beyond > 0
             if (beyond > 0) { Diag.count("source.beyond_end"); Diag.note("source.beyond_end", "$beyond frames up to ${maxT / 1000} ms past the end (${d / 1000} ms) left out") }
             Diag.note("source.keyframes", "$syncN keyframes in ${d / 1_000_000} s (every ~${String.format(Locale.US, "%.1f", d / 1e6 / syncN.coerceAtLeast(1))} s)")
-            lastBytes = bytes.toList(); lastKeySize = keySize.toList()
+            lastBytes = bytes.toList(); lastKeySize = keySize.toList(); lastTimes = tm.copyOf(tn)
             return b.toList() to counts.toList()
         } catch (e: Throwable) { CrashLog.record(e, "pieces"); return listOf(0L) to emptyList() } finally { ex.release() }
     }
@@ -205,6 +213,11 @@ object Convert {
     val testFault = ConcurrentHashMap<Int, String>()
     /** Emulator test only: the speed a piece is said to have had (how many before it, made alone). */
     @Volatile var testRate: ((Int, Boolean) -> Double)? = null
+    /** Emulator test only: the finished file gets its pieces after the first this much late (µs), its sound this much late (ms); its colours, length or shape read wrong once. */
+    @Volatile var testShiftUs = 0L
+    @Volatile var testSoundMs = 0
+    @Volatile var testColour = 0
+    @Volatile var testVerify = ""
     /** Emulator test only: an unknown error once; the new file is said to be no smaller; free space as told. */
     @Volatile var testCrash = false
     @Volatile var testNoGain = false
@@ -398,7 +411,13 @@ object Convert {
         val onePass = job == null && b0.size > 1 && (Prefs.bool("onePass_" + item.uri.hashCode(), false).also { if (it) Diag.count("pieces.one_pass_asked") } ||
             (src.isNotEmpty() && !seekMatches(src, b0, info.fps, dir).also { if (!it) Diag.count("pieces.seek_mismatch") }))
         val srcBytes = if (job == null && !onePass) lastBytes else emptyList()
-        val b = if (onePass) listOf(0L) else b0; val counts = if (onePass) emptyList() else c0
+        // 3.26: the pieces are placed by the file's own time (its edits), not by the raw times Android reads
+        val line = if (job == null && src.isNotEmpty()) try { Clock.line(src, if (onePass) listOf(0L) else b0, info.fps) } catch (e: CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "clock"); null } else null
+        val lead = if (job == null) (line?.lead ?: 0L).also { Prefs.putLong("lead_${item.id}", it) } else Prefs.long("lead_${item.id}", 0)
+        if (line != null) ai.add(t("เวลาในต้นฉบับไม่ตรง · จัดภาพให้ตรงแล้ว", "The original's times were uneven · put in step"))
+        val b = if (onePass) listOf(0L) else line?.b ?: b0; val counts = if (onePass) emptyList() else c0
+        val frameTimes = if (job == null) lastTimes else LongArray(0)
+        val firstOf = IntArray(counts.size + 1).also { a -> counts.forEachIndexed { i, c -> a[i + 1] = a[i] + c } }
         if (job == null && lastOdd) { anyLow = true; Diag.count("vmaf.forced_odd_source") }
         if (onePass) ai.add(if (Prefs.bool("onePass_" + item.uri.hashCode(), false)) t("บีบใหม่แบบรอบเดียวให้ภาพตรงต้นฉบับ", "Made again in one pass to match the original")
             else t("ต้นฉบับเคยถูกตัดต่อ · บีบรอบเดียวให้ภาพตรง", "Original was trimmed by an app · made in one pass to keep it in step"))
@@ -429,6 +448,7 @@ object Convert {
             // the next piece is cut (file copy, CPU) while the chip encodes the current one
             val cuts = ConcurrentHashMap<Int, Deferred<File?>>()
             val timeCut: MutableSet<Int> = ConcurrentHashMap.newKeySet()
+            val lateTried: MutableSet<Int> = ConcurrentHashMap.newKeySet()
             /** The plan for piece i (its own frame rate when the screen stands still in it). */
             fun pp(i: Int): Plan = pf.getOrNull(i)?.let { plan.copy(fps = it) } ?: plan
             // ---- quality kept near the target all through a long video: every third piece is measured (CPU) while the chip
@@ -579,7 +599,7 @@ object Convert {
             }
             // speed of each piece (seconds of video per second): fastest vs slowest shows a phone that got hot
             fun cutAsync(i: Int): Deferred<File?> = cuts.computeIfAbsent(i) { async(Dispatchers.IO) {
-                if (i in timeCut) cut(src, b[i], framesIn(src, b[i], b[i] + len(i)), info.fps, File(dir, "seg_%03d_t.mp4".format(Locale.US, i)))
+                if (i in timeCut) cut(src, b[i], framesIn(src, b[i] + (line?.by?.getOrNull(i) ?: 0L), b[i] + (line?.by?.getOrNull(i) ?: 0L) + len(i)), info.fps, File(dir, "seg_%03d_t.mp4".format(Locale.US, i)))
                 else cut(src, b[i], counts[i], info.fps, File(dir, "seg_%03d.mp4".format(Locale.US, i))) } }
             // the next piece is cut (file copy, CPU) while the chip encodes this one
             fun prefetch(i: Int) { if (n > 1) (0 until n).firstOrNull { it > i && it !in j.done && !cuts.containsKey(it) }?.let { cutAsync(it) } }
@@ -611,6 +631,15 @@ object Convert {
                     if (testLongSource == i) { testLongSource = null; got = want + 10_000_000; inUs = got }
                     val ofps = minOf(info.fps, pp(i).fps ?: info.fps)
                     if (lengthOk(got, want, ofps, last)) {
+                        // 3.26: every frame in its time, against the original's own frame times (nothing is decoded). Made again
+                        // once; the same again is how this chip or file is (noted), three pieces like that and it is left alone
+                        if (n > 1 && i !in timeCut && pp(i).fps == null && firstOf.lastOrNull() == frameTimes.size && frameTimes.isNotEmpty() && lateTried.size < 3) {
+                            val tq = System.currentTimeMillis()
+                            val late = if (testFault.remove(i, "time")) "test" else Clock.fault(part, frameTimes.copyOfRange(firstOf[i], firstOf[i + 1]), info.fps)
+                            Diag.time("time.piece", System.currentTimeMillis() - tq)
+                            if (late != null) { Diag.count("time.piece_off"); Diag.note("time.piece", "part ${i + 1}: $late")
+                                if (lateTried.add(i)) { Care.did("time"); part.delete(); continue } }
+                        }
                         pstat[i] = Triple(usedKb[i] ?: kb, (part.length() * 8.0 / want.coerceAtLeast(1) * 1000).toInt(), qpUsed)
                         return }
                     val inputWrong = inUs < 0 || !lengthOk(inUs, want, info.fps, last)
@@ -819,7 +848,7 @@ object Convert {
             waitAudio = System.currentTimeMillis() - tw; Diag.time("audio.wait", waitAudio)
             if (plan.audio != "none" && a == null) Diag.count("audio.missing")
             onStage(Stage.VERIFY, 0f, t("รวมไฟล์", "Joining"))
-            if (!join(ctx, dir, n, b, a, way, uri, out)) return@coroutineScope false
+            if (!join(ctx, dir, n, b, a, way, uri, out, lead = lead)) return@coroutineScope false
             // learned: how far this encoder lands from the bits asked for
             val asked = (0 until n).sumOf { j.crfs.getOrElse(it) { j.crf0 }.toLong() * len(it) / 8000 }
             val got = (0 until n).sumOf { File(dir, pieceName(it)).length() }
@@ -837,7 +866,7 @@ object Convert {
                 j = j.copy(plan = Planner.enc(plan) + "|" + way.enc(), crfs = j.crfs.map { (it * f).toInt().coerceAtLeast(60) }, done = emptySet(), pct = 0f); Db.saveJob(j)
                 onStage(Stage.ENCODE, 0f, t("ปรับให้ไม่เกินขนาดที่ตั้งไว้", "Fitting the size limit"))
                 if (!encodeAll()) return@coroutineScope false
-                if (!join(ctx, dir, n, b, a, way, uri, out)) return@coroutineScope false
+                if (!join(ctx, dir, n, b, a, way, uri, out, lead = lead)) return@coroutineScope false
             }
             // ---- the new file decoded for real around every join and a few keyframes (3.6 on the OnePlus 10T: green
             // flashes now and then in another player). A fault: joined again the safer way; still faulty: made again
@@ -850,7 +879,7 @@ object Convert {
                 else { Diag.count("check.join_skipped"); emptyList() }
             if (bad.isNotEmpty() && n > 1 && !Prefs.bool("joinTs", false)) {
                 Diag.count("check.rejoin_ts")
-                if (!join(ctx, dir, n, b, a, way, uri, out, forceTs = true)) return@coroutineScope false
+                if (!join(ctx, dir, n, b, a, way, uri, out, forceTs = true, lead = lead)) return@coroutineScope false
                 bad = decodeCheck(out, b, info.durMs)
                 if (bad.isEmpty()) { Prefs.putBool("joinTs", true); Diag.count("learn.join_ts") }
             }
@@ -861,7 +890,7 @@ object Convert {
                 j = j.copy(plan = Planner.enc(plan) + "|" + way.enc(), done = emptySet(), pct = 0f); Db.saveJob(j)
                 onStage(Stage.ENCODE, 0f, t("บีบใหม่ด้วยค่ามาตรฐาน", "Making it again with standard settings"))
                 if (!encodeAll()) return@coroutineScope false
-                if (!join(ctx, dir, n, b, a, way, uri, out, forceTs = Prefs.bool("joinTs", false))) return@coroutineScope false
+                if (!join(ctx, dir, n, b, a, way, uri, out, forceTs = Prefs.bool("joinTs", false), lead = lead)) return@coroutineScope false
                 bad = decodeCheck(out, b, info.durMs)
                 if (bad.isEmpty()) { Prefs.putBool("tunedOk", false); Diag.count("learn.tuned_off_decode") }
             }
@@ -872,13 +901,18 @@ object Convert {
         if (piecesClean) Diag.count("nal.pieces_clean") else if (Checks.on(Checks.STRUCT)) cleanPs(out, onStage) else Diag.count("nal.skipped_off")
         onStage(Stage.VERIFY, 0.5f, "")
         val wantAudio = plan.audio != "none"
+        // where its last picture has to be: the original's last frame, in the file's own time
+        val lastUs = if (frameTimes.isEmpty() || onePass) -1L else frameTimes.max() - (line?.by?.lastOrNull() ?: 0L)
+        val bySix = Complete.fault(out, lastUs, plan.fps ?: info.fps, plan.w.toDouble() / plan.h.coerceAtLeast(1))
+        if (bySix != null) { Diag.count("verify.${bySix.substringBefore(' ')}"); Diag.note("verify", bySix); if (!safe) Care.did("whole")
+            return Outcome("failed", t("ไฟล์ใหม่ไม่ครบเหมือนต้นฉบับ · เก็บต้นฉบับไว้", "The new file was not complete like its original · original kept"), again = !safe) }
         when (verify(out, info, wantAudio)) {
             "ok" -> {}
             "no_audio" -> { Prefs.set("opusOk", false); Diag.count("verify.no_opus")
                 // the phone cannot read Opus in MP4: the source sound goes back in as AAC, picture untouched
                 val fixed = File(tmp, "fix.mp4")
                 val rr = Ff.run(listOf("-hide_banner", "-nostdin", "-y", "-i", out.path, "-i", src, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
-                    "-c:a", "aac", "-b:a", "${plan.aKbps * 3 / 2 + 16}k", "-map_metadata", "0", "-movflags", "+faststart", fixed.path), "remux_aac")
+                    "-af", "aresample=async=1:first_pts=0", "-c:a", "aac", "-b:a", "${plan.aKbps * 3 / 2 + 16}k", "-map_metadata", "0", "-movflags", "+faststart", fixed.path), "remux_aac")
                 if (!rr.ok || verify(fixed, info, true) != "ok") return Outcome("failed", t("ตรวจเสียงไม่ผ่าน", "Sound check failed"))
                 out = fixed }
             else -> return Outcome("failed", t("ตรวจไฟล์ใหม่ไม่ผ่าน", "New file failed the check"), again = !safe)
@@ -898,11 +932,13 @@ object Convert {
         val skipQa = !anyLow && !repeatRun && Learn.skipVmaf(plan.kind, minOf(plan.w, plan.h), over.dest(), over.q()).also { if (it) Diag.count("vmaf.skipped_settled") }
         // 3.23: every file is looked at afterwards (each piece's picture against the original); the VMAF step is left out
         // when the learning is settled
+        Prefs.putBool("warn_${item.id}", false)
         if (srcReadable && plan.hdr == "") {
             val outPath = saved.path.takeIf { it.isNotEmpty() && File(it).canRead() }
             val keep = if (outPath == null) File(File(ctx.filesDir, "qa").apply { mkdirs() }, "${item.id}.mp4").takeIf { out.renameTo(it) || out.copyTo(it, true).exists() } else null
             if (outPath != null || keep != null) { Db.putQa(Db.Qa(item.id, Quality.QaState(plan.copy(k = plan.k * kRatio), b, seenOk.toSet(), if (skipQa) "vskip" else "",
                 buildMap { put("w", "${way.mime},${way.tuned}"); put("c", counts.joinToString(",")); put("kb", "$kbAsked"); if (stateNote.isNotEmpty()) put("s", stateNote); if (pf.any { it != null } || timeCutAny) put("nf", "1")
+                    if (lead > 0) put("ld", "$lead")
                     if (measured.isNotEmpty()) put("p", measured.toSortedMap().entries.joinToString("/") { (k, v) -> String.format(Locale.US, "%d:%.1f:%.1f", k, v.first, v.second) }) }).enc(), src, outPath ?: keep!!.path, keep != null)); MeasureJob.ensure(ctx); vm = -1.0 }
         }
         val frames = info.durMs / 1000.0 * (plan.fps ?: info.fps)
@@ -947,7 +983,7 @@ object Convert {
     }
 
     /** The sound, once, by FFmpeg on the CPU: Opus (or AAC), or the original sound when it is already small. */
-    private suspend fun audio(src: String, p: Plan, dir: File, chans: Int = 2, durMs: Long = 0): File? {
+    internal suspend fun audio(src: String, p: Plan, dir: File, chans: Int = 2, durMs: Long = 0): File? {
         if (p.audio == "none" || src.isEmpty()) return null
         val f = File(dir, "audio.mka"); if (f.exists()) return f
         val part = File(dir, "audio.part")
@@ -957,12 +993,15 @@ object Convert {
         val speech = p.audio == "opus" && p.kind == "talk"
         if (mono) Diag.count("audio.mono"); if (speech) Diag.count("audio.speech")
         for (how in listOf(p.audio, "aac", "copy").distinct()) {
+            // 3.26: a sound that starts later than the picture, or has gaps, keeps its time (silence goes in)
             val a = listOf("-hide_banner", "-nostdin", "-y", "-i", src, "-vn", "-sn", "-dn", "-map", "0:a:0") +
+                (if (how == "copy") emptyList() else listOf("-af", "aresample=async=1:first_pts=0" + (if (testSoundMs > 0) ",adelay=$testSoundMs:all=1" else ""))) +
                 (when (how) { "opus" -> listOf("-c:a", "libopus", "-b:a", "${if (mono) (p.aKbps / 2).coerceAtLeast(16) else p.aKbps}k", "-vbr", "on", "-compression_level", "6") +
                         (if (mono) listOf("-ac", "1") else emptyList()) + (if (speech) listOf("-application", "voip") else emptyList())
                     "aac" -> listOf("-c:a", "aac", "-b:a", "${if (p.audio == "aac") p.aKbps else p.aKbps * 3 / 2 + 16}k"); else -> listOf("-c:a", "copy") }) +
                 listOf("-f", "matroska", part.path)
             val t0 = System.currentTimeMillis()
+            testSoundMs = 0
             if (Ff.run(a, "audio_$how").ok && part.length() > 0 && part.renameTo(f)) {
                 Diag.note("audio.speed", String.format(Locale.US, "%s %.0fx real time", how, (Probe.durMsOf(src) / (System.currentTimeMillis() - t0).coerceAtLeast(1).toDouble())))
                 return f }
@@ -1011,7 +1050,7 @@ object Convert {
      * tracks or tags). If the encoder wrote different set-up data into the pieces, they go through MPEG-TS so each piece
      * keeps its own (else the later pieces would decode wrongly).
      */
-    internal suspend fun join(ctx: Context, dir: File, n: Int, bounds: List<Long>, audio: File?, way: Fast.Way, uri: Uri, out: File, forceTs: Boolean = Prefs.bool("joinTs", false)): Boolean {
+    internal suspend fun join(ctx: Context, dir: File, n: Int, bounds: List<Long>, audio: File?, way: Fast.Way, uri: Uri, out: File, forceTs: Boolean = Prefs.bool("joinTs", false), lead: Long = 0): Boolean {
         val ps = (0 until n).map { File(dir, pieceName(it)) }
         // forceTs: each piece carries its own codec set-up (MPEG-TS, in-band), the safest way to join
         val same = n == 1 || (!forceTs && ps.map { csd(it) }.distinct().size == 1)
@@ -1026,14 +1065,18 @@ object Convert {
         }
         // each piece's exact length from the original's keyframe times: the encoder's files may leave the last frame's
         // length out, which would shift every later piece by a frame
+        val shift = testShiftUs; testShiftUs = 0L
         val list = File(dir, "list.txt"); list.writeText(files.mapIndexed { i, f -> "file '" + f.name + "'" +
-            (bounds.getOrNull(i + 1)?.let { e -> "\nduration " + sec(e - bounds[i]) } ?: "") }.joinToString("\n") + "\n")
+            (bounds.getOrNull(i + 1)?.let { e -> "\nduration " + String.format(Locale.US, "%.6f", (e - bounds[i] - (if (i == 0) lead - shift else 0L)) / 1e6) } ?: "") }.joinToString("\n") + "\n")
         val (date, loc) = meta(ctx, uri)
         val a = ArrayList<String>()
         a += listOf("-hide_banner", "-nostdin", "-y", "-f", "concat", "-safe", "0", "-i", list.path)
         if (audio != null) a += listOf("-i", audio.path)
         a += listOf("-map", "0:v:0"); if (audio != null) a += listOf("-map", "1:a:0")
         a += listOf("-c", "copy", "-map_metadata", "-1", "-map_chapters", "-1")
+        // the original's first picture comes a little after its start: the first frame here is shown from the start and all
+        // others keep their time (3.26; the whole first part came early)
+        if (lead > 0) { val l = String.format(Locale.US, "%.6f", lead / 1e6); a += listOf("-bsf:v", "setts=pts='if(gt(N,0),PTS+$l/TB,PTS)':dts='if(gt(N,0),DTS+$l/TB,DTS)'") }
         date?.let { a += listOf("-metadata", "creation_time=$it") }
         loc?.let { a += listOf("-metadata", "location=$it") }
         a += listOf("-metadata", "comment=MeConverter ${BuildConfig.VERSION_NAME}")
@@ -1142,6 +1185,22 @@ object Convert {
     }
 
     /** The new file must open, be as long as the original, keep its sound, and be decodable by this phone. */
+    /** 3.26: is all of it there, to the end, in its shape? null = yes. */
+    private object Complete {
+        fun fault(f: File, lastUs: Long, fps: Float, shape: Double): String? {
+            testVerify.takeIf { it.isNotEmpty() }?.let { testVerify = ""; return "$it (test)" }
+            val i = try { Probe.read(appCtx, Uri.fromFile(f)) } catch (_: Throwable) { return "unreadable" }
+            val sh = i.dw.toDouble() / i.dh.coerceAtLeast(1)
+            if (shape > 0 && i.dh > 0 && kotlin.math.abs(sh / shape - 1) > 0.05) return String.format(Locale.US, "shape %.3f instead of %.3f", sh, shape)
+            if (lastUs > 0) { val got = lastFrame(f); val one = (1_000_000 / fps.coerceAtLeast(1f)).toLong()
+                if (got >= 0 && got < lastUs - 500_000 - one) return "length: last picture at ${got / 1000} ms instead of ${lastUs / 1000} ms" }
+            return null
+        }
+        private fun lastFrame(f: File): Long { val ex = MediaExtractor()
+            return try { ex.setDataSource(f.path); ex.selectTrack((0 until ex.trackCount).first { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true })
+                ex.seekTo(Long.MAX_VALUE / 2, MediaExtractor.SEEK_TO_PREVIOUS_SYNC); var m = -1L; while (ex.sampleTime >= 0) { m = maxOf(m, ex.sampleTime); if (!ex.advance()) break }; m
+            } catch (_: Throwable) { -1L } finally { ex.release() } }
+    }
     fun verify(f: File, src: Info, wantAudio: Boolean): String {
         if (!f.exists() || f.length() < 1000) return "bad"
         val ex = MediaExtractor(); var v: MediaFormat? = null; var a: MediaFormat? = null; var dur = 0L

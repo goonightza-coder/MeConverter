@@ -114,7 +114,8 @@ object Care {
     fun did(what: String) = Diag.count("care.$what").also { Prefs.putInt("care_n_$what", Prefs.int("care_n_$what", 0) + 1) }
     private val names = listOf("redo" to ("ซ่อมชิ้นเสียระหว่างบีบ" to "faulty parts made again while converting"), "stuck" to ("ชิปค้างแล้วลองใหม่" to "chip stood still, tried again"),
         "no_gain" to ("หยุดเพราะไม่เล็กลง" to "stopped: no smaller"), "moved" to ("ตามต้นฉบับที่ถูกย้าย" to "followed a moved original"), "gone" to ("ต้นฉบับหายกลางทาง" to "original gone"),
-        "slow_one" to ("ช้าจึงบีบทีละชิ้น" to "slow, one at a time"), "safe" to ("เข้าโหมดปลอดภัย" to "safe mode"))
+        "time" to ("แก้เวลาภาพให้ตรง" to "timing put right"), "sound" to ("แก้เสียงให้ตรง" to "sound put right"), "whole" to ("ไฟล์ไม่ครบ บีบใหม่" to "incomplete, made again"),
+        "colour" to ("สีเพี้ยน บีบใหม่" to "colours off, made again"), "slow_one" to ("ช้าจึงบีบทีละชิ้น" to "slow, one at a time"), "safe" to ("เข้าโหมดปลอดภัย" to "safe mode"))
     fun summary(): List<String> { val out = ArrayList<String>()
         names.filter { Prefs.int("care_n_${it.first}", 0) > 0 }.takeIf { it.isNotEmpty() }?.let { l -> out += t("จัดการเองแล้ว: ", "Handled by itself: ") + l.joinToString(" · ") { t(it.second.first, it.second.second) + " ${Prefs.int("care_n_${it.first}", 0)}" } }
         if (Prefs.bool("care_one_off", false)) out += t("บีบทีละชิ้นตอนปิดจอ เพราะเครื่องนี้ชิ้นเสียบ่อยตอนนั้น", "One part at a time while the screen is off: parts broke more often then")

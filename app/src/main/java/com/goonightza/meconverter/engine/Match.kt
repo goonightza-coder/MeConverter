@@ -1,0 +1,154 @@
+package com.goonightza.meconverter.engine
+
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import com.goonightza.meconverter.core.Diag
+import com.goonightza.meconverter.core.appCtx
+import kotlinx.coroutines.CancellationException
+import java.io.File
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.sqrt
+
+/**
+ * 3.26: is the new file its original? Whatever goes wrong while converting, in the end the new file differs from its
+ * original in its picture, its timing, its sound, its length, its colours or shape, or it does not play. So these six are
+ * checked, not the causes. Here: the timing and the sound (the rest is in Quality and Convert.verify).
+ */
+object Clock {
+    private fun sec(us: Long) = String.format(Locale.US, "%.6f", us / 1e6)
+
+    /**
+     * When (µs) FFmpeg says the keyframe at or before [us] is shown. Android's reading and FFmpeg's can differ by a few
+     * frames (hidden starts, several edits in one file). The pieces were placed by Android's times while the sound, the
+     * checks and players go by the file's own edits: every later scene came a little early or late (OnePlus 10T, 3.25).
+     */
+    suspend fun keyAt(src: String, us: Long, fps: Float): Long? {
+        val at = if (us <= 0) 0L else us + (250_000 / fps.coerceAtLeast(1f)).toLong()
+        val r = Ff.run(listOf("-hide_banner", "-nostdin", "-nostats") + (if (at > 0) listOf("-noaccurate_seek", "-ss", sec(at)) else emptyList()) +
+            listOf("-threads", "1", "-i", src, "-an", "-sn", "-dn", "-frames:v", "1", "-vf", "scale=64:36,showinfo", "-f", "null", "-"), "clock", keepLines = 80)
+        return Regex("pts_time:(-?[0-9.]+)").find(r.tail)?.groupValues?.get(1)?.toDoubleOrNull()?.let { at + (it * 1e6).toLong() }
+    }
+
+    /** How the pieces have to be placed: their starts in the file's own time, when its first picture is shown, and Android's lead. */
+    class Line(val b: List<Long>, val lead: Long, val by: List<Long>)
+
+    /** null = both readings agree (nearly every file: four short looks). */
+    suspend fun line(src: String, b: List<Long>, fps: Float): Line? {
+        val half = (500_000 / fps.coerceAtLeast(1f)).toLong()
+        val lead = (keyAt(src, 0, fps) ?: return null).let { if (it < half / 2) 0L else it }
+        val n = b.size; val at = HashMap<Int, Long>()
+        for (k in listOf(1, n / 2, n - 1).distinct().filter { it in 1 until n }) at[k] = b[k] - (keyAt(src, b[k], fps) ?: return null)
+        if (lead == 0L && at.values.all { abs(it) < 3_000 }) return null
+        // not the same everywhere: every piece on its own
+        if (at.isNotEmpty() && at.values.max() - at.values.min() > 3_000) for (k in 1 until n) if (k !in at) at[k] = b[k] - (keyAt(src, b[k], fps) ?: return null)
+        val same = at.values.firstOrNull() ?: 0L
+        val by = b.indices.map { if (it == 0) 0L else at[it] ?: same }
+        val nb = b.indices.map { if (it == 0) 0L else b[it] - by[it] }
+        if (nb.zipWithNext().any { (x, y) -> y <= x }) return null
+        Diag.count("clock.moved"); Diag.note("clock", String.format(Locale.US, "first picture at %d ms · Android reads %d to %d ms later than the file's own time", lead / 1000, by.drop(1).minOrNull()?.div(1000) ?: 0, by.drop(1).maxOrNull()?.div(1000) ?: 0))
+        return Line(nb, lead, by)
+    }
+
+    private fun times(f: String): LongArray? { val ex = MediaExtractor()
+        return try { ex.setDataSource(f)
+            val v = (0 until ex.trackCount).first { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }; ex.selectTrack(v)
+            val l = ArrayList<Long>(4096); while (ex.sampleTime >= 0) { l.add(ex.sampleTime); if (!ex.advance()) break }
+            l.sort(); LongArray(l.size) { l[it] } } catch (_: Throwable) { null } finally { ex.release() } }
+
+    /** A piece's frames against the same frames of the original (times only, nothing decoded). null = all in time. */
+    fun fault(piece: File, want: LongArray, fps: Float): String? {
+        val got = times(piece.path) ?: return "unreadable"; if (got.isEmpty() || want.isEmpty()) return "empty"
+        val w = want.sortedArray(); val half = (500_000 / fps.coerceAtLeast(1f)).toLong()
+        var i = 0; var worst = 0L
+        for (g in got) { val t = g - got[0]
+            while (i + 1 < w.size && abs(w[i + 1] - w[0] - t) <= abs(w[i] - w[0] - t)) i++
+            worst = maxOf(worst, abs(w[i] - w[0] - t)) }
+        if (worst > half) return "a frame ${worst / 1000} ms off"
+        if (w.size - got.size > maxOf(3, w.size / 50)) return "${got.size} of ${w.size} frames"
+        return null
+    }
+}
+
+/** Where a moment of the new file is in the original. */
+object Align {
+    /** ms = original's time minus the new file's; same = that moment is there and nothing else fits better. */
+    class At(val ms: Long, val best: Double, val here: Double, val worst: Double)
+    private const val W = 64; private const val H = 36; private const val RATE = 60
+
+    private suspend fun grab(f: String, ms: Long, len: Long, pre: String, rate: Int): Array<IntArray>? {
+        val out = File(appCtx.cacheDir, "align.mov"); out.delete()
+        try {
+            val r = Ff.run(listOf("-hide_banner", "-nostdin", "-nostats", "-y", "-threads", "2", "-ss", String.format(Locale.US, "%.3f", ms / 1000.0), "-t", String.format(Locale.US, "%.3f", len / 1000.0), "-i", f,
+                "-an", "-sn", "-dn", "-vf", pre + "scale=$W:$H:flags=area,format=gray,fps=$rate:start_time=0", "-c:v", "rawvideo", "-f", "mov", out.path), "align")
+            if (!r.ok) return null
+            val (at, n) = mdat(out) ?: return null; val k = (n / (W * H)).toInt(); if (k < 10) return null
+            val b = ByteArray(k * W * H); java.io.RandomAccessFile(out, "r").use { it.seek(at); it.readFully(b) }
+            return Array(k) { i -> IntArray(W * H) { b[i * W * H + it].toInt() and 255 } }
+        } finally { out.delete() }
+    }
+    /** Where the plain data lies in a .mov (position, length). */
+    internal fun mdat(f: File): Pair<Long, Long>? = java.io.RandomAccessFile(f, "r").use { r -> var p = 0L; val len = r.length()
+        while (p + 8 <= len) { r.seek(p); var n = r.readInt().toLong() and 0xffffffffL; val t = ByteArray(4).also { r.readFully(it) }.toString(Charsets.US_ASCII); var h = 8L
+            if (n == 1L) { n = r.readLong(); h = 16L }
+            if (t == "mdat") return (p + h) to (if (n == 0L) len - p - h else n - h)
+            if (n < 8) return null; p += n }
+        null }
+
+    /**
+     * Compares 1.2 s of both, small and grey, at every shift of up to half a second (sixtieths of a second), both on the
+     * files' own clocks. null = cannot tell (a still picture, or nothing fits). [wide]: up to 8 s either way, coarser.
+     */
+    suspend fun at(src: String, out: String, crop: Crop?, ms: Long, wide: Boolean = false): At? {
+        val rate = if (wide) 15 else RATE; val len = if (wide) 3_000L else 1_200L; val room = minOf(if (wide) 8_000L else 500L, ms)
+        val pre = crop?.let { "crop=${it.w}:${it.h}:${it.x}:${it.y}," } ?: ""
+        val a = grab(out, ms, len, "", rate) ?: return null
+        val s = grab(src, ms - room, len + room + (if (wide) 8_000L else 500L), pre, rate) ?: return null
+        val m = minOf(a.size, (len * rate / 1000).toInt() - 2); val zero = (room * rate / 1000).toInt()
+        val e = ArrayList<Double>()
+        for (k in 0..(s.size - m)) { var sum = 0L; for (i in 0 until m) { val x = s[k + i]; val y = a[i]; for (q in x.indices) { val d = x[q] - y[q]; sum += d * d } }; e.add(sum.toDouble() / m / (W * H)) }
+        if (zero >= e.size) return null
+        val best = e.indices.minByOrNull { e[it] } ?: return null; val eb = e[best].coerceAtLeast(0.05)
+        val r = At(Math.round((best - zero) * 1000.0 / rate), eb, e[zero], e.max())
+        // a still picture fits everywhere; nothing like it anywhere fits nowhere
+        if (r.worst < eb * 1.6 || eb > 400) return null
+        return if (abs(best - zero) <= 1) At(0, eb, r.here, r.worst) else if (r.here < eb * 1.15) null else r
+    }
+}
+
+/** The new file's sound against the original's: is it there, the same, and in time? */
+object Sound {
+    class Look(val places: Int, val wrong: Int, val ms: Long, val text: String)
+    private suspend fun loud(f: String, ms: Long): DoubleArray? {
+        val out = File(appCtx.cacheDir, "sound.mov"); out.delete()
+        try {
+            val r = Ff.run(listOf("-hide_banner", "-nostdin", "-nostats", "-y", "-ss", String.format(Locale.US, "%.3f", ms / 1000.0), "-t", "6", "-i", f, "-vn", "-sn", "-dn", "-map", "0:a:0",
+                "-af", "aresample=8000:async=1:first_pts=0,aformat=sample_fmts=s16:channel_layouts=mono", "-c:a", "pcm_s16le", "-f", "mov", out.path), "sound")
+            if (!r.ok) return null
+            val (at, n) = Align.mdat(out) ?: return DoubleArray(0); val b = ByteArray(n.toInt().coerceAtMost(200_000)); java.io.RandomAccessFile(out, "r").use { it.seek(at); it.readFully(b) }
+            // loudness every 10 ms
+            return DoubleArray(b.size / 160) { i -> var s = 0.0; for (k in 0 until 80) { val o = i * 160 + k * 2; val v = ((b[o + 1].toInt() shl 8) or (b[o].toInt() and 255)).toDouble(); s += v * v }; Math.log10(sqrt(s / 80) + 10) }
+        } finally { out.delete() }
+    }
+    private fun like(a: DoubleArray, b: DoubleArray, lag: Int): Double { var n = 0; var sa = 0.0; var sb = 0.0; var aa = 0.0; var bb = 0.0; var ab = 0.0
+        for (i in a.indices) { val j = i + lag; if (j !in b.indices) continue; n++; sa += a[i]; sb += b[j]; aa += a[i] * a[i]; bb += b[j] * b[j]; ab += a[i] * b[j] }
+        if (n < 100) return 0.0; val va = aa / n - sa * sa / n / n; val vb = bb / n - sb * sb / n / n
+        return if (va < 1e-6 || vb < 1e-6) 0.0 else (ab / n - sa * sb / n / n) / sqrt(va * vb) }
+
+    /** Three places of six seconds. A place says something only when the original's loudness moves there. */
+    suspend fun check(src: String, out: String, durMs: Long): Look? {
+        var said = 0; var wrong = 0; val lags = ArrayList<Long>(); val text = ArrayList<String>()
+        for (ms in (if (durMs < 20_000) listOf(0L) else listOf(durMs / 8, durMs / 2, durMs * 7 / 8 - 6_000)).map { it.coerceAtLeast(0) }.distinct()) {
+            val s = loud(src, ms) ?: continue; val o = loud(out, ms) ?: return Look(1, 1, 0, "cannot be read")
+            if (s.size < 100) continue
+            val m = s.average(); val sd = sqrt(s.sumOf { (it - m) * (it - m) } / s.size); if (sd < 0.08) {
+                // even sound: only gone or not
+                if (m > 1.8 && (o.size < s.size / 2 || o.average() < m - 1.0)) { said++; wrong++; text.add("${ms / 1000}s gone") }; continue }
+            said++
+            val best = (-60..60).maxByOrNull { like(o, s, it) } ?: 0; val c = like(o, s, best)
+            if (c < 0.6 || o.size < s.size * 3 / 4) { wrong++; text.add("${ms / 1000}s not alike (%.2f)".format(Locale.US, c)) }
+            else { lags.add(best * 10L); if (abs(best) > 6) wrong++; text.add("${ms / 1000}s ${best * 10} ms") }
+        }
+        return if (said == 0) null else Look(said, wrong, lags.sorted().getOrElse(lags.size / 2) { 0L }, text.joinToString(" · "))
+    }
+}

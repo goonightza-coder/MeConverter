@@ -278,6 +278,8 @@ class App : Application() {
             Db.unstickQa()
             com.goonightza.meconverter.engine.MeasureJob.ensure(this@App)
             // 3.25: the last measured run of 3.24, which it forgot to remember, is put into the memory once
+            // 3.26: a file whose score was far too low is looked at again once: out of step, or really broken?
+            if (!Prefs.bool("fix326", false)) { Prefs.putBool("fix326", true); try { com.goonightza.meconverter.engine.Quality.lookAgain(); com.goonightza.meconverter.engine.MeasureJob.ensure(this@App) } catch (_: Throwable) {} }
             if (!Prefs.bool("fix325", false)) { Prefs.putBool("fix325", true); try { seedRuns() } catch (_: Throwable) {} }
         }
         Diag.count("app.start")

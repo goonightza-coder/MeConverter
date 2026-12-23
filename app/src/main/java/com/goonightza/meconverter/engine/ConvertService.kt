@@ -214,7 +214,7 @@ class ConvertService : Service() {
                 // quality of finished files, next to the converters (CPU, low thread count)
                 var qa: kotlinx.coroutines.Job? = null
                 // next to the converters: quality only. Pictures (every piece): when nothing is left to convert (3.23)
-                fun startQa(pictures: Boolean = false) { if (qa?.isActive != true && (if (pictures) Db.qaCount() > 0 else Db.qaVmafLeft())) qa = launch(Dispatchers.IO) { Jobs.measuring = Db.qaCount()
+                fun startQa(pictures: Boolean = false) { if (qa?.isActive != true && (pictures || !Quality.warmNow()) && (if (pictures) Db.qaCount() > 0 else Db.qaVmafLeft())) qa = launch(Dispatchers.IO) { Jobs.measuring = Db.qaCount()
                     Quality.drain(pictures = pictures) { id -> Jobs.measuring = Db.qaCount(); Db.get(id)?.let { Originals.mark(it) }; Originals.trySilent(this@ConvertService); Jobs.tick++ }
                     Jobs.measuring = 0 } }
                 val busy = arrayOfNulls<kotlinx.coroutines.Job>(2)

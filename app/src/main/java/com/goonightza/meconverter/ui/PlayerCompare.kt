@@ -142,12 +142,13 @@ private fun ComparePlayer(it: Item, frameMs: Long, onBack: () -> Unit) {
     }
     fun seek(ms: Long, exact: Boolean) {
         val sp = if (exact) SeekParameters.EXACT else SeekParameters.CLOSEST_SYNC
-        a.setSeekParameters(sp); b.setSeekParameters(sp); a.seekTo(ms); b.seekTo(ms); pos = ms
+        a.setSeekParameters(sp); b.setSeekParameters(sp); a.setPlaybackSpeed(1f); a.seekTo(ms); b.seekTo(ms); pos = ms
     }
-    fun play(on: Boolean) { playing = on; if (on) { a.seekTo(b.currentPosition); a.play(); b.play() } else { a.pause(); b.pause(); seek(b.currentPosition, true) } }
+    // 3.26: neither starts before both have their picture (the loop below lets them go together)
+    fun play(on: Boolean) { playing = on; if (on) { if (kotlin.math.abs(a.currentPosition - b.currentPosition) > 40) seek(b.currentPosition, true) } else { a.pause(); b.pause(); seek(b.currentPosition, true) } }
     fun step(d: Int) { play(false); seek((pos + d * frameMs).coerceIn(0, dur), true); Diag.count("compare.step") }
     /** To another place, carrying on as before (playing or paused). */
-    fun jump(ms: Long) { seek(ms.coerceIn(0, (dur - 500).coerceAtLeast(0)), true); if (playing) { a.play(); b.play() } }
+    fun jump(ms: Long) { a.pause(); b.pause(); seek(ms.coerceIn(0, (dur - 500).coerceAtLeast(0)), true) }
     // 3.23: plays by itself as soon as both are ready (6 s at most for the original: a file this phone reads slowly)
     LaunchedEffect(it.id) {
         var w = 0
@@ -156,9 +157,22 @@ private fun ComparePlayer(it: Item, frameMs: Long, onBack: () -> Unit) {
     }
     // keep the two in step while playing
     LaunchedEffect(Unit) {
+        // 3.26: the original catches up or waits by playing a touch faster or slower. It used to jump, and a jump in a file
+        // with a keyframe every 5 s takes so long that it was behind again at once: it stuttered all the way
+        var speed = 1f; var jumped = 0L
         while (true) {
             if (!dragging) { pos = b.currentPosition; dur = b.duration.takeIf { it > 0 } ?: dur }
-            if (playing && kotlin.math.abs(a.currentPosition - b.currentPosition) > 120) a.seekTo(b.currentPosition)
+            if (playing && !dragging) {
+                val ready = a.playbackState == Player.STATE_READY && b.playbackState == Player.STATE_READY
+                val ended = a.playbackState == Player.STATE_ENDED || b.playbackState == Player.STATE_ENDED
+                if (!ready && !ended) { if (a.playWhenReady || b.playWhenReady) { a.pause(); b.pause(); Diag.count("compare.waited") } }
+                else if (!b.playWhenReady || !a.playWhenReady) { if (!ended) { a.play(); b.play() } }
+                else { val gap = b.currentPosition - a.currentPosition
+                    // far apart (the phone was busy): both stop, go to the same place, and start together
+                    if (kotlin.math.abs(gap) > 700 && System.currentTimeMillis() - jumped > 4000) { jumped = System.currentTimeMillis(); Diag.count("compare.jumped"); speed = 1f; a.pause(); b.pause(); seek(b.currentPosition, true) }
+                    else { val s = if (kotlin.math.abs(gap) < 12) 1f else (1f + gap / 1200f).coerceIn(0.85f, 1.15f)
+                        if (kotlin.math.abs(s - speed) > 0.005f) { speed = s; a.setPlaybackSpeed(s) } } }
+            }
             delay(100)
         }
     }

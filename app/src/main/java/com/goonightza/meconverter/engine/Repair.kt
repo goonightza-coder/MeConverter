@@ -23,6 +23,38 @@ import java.util.Locale
  * caller makes the whole video again.
  */
 object Repair {
+    @Volatile private var checkAt: Long? = null
+
+    /**
+     * 3.26: a finished file whose pieces sit a little early or late is put in step: its pieces are copied to where they
+     * belong (seconds, nothing is converted). [late]: places found out of step (ms → original's time minus the file's).
+     */
+    suspend fun retime(ctx: Context, item: Item, q: Db.Qa, st: Quality.QaState, late: Map<Long, Long>, seen: Map<Long, Long>): Db.Qa? {
+        val p = st.plan ?: return null; val n = st.starts.size; val fps = Probe.read(ctx, Uri.fromFile(File(q.src))).fps
+        fun of(ms: Long) = st.starts.indexOfLast { it / 1000 <= ms + 200 }.coerceAtLeast(0)
+        suspend fun look(k: Int): Long? { val a = st.starts[k] / 1000; val e = (st.starts.getOrNull(k + 1)?.div(1000) ?: item.durMs)
+            for (f in listOf(0.5, 0.25, 0.75)) { val at = a + ((e - a) * f).toLong(); if (at + 2000 > e) continue; Align.at(q.src, q.out, p.crop, at)?.let { return it.ms } }; return null }
+        val by = HashMap<Int, Long>(); seen.forEach { (ms, o) -> by[of(ms)] = o }
+        val rest = by.filterKeys { it > 0 }.values
+        val shift: List<Long>
+        if (rest.isNotEmpty() && rest.max() - rest.min() <= 34) {
+            // all the same: the exact amount from the keyframe itself, when it can be read
+            val k = n / 2; val about = rest.sorted()[rest.size / 2] * 1000
+            val exact = Clock.keyAt(q.src, st.starts[k] + about, fps)?.let { it - st.starts[k] }?.takeIf { kotlin.math.abs(it - about) < 20_000 } ?: about
+            shift = List(n) { if (it == 0) 0L else exact }
+        } else { for (k in 1 until n) if (k !in by) look(k)?.let { by[k] = it }
+            var last = 0L; shift = List(n) { k -> if (k == 0) 0L else { by[k]?.let { last = it * 1000 }; last } } }
+        val first = by[0] ?: look(0) ?: 0L
+        // the first piece early: all its frames but the very first come later. Late: it cannot start before the start
+        val lead = if (first > 0) first * 1000 else 0L
+        val put = st.starts.indices.map { if (it == 0) 0L else st.starts[it] + shift[it] }
+        if (put.zipWithNext().any { (x, y) -> y <= x }) return null
+        Diag.note("retime", "first part ${first} ms · others ${shift.drop(1).minOrNull()?.div(1000)} to ${shift.drop(1).maxOrNull()?.div(1000)} ms")
+        checkAt = late.keys.lastOrNull { of(it) > 0 } ?: late.keys.first()
+        val moved = checkAt!! + (shift.getOrElse(of(checkAt!!)) { 0L } / 1000); checkAt = moved
+        return run(ctx, item, q, st, emptySet(), place = put, late = lead)
+    }
+
     /** Where each piece starts in the finished file: number of frames in it and the size of its first one. */
     private class Edges(val counts: List<Int>, val firstSize: List<Int>, val offsetUs: Long, val fps: Double)
 
@@ -64,7 +96,9 @@ object Repair {
      * Repairs q's file. [bad]: faulty pieces (may be empty with [forceTs]: only joined again, the safest way). Returns
      * the measuring entry of the new file, or null when nothing was changed.
      */
-    suspend fun run(ctx: Context, item: Item, q: Db.Qa, st: Quality.QaState, bad: Set<Int>, forceTs: Boolean = false): Db.Qa? {
+    suspend fun run(ctx: Context, item: Item, q: Db.Qa, st: Quality.QaState, bad: Set<Int>, forceTs: Boolean = false,
+                    /** 3.26: where each piece belongs, when that is not where it is (µs), and how much later all but the very first frame come. */
+                    place: List<Long>? = null, late: Long = 0, sound: Boolean = false): Db.Qa? {
         val p = st.plan ?: return null; val n = st.starts.size
         fun no(why: String): Db.Qa? { Diag.count("repair.not_possible"); Diag.note("repair", why); return null }
         val way = st.x["w"]?.split(',')?.let { Fast.Way(it[0], it.getOrNull(1) == "true") } ?: return no("made by an earlier version")
@@ -78,6 +112,7 @@ object Repair {
         try {
             val info = Probe.read(ctx, Uri.parse(item.uri)); val durUs = info.durMs * 1000
             val e = edges(old, st.starts) ?: return no("piece edges not found in the file")
+            val put = place ?: st.starts
             fun len(k: Int) = (st.starts.getOrNull(k + 1) ?: durUs) - st.starts[k]
             val files = ArrayList<File>(); val bounds = ArrayList<Long>()
             fun slot() = File(dir, "piece_%03d.mp4".format(Locale.US, files.size))
@@ -97,25 +132,29 @@ object Repair {
                     }
                     seg.delete()
                     if (!ok) return no("part ${k + 1} came out wrong twice")
-                    files.add(f); bounds.add(st.starts[k]); k++
+                    files.add(f); bounds.add(put[k]); k++
                 } else {
-                    var z = k; while (z + 1 < n && z + 1 !in bad) z++
+                    var z = k; while (z + 1 < n && z + 1 !in bad && put[z + 1] - put[z] == st.starts[z + 1] - st.starts[z]) z++
                     val frames = (k..z).sumOf { e.counts[it] }; val f = slot(); var ok = false
                     // the same keyframe whichever way the file's start is counted
                     for (at in listOf(st.starts[k], st.starts[k] + e.offsetUs).distinct()) {
                         f.delete(); Convert.cut(old.path, at, frames, e.fps.toFloat(), f) ?: continue
                         val (size, got) = first(f); if (size == e.firstSize[k] && got == frames) { ok = true; break } }
                     if (!ok) return no("part ${k + 1}–${z + 1} could not be copied exactly")
-                    files.add(f); bounds.add(st.starts[k]); k = z + 1
+                    files.add(f); bounds.add(put[k]); k = z + 1
                 }
             }
             val oi = Probe.read(ctx, Uri.fromFile(old)); val out = File(dir, "out.mp4")
-            if (!Convert.join(ctx, dir, files.size, bounds, if (oi.aMime != null) old else null, way, Uri.parse(item.uri), out, forceTs = forceTs || com.goonightza.meconverter.core.Prefs.bool("joinTs", false))) return no("join failed")
+            val lead = if (0 in bad) st.x["ld"]?.toLongOrNull() ?: 0L else late
+            val snd = if (sound) Convert.audio(q.src, p, dir, info.aChannels, info.durMs) ?: return no("the sound could not be made") else if (oi.aMime != null) old else null
+            if (!Convert.join(ctx, dir, files.size, bounds, snd, way, Uri.parse(item.uri), out, forceTs = forceTs || com.goonightza.meconverter.core.Prefs.bool("joinTs", false), lead = lead)) return no("join failed")
             files.forEach { it.delete() }
             // the new file is as complete as the old one, plays here, and its new pieces show the right picture in place
             val total = first(out).second; val want = e.counts.sum()
             if (kotlin.math.abs(total - want) > (if (p.fps == null) 0 else 2 * bad.size)) return no("$total frames instead of $want")
             if (Convert.verify(out, info, oi.aMime != null) != "ok") return no("the joined file failed the check")
+            if (place != null) { val x = checkAt ?: 0L; val al = Align.at(q.src, out.path, p.crop, x)
+                if (al == null || kotlin.math.abs(al.ms) >= 25) return no("still ${al?.ms} ms off at ${x / 1000} s") }
             for (b in bad) { val rel = if (len(b) >= 20_000_000) len(b) / 1000 / 2 / 10_000 * 10_000 else 0L; val at = st.starts[b] / 1000 + rel
                 val v = Convert.matchAt(q.src, out.path, at, p.crop)
                 if (v == null || (v < 18.0 && (Quality.score(q.src, out.path, p, info.durMs, emptyList(), at = listOf(at to 2_000L))?.min ?: 0.0) < 30)) return no("part ${b + 1} is not in its place") }
@@ -133,11 +172,11 @@ object Repair {
             Db.save(now.copy(outUri = newUri.toString(), outSize = out.length(), outFp = Probe.fingerprintFile(out, info.durMs), crf = (out.length() * 8 / info.durMs.coerceAtLeast(1)).toInt()))
             val path = if (q.tmp) q.out.also { out.copyTo(File(it), true) } else try { Probe.read(ctx, newUri).path } catch (_: Throwable) { saved.path }
             val seen = st.seen - bad; val joins = st.joins() - bad - bad.map { it + 1 }.toSet()
-            val nq = q.copy(out = path, plan = Quality.QaState(p, st.starts, if (bad.isEmpty()) st.seen else seen, st.vm,
-                st.x - "b" + mapOf("f" to "${(st.x["f"]?.toIntOrNull() ?: 0) + 1}", "js" to (if (forceTs) emptySet() else joins).sorted().joinToString("."))).enc())
+            val nq = q.copy(out = path, plan = Quality.QaState(p, put, if (bad.isEmpty() && place == null) st.seen else if (place != null) emptySet() else seen, if (place != null) "" else st.vm,
+                st.x - "b" + (if (place != null) mapOf("t" to "${(st.x["t"]?.toIntOrNull() ?: 0) + 1}") else if (sound) emptyMap() else mapOf("f" to "${(st.x["f"]?.toIntOrNull() ?: 0) + 1}")) + mapOf( "js" to (if (forceTs) emptySet() else joins).sorted().joinToString("."))).enc())
             Db.putQa(nq)
             val ms = System.currentTimeMillis() - t0
-            Diag.count("repair.done"); Diag.time("repair", ms)
+            Diag.count(if (place != null) "retime.done" else if (sound) "repair.sound" else "repair.done"); Diag.time("repair", ms)
             Diag.note("repair", String.format(Locale.US, "%d of %d parts (%s) in %.1f s · %.1f -> %.1f MB", bad.size, n, bad.sorted().joinToString(",") { "${it + 1}" }, ms / 1000.0, now.outSize / 1e6, out.length() / 1e6))
             return nq
         } catch (x: CancellationException) { throw x }
