@@ -649,6 +649,9 @@ class SmokeTest {
         svc.forEach { Library.enqueueUri(ctx, it, "") }
         val su = add("s.mp4", "svc_share.mp4"); Library.enqueueUri(ctx, su, Over(share = true).enc(), prio = Long.MAX_VALUE / 2)
         rule.runOnUiThread { ConvertService.start(ctx) }
+        try { var qw = 0; while (qw < 40 && Jobs.stage != Stage.ENCODE) { Thread.sleep(200); qw++ }
+            tap("Queue"); shot("05_queue_running"); check("queue: one card with pause and cancel", rule.onAllNodesWithText("Cancel this file").fetchSemanticsNodes().size == 1 && rule.onAllNodesWithText("Pause").fetchSemanticsNodes().size == 1)
+        } catch (e: Throwable) { check("queue while converting", false, e.toString()) }
         var waited = 0
         while (waited < 900) { Thread.sleep(2000); waited += 2; if (!Jobs.running && waited > 6) break }
         val rows = (svc + su).map { Db.byUri(it.toString()) }
@@ -717,7 +720,7 @@ class SmokeTest {
             tap("For good · no undo"); check("compare: deleting for good says so", rule.onAllNodesWithText("Replace · delete original for good").fetchSemanticsNodes().isNotEmpty())
             tap("Play and compare full screen"); var pw = 0
             // 3.23: plays by itself
-            while (pw < 40 && Diag.get("compare.playing") == pl0) { rule.waitForIdle(); Thread.sleep(300); pw++ }
+            while (pw < 40 && Diag.get("compare.playing") == pl0) { rule.mainClock.advanceTimeBy(300); rule.waitForIdle(); Thread.sleep(300); pw++ }
             check("full-screen compare plays by itself", Diag.get("compare.playing") > pl0); shot("08b_full_compare")
             val sp0 = Diag.get("compare.spot"); tap("Worth a look", sub = true); check("compare: goes to a place worth a look", Diag.get("compare.spot") > sp0)
             tap("Sound: new"); check("compare: sound switches", rule.onAllNodesWithText("Sound: original").fetchSemanticsNodes().isNotEmpty())
@@ -732,6 +735,13 @@ class SmokeTest {
         try { val k = rule.onAllNodesWithText("Keep").onLast(); k.performScrollTo(); rule.waitForIdle(); shot("09b_settings_chips")
             val r = k.fetchSemanticsNode().boundsInRoot; check("resolution chips not squeezed", r.width > r.height, "${r.width} x ${r.height}") } catch (e: Throwable) { check("resolution chips", false, e.toString()) }
         tap("Diagnostics"); Thread.sleep(1500); shot("10_diag")
+        // the same screens in Thai (how the text fits)
+        try { rule.onAllNodesWithContentDescription("Back").onLast().performClick(); rule.waitForIdle(); Thread.sleep(500)
+            Prefs.set("lang", "th"); rule.waitForIdle(); Thread.sleep(500); shot("20_settings_th")
+            tap("หน้าหลัก"); shot("21_home_th"); tap("ประวัติ"); shot("22_history_th")
+            rule.onAllNodesWithText("svc_c.mp4", substring = true).onLast().performClick(); rule.waitForIdle(); Thread.sleep(2000); tap("แทนที่ต้นฉบับ"); shot("23_compare_th")
+            tap("เล่นเทียบเต็มจอ"); rule.mainClock.advanceTimeBy(1000); Thread.sleep(3000); rule.mainClock.advanceTimeBy(1000); shot("24_player_th")
+        } catch (e: Throwable) { check("Thai screens", false, e.toString()) } finally { Prefs.set("lang", "en") }
         // last (the app goes to the background): a video owned by another app, converted while the app is not on screen
         val owned = ctx.contentResolver.query(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL), arrayOf(MediaStore.MediaColumns._ID),
             "${MediaStore.MediaColumns.DISPLAY_NAME}=?", arrayOf("owned_o.mp4"), null)?.use { cur2 -> if (cur2.moveToFirst()) android.content.ContentUris.withAppendedId(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL), cur2.getLong(0)) else null }

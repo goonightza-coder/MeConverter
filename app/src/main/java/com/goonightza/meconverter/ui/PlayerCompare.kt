@@ -217,14 +217,15 @@ private fun ComparePlayer(it: Item, frameMs: Long, onBack: () -> Unit) {
                 Box(m.height(44.dp).clip(RoundedCornerShape(999.dp)).background(if (hold) AC else CARD).border(1.dp, if (hold) AC else LINE, RoundedCornerShape(999.dp))
                     .pointerInput(Unit) { detectTapGestures(onPress = { hold = true; Diag.count("compare.hold"); tryAwaitRelease(); hold = false }) }.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
                     Txt(t("กดค้างดูต้นฉบับ", "Hold: original"), 13, if (hold) BG else INK, maxLines = 1) }
-                if (it.outCodec.isNotEmpty() && !muted) Pill(if (newSound) t("เสียง: ไฟล์ใหม่", "Sound: new") else t("เสียง: ต้นฉบับ", "Sound: original"), m) { newSound = !newSound }
-                if (spots.isNotEmpty()) Pill(t("ไปจุดที่ควรดู", "Worth a look") + " (${(spotAt.coerceAtLeast(0)) + 1}/${spots.size})", m) {
-                    spotAt = (spotAt + 1) % spots.size; jump(spots[spotAt]); Diag.count("compare.spot") }
+                if (!muted) Pill(if (newSound) t("เสียง: ไฟล์ใหม่", "Sound: new") else t("เสียง: ต้นฉบับ", "Sound: original"), m) { newSound = !newSound }
             }
-            if (landscape) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) { main(); extra(Modifier) }
+            val look: @Composable (Modifier) -> Unit = { m -> if (spots.isNotEmpty()) Pill(t("ไปจุดที่ควรดู", "Worth a look") + " (${spotAt.coerceAtLeast(0) + 1}/${spots.size})", m) {
+                spotAt = (spotAt + 1) % spots.size; jump(spots[spotAt]); Diag.count("compare.spot") } }
+            if (landscape) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) { main(); extra(Modifier); look(Modifier) }
             else {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) { main() }
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) { extra(Modifier.fillMaxWidth()) }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { extra(Modifier.weight(1f)) }
+                look(Modifier.fillMaxWidth())
             }
         }
     }

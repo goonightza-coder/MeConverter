@@ -144,7 +144,7 @@ fun HomeScreen(act: Act) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Txt(v.name, 14, w = FontWeight.Medium, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
                             if (row == null && isCand && v.isNew) MiniTag(t("ใหม่", "New"), ACBG, AC) }
-                        Txt(if (row != null) "${mb(row.size)} → ${mb(row.outSize)}" else listOfNotNull(res(v.w, v.h), dur(v.durMs), if (!isCand) mb(v.size) else null).joinToString(" · "), 12, MUT, maxLines = 1)
+                        Txt(if (row != null) "${mb(row.size)} → ${mb(row.outSize)}" else listOfNotNull(res(v.w, v.h), dur(v.durMs), if (isCand) "${mb(v.size)} → ~${mb(v.estNew())}" else mb(v.size)).joinToString(" · "), 12, MUT, maxLines = 1)
                     }
                     when {
                         row != null && !picking -> Txt(t("บีบอีกครั้ง", "Convert again"), 12, AC, modifier = Modifier.clip(RoundedCornerShape(8.dp)).border(1.dp, ACLINE, RoundedCornerShape(8.dp))
@@ -152,10 +152,8 @@ fun HomeScreen(act: Act) {
                                 com.goonightza.meconverter.core.Diag.count("again"); Jobs.tick++; withContext(Dispatchers.Main) { act.startQueue() } }; act.go(Scr.Queue) }
                             .padding(horizontal = 8.dp, vertical = 5.dp))
                         row != null -> Txt(t("บีบแล้ว", "Done"), 12, MUT)
-                        isCand -> Column(horizontalAlignment = Alignment.End) {
-                            Txt("−${(v.estSave() * 100 / v.size.coerceAtLeast(1))}%", 14, AC, FontWeight.SemiBold)
-                            Txt("${mb(v.size)} → ~${mb(v.estNew())}", 12, MUT)
-                        }
+                        // the sizes stand under the name (3.23): on the right they left no room for it
+                        isCand -> Txt("−${(v.estSave() * 100 / v.size.coerceAtLeast(1))}%", 14, AC, FontWeight.SemiBold)
                         else -> Txt(t("ไม่คุ้มบีบ", "Not worth it"), 12, MUT)
                     }
                 }

@@ -47,7 +47,7 @@ import java.util.Locale
 
 /** What became of an original, in a word or two. */
 private fun origText(i: Item) = when (i.origTrashed) { 0 -> if (i.mediaId > 0) t("ต้นฉบับยังอยู่", "original kept") else ""
-    1 -> if (com.goonightza.meconverter.engine.Over.dec(i.over).dest() >= com.goonightza.meconverter.engine.Dest.REPLACE_TRASH) t("แทนที่แล้ว · ต้นฉบับในถังขยะ", "replaced · original in the trash") else t("ต้นฉบับในถังขยะ", "original in the trash")
+    1 -> if (com.goonightza.meconverter.engine.Over.dec(i.over).dest() >= com.goonightza.meconverter.engine.Dest.REPLACE_TRASH) t("แทนที่แล้ว (กู้ได้)", "replaced (restorable)") else t("ต้นฉบับในถังขยะ", "original in the trash")
     2, 3 -> t("รอย้ายต้นฉบับ", "original waiting to go"); 4 -> t("แทนที่แล้ว", "replaced"); else -> t("ลบต้นฉบับแล้ว", "original deleted") }
 /** The average quality measured (3.23 on); files from before only have their weakest spot. */
 private fun avgOf(i: Item): Double? = Prefs.string("vavg_${i.id}", "").toDoubleOrNull()?.takeIf { i.vmaf > 0 }
@@ -227,10 +227,10 @@ fun CompareScreen(id: Long, act: Act, onBack: () -> Unit) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.fillMaxWidth().aspectRatio(16f / 10).clip(RoundedCornerShape(18.dp)).background(Color(0xFF24324A))
                 .pointerInput(Unit) { detectHorizontalDragGestures { ch, _ -> pos = (ch.position.x / size.width).coerceIn(0.02f, 0.98f) } }
-                .semantics { contentDescription = t("ภาพเทียบต้นฉบับกับไฟล์ใหม่", "Original and new file compared") }
-                .drawWithContent { drawContent(); if (a != null && b != null) drawLine(INK, Offset(size.width * pos, 0f), Offset(size.width * pos, size.height), 2.dp.toPx()) }) {
+                .semantics { contentDescription = t("ภาพเทียบต้นฉบับกับไฟล์ใหม่", "Original and new file compared") }) {
                 b?.let { bm -> Image(bm.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
                 a?.let { bm -> Image(bm.asImageBitmap(), null, Modifier.fillMaxSize().drawWithContent { clipRect(right = size.width * pos) { this@drawWithContent.drawContent() } }, contentScale = ContentScale.Fit) }
+                if (a != null && b != null) Box(Modifier.fillMaxSize().drawWithContent { drawLine(INK, Offset(size.width * pos, 0f), Offset(size.width * pos, size.height), 2.dp.toPx()) })
                 Box(Modifier.padding(12.dp).clip(RoundedCornerShape(999.dp)).background(BG).padding(horizontal = 10.dp, vertical = 4.dp)) { Txt(t("ต้นฉบับ · ", "Original · ") + mb(it.size), 12) }
                 Box(Modifier.align(Alignment.TopEnd).padding(12.dp).clip(RoundedCornerShape(999.dp)).background(AC).padding(horizontal = 10.dp, vertical = 4.dp)) { Txt(t("ใหม่ · ", "New · ") + mb(it.outSize), 12, BG, FontWeight.SemiBold) }
                 if (it.origTrashed == 0 && here) Row(Modifier.align(Alignment.BottomCenter).padding(12.dp).clip(RoundedCornerShape(999.dp)).background(AC).clickable { act.go(Scr.Full(it.id)) }
@@ -262,12 +262,14 @@ fun CompareScreen(id: Long, act: Act, onBack: () -> Unit) {
             if (it.origTrashed == 0 && here && it.mediaId > 0 && it.outUri.isNotEmpty() && Build.VERSION.SDK_INT >= 30) Card(pad = 14.dp) {
                 Txt(t("ต้นฉบับ ${mb(it.size)} เอายังไงต่อ", "The original, ${mb(it.size)}: what now?"), 15, w = FontWeight.SemiBold)
                 if (checking) Txt(t("กำลังตรวจไฟล์ใหม่ · แทนที่หรือลบได้หลังตรวจเสร็จ", "The new file is being checked · replacing or deleting comes after that"), 12, WARNINK)
-                RadioRow(t("เก็บไว้ทั้งคู่", "Keep both"), t("ไม่ลบอะไร", "Nothing is deleted"), pick == 0) { pick = 0 }
-                if (!checking) {
-                    val can = Orig.canTakePlace(it)
-                    RadioRow(t("แทนที่ต้นฉบับ", "Replace the original"), if (can) t("ไฟล์ใหม่ไปอยู่ที่เดิม ชื่อเดิม", "The new file takes its place and name")
+                val can = Orig.canTakePlace(it)
+                Column {
+                    RadioRow(t("เก็บไว้ทั้งคู่", "Keep both"), t("ไม่ลบอะไร", "Nothing is deleted"), pick == 0) { pick = 0 }
+                    if (!checking) RadioRow(t("แทนที่ต้นฉบับ", "Replace the original"), if (can) t("ไฟล์ใหม่ไปอยู่ที่เดิม ชื่อเดิม", "The new file takes its place and name")
                         else t("ทำไม่ได้: ไฟล์ใหม่อยู่ในโฟลเดอร์ที่เลือกเอง", "Not possible: the new file is in a folder you chose"), pick == 1) { if (can) pick = 1 }
-                    RadioRow(t("ลบต้นฉบับ", "Delete the original"), t("ไฟล์ใหม่อยู่ที่โฟลเดอร์ MeConverter", "The new file stays where it is"), pick == 2) { pick = 2 }
+                    if (!checking) RadioRow(t("ลบต้นฉบับ", "Delete the original"), t("ไฟล์ใหม่อยู่ที่เดิมของมัน ไม่ย้าย", "The new file stays where it is"), pick == 2) { pick = 2 }
+                }
+                if (!checking) {
                     if (pick != 0) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Opt(t("ถังขยะ · กู้ได้ 30 วัน", "Trash · 30 days"), !good, Modifier.weight(1f)) { good = false }
