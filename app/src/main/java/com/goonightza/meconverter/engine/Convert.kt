@@ -408,14 +408,15 @@ object Convert {
         }
         // 3.16: cuts that would not land where Android's reading says (a trimmed original), or a file whose last result
         // did not match its original: made in one pass, no pieces
-        val onePass = job == null && b0.size > 1 && (Prefs.bool("onePass_" + item.uri.hashCode(), false).also { if (it) Diag.count("pieces.one_pass_asked") } ||
+        val asked1 = job == null && b0.size > 1 && (Prefs.bool("onePass_" + item.uri.hashCode(), false).also { if (it) Diag.count("pieces.one_pass_asked") } ||
             (src.isNotEmpty() && !seekMatches(src, b0, info.fps, dir).also { if (!it) Diag.count("pieces.seek_mismatch") }))
-        val srcBytes = if (job == null && !onePass) lastBytes else emptyList()
         // 3.26: the pieces are placed by the file's own time (its edits), not by the raw times Android reads
-        val line = if (job == null && src.isNotEmpty()) try { Clock.line(src, if (onePass) listOf(0L) else b0, info.fps) } catch (e: CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "clock"); null } else null
-        val lead = if (job == null) (line?.lead ?: 0L).also { Prefs.putLong("lead_${item.id}", it) } else Prefs.long("lead_${item.id}", 0)
-        if (line != null) ai.add(t("เวลาในต้นฉบับไม่ตรง · จัดภาพให้ตรงแล้ว", "The original's times were uneven · put in step"))
-        val b = if (onePass) listOf(0L) else line?.b ?: b0; val counts = if (onePass) emptyList() else c0
+        val own = if (job == null && src.isNotEmpty()) try { Clock.line(src, if (asked1) listOf(0L) else b0, info.fps) } catch (e: CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "clock"); null } else null
+        val onePass = asked1 || own?.whole == true
+        val srcBytes = if (job == null && !onePass) lastBytes else emptyList()
+        val lead = if (job == null) (own?.lead ?: 0L).also { Prefs.putLong("lead_${item.id}", it) } else Prefs.long("lead_${item.id}", 0)
+        if (own != null && !own.whole) ai.add(t("เวลาในต้นฉบับไม่ตรง · จัดภาพให้ตรงแล้ว", "The original's times were uneven · put in step"))
+        val b = if (onePass) listOf(0L) else own?.takeIf { !it.whole }?.b ?: b0; val counts = if (onePass) emptyList() else c0
         val frameTimes = if (job == null) lastTimes else LongArray(0)
         val firstOf = IntArray(counts.size + 1).also { a -> counts.forEachIndexed { i, c -> a[i + 1] = a[i] + c } }
         if (job == null && lastOdd) { anyLow = true; Diag.count("vmaf.forced_odd_source") }
@@ -599,7 +600,7 @@ object Convert {
             }
             // speed of each piece (seconds of video per second): fastest vs slowest shows a phone that got hot
             fun cutAsync(i: Int): Deferred<File?> = cuts.computeIfAbsent(i) { async(Dispatchers.IO) {
-                if (i in timeCut) cut(src, b[i], framesIn(src, b[i] + (line?.by?.getOrNull(i) ?: 0L), b[i] + (line?.by?.getOrNull(i) ?: 0L) + len(i)), info.fps, File(dir, "seg_%03d_t.mp4".format(Locale.US, i)))
+                if (i in timeCut) cut(src, b[i], framesIn(src, b[i] + (own?.by?.getOrNull(i) ?: 0L), b[i] + (own?.by?.getOrNull(i) ?: 0L) + len(i)), info.fps, File(dir, "seg_%03d_t.mp4".format(Locale.US, i)))
                 else cut(src, b[i], counts[i], info.fps, File(dir, "seg_%03d.mp4".format(Locale.US, i))) } }
             // the next piece is cut (file copy, CPU) while the chip encodes this one
             fun prefetch(i: Int) { if (n > 1) (0 until n).firstOrNull { it > i && it !in j.done && !cuts.containsKey(it) }?.let { cutAsync(it) } }
@@ -902,7 +903,7 @@ object Convert {
         onStage(Stage.VERIFY, 0.5f, "")
         val wantAudio = plan.audio != "none"
         // where its last picture has to be: the original's last frame, in the file's own time
-        val lastUs = if (frameTimes.isEmpty() || onePass) -1L else frameTimes.max() - (line?.by?.lastOrNull() ?: 0L)
+        val lastUs = if (frameTimes.isEmpty() || onePass) -1L else frameTimes.max() - (own?.by?.lastOrNull() ?: 0L)
         val bySix = Complete.fault(out, lastUs, plan.fps ?: info.fps, plan.w.toDouble() / plan.h.coerceAtLeast(1))
         if (bySix != null) { Diag.count("verify.${bySix.substringBefore(' ')}"); Diag.note("verify", bySix); if (!safe) Care.did("whole")
             return Outcome("failed", t("ไฟล์ใหม่ไม่ครบเหมือนต้นฉบับ · เก็บต้นฉบับไว้", "The new file was not complete like its original · original kept"), again = !safe) }

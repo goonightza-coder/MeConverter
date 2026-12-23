@@ -31,7 +31,7 @@ object Clock {
     }
 
     /** How the pieces have to be placed: their starts in the file's own time, when its first picture is shown, and Android's lead. */
-    class Line(val b: List<Long>, val lead: Long, val by: List<Long>)
+    class Line(val b: List<Long>, val lead: Long, val by: List<Long>, /** parts are left out in the middle: only one pass follows them */ val whole: Boolean = false)
 
     /** null = both readings agree (nearly every file: four short looks). */
     suspend fun line(src: String, b: List<Long>, fps: Float): Line? {
@@ -40,6 +40,7 @@ object Clock {
         val n = b.size; val at = HashMap<Int, Long>()
         for (k in listOf(1, n / 2, n - 1).distinct().filter { it in 1 until n }) at[k] = b[k] - (keyAt(src, b[k], fps) ?: return null)
         if (lead == 0L && at.values.all { abs(it) < 3_000 }) return null
+        if (at.isNotEmpty() && at.values.max() - at.values.min() > 100_000) { Diag.count("clock.edited"); return Line(listOf(0L), lead, listOf(0L), whole = true) }
         // not the same everywhere: every piece on its own
         if (at.isNotEmpty() && at.values.max() - at.values.min() > 3_000) for (k in 1 until n) if (k !in at) at[k] = b[k] - (keyAt(src, b[k], fps) ?: return null)
         val same = at.values.firstOrNull() ?: 0L

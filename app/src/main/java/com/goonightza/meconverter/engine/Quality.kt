@@ -101,9 +101,9 @@ object Quality {
         val spotList = at ?: spots(durMs, pieceStartsMs, places); val offs = LinkedHashMap<Long, Long>()
         for ((st, len) in spotList) {
             suspend fun vm(c: String) = vmAt(st, len, c)
-            var v = vm(chain(0, 0))
-            if (v == null && model.isNotEmpty()) { phoneOk = false; Diag.count("vmaf.phone_model_failed"); return score(src, out, p, durMs, pieceStartsMs, false, legacyRef, mode, at, refOffMs, places, onP) }
-            if (v == null) return null
+            val v0 = vm(chain(0, 0))
+            if (v0 == null && model.isNotEmpty()) { phoneOk = false; Diag.count("vmaf.phone_model_failed"); return score(src, out, p, durMs, pieceStartsMs, false, legacyRef, mode, at, refOffMs, places, onP) }
+            var v: Double = v0 ?: return null
             // frames out of step by one (container time rounding) look like bad quality: check both neighbours once
             // 3.26: first of all, is it the same moment? (3.25 took a few frames early or late for a broken picture)
             if (v < Prefs.quality - 12 && refOffMs == 0L) {
@@ -443,8 +443,8 @@ object Quality {
      * still here: looked at again, and put in step if that was all (3.25 took a shift of a few frames for low quality).
      * The pieces are worked out again the same way as when it was made.
      */
-    suspend fun lookAgain() {
-        for (i in Db.done().filter { it.status == "done" && it.vmaf in 0.5..(Over.dec(it.over).q() - 12.0) && it.origTrashed == 0 && it.outUri.isNotEmpty() && it.durMs > 60_000 }.take(3)) try {
+    suspend fun lookAgain(minMs: Long = 60_000) {
+        for (i in Db.done().filter { it.status == "done" && it.vmaf in 0.5..(Over.dec(it.over).q() - 12.0) && it.origTrashed == 0 && it.outUri.isNotEmpty() && it.durMs > minMs }.take(3)) try {
             val info = Probe.read(appCtx, Uri.parse(i.uri)); val o = Probe.read(appCtx, Uri.parse(i.outUri)); if (info.path.isEmpty() || o.path.isEmpty() || !File(info.path).canRead() || !File(o.path).canRead() || info.hdr != 0) continue
             // cut to its picture (black bars): how is not known any more
             if (kotlin.math.abs(o.dw.toDouble() / o.dh / (info.dw.toDouble() / info.dh) - 1) > 0.02) continue
