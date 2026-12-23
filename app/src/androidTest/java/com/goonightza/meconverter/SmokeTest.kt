@@ -623,9 +623,9 @@ class SmokeTest {
         // the app's memory of a video's earlier runs, with the OnePlus 10T's own numbers of 23/12 (499 / 534 / 571 MB)
         run {
             val R = com.goonightza.meconverter.engine.Runs
-            fun run3(kb: Int, m: Double, a: Double, b: Double, c: Double) = R.Run(kb, kb * 1_000_000L, 720, 93, m, a, mapOf(0L to 99.7, 4_190_000L to a, 4_193_000L to b, 6_710_000L to c))
+            fun run3(kb: Int, m: Double, a: Double, b: Double, c: Double) = com.goonightza.meconverter.engine.Runs.Run(kb, kb * 1_000_000L, 720, 93, m, a, mapOf(0L to 99.7, 4_190_000L to a, 4_193_000L to b, 6_710_000L to c))
             val l = listOf(run3(364, 92.2, 88.2, 90.2, 90.6), run3(400, 92.4, 88.2, 90.1, 91.7), run3(436, 92.7, 88.1, 90.1, 93.0))
-            val back = R.Run.dec(l[1].enc())
+            val back = com.goonightza.meconverter.engine.Runs.Run.dec(l[1].enc())
             val stuck = R.stuck(l, 720)
             check("runs: places that do not answer to more bits are found", stuck == setOf(4_190_000L, 4_193_000L) && back == l[1], "$stuck")
             val ad = R.advice(l, 720, 93)
