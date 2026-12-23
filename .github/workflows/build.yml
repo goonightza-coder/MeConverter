@@ -135,6 +135,8 @@ jobs:
             -color_primaries bt2020 -color_trc arib-std-b67 -colorspace bt2020nc -x265-params "log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc" -tag:v hvc1 -c:a aac -b:a 128k -ac 2 -shortest $T/h.mp4
           # longer videos for pieces and resume (the test makes pieces of 6 s); a keyframe every second, like phone cameras
           clip "testsrc2=size=320x180:rate=30:duration=20" 420 20 1M l.mp4 -g 30
+          # the same clip with another picture from 10 to 15 s (3.24: a finished file whose third piece is not its original's)
+          clip "testsrc2=size=320x180:rate=30:duration=20,negate=enable='between(t,10,14.98)'" 420 20 1M l_alt.mp4 -g 30
           clip "testsrc=size=320x180:rate=30:duration=20" 460 20 1M l2.mp4 -g 30
           clip "testsrc2=size=320x180:rate=30:duration=50" 380 50 600k md.mp4 -g 30
           # a downloaded-style .mp4 in fragments (no index of the whole file at the start)

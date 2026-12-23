@@ -90,6 +90,7 @@ fun QueueScreen(act: Act) {
                 Txt("${(pct * 100).toInt()}%", 22, if (slot == null || Jobs.paused) MUT else AC, FontWeight.Bold)
             }
             Bar(pct, 6.dp, if (slot == null || Jobs.paused) MUT else AC)
+            Heat()
             val made = madeOf(head)
             Txt(mb(head.size) + (if (made > 0) t(" → คาดว่าเหลือ ", " → about ") + mb(made) else "") + (if (Over.dec(head.over).share) t(" · เสร็จแล้วเปิดหน้าส่งต่อ", " · opens the share sheet when done") else ""), 12, MUT)
             // waiting for the charger, a fuller battery or a cooler phone: the user can say "go now"
@@ -165,6 +166,27 @@ fun QueueScreen(act: Act) {
             if (Jobs.slots.any { it.itemId == id }) ConvertService.cancelFile(ctx, id)
             else appScope.launchSafe("queue.cancel") { Work.drop(ctx, id); Db.delete(id); Jobs.tick++ } }) { Txt(t("ยกเลิกไฟล์นี้", "Cancel it"), 14, WARNINK) } },
         dismissButton = { androidx.compose.material3.TextButton(onClick = { askCancel = null }) { Txt(t("ทำต่อ", "Keep going"), 14, SUB) } }) }
+}
+
+/**
+ * How warm the phone is and what the app does about it (3.24). The word is Android's own thermal level, which the app goes
+ * by; the number is the battery's temperature (Android does not tell apps the chip's).
+ */
+@Composable private fun Heat() {
+    val ctx = LocalContext.current
+    var level by remember { mutableIntStateOf(0) }; var deg by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) { while (true) {
+        level = try { (ctx.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager).currentThermalStatus } catch (_: Throwable) { 0 }
+        deg = try { ctx.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))?.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0 } catch (_: Throwable) { 0 }
+        kotlinx.coroutines.delay(4000) } }
+    val (word, does, c) = when {
+        level >= 3 -> Triple(t("ร้อนมาก", "Very hot"), t("หยุดพักรอให้เย็น", "resting until it cools"), RED)
+        level == 2 -> Triple(t("ร้อน", "Hot"), t("บีบทีละชิ้น", "one part at a time"), WARN)
+        level == 1 -> Triple(t("อุ่น", "Warm"), t("พักงานตรวจไว้ก่อน", "checks wait"), androidx.compose.ui.graphics.Color(0xFFFFD166))
+        else -> Triple(t("เครื่องปกติ", "Phone normal"), "", AC) }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Ico(Ic.temp, 16.dp, c); Txt(word, 13, c, FontWeight.SemiBold)
+        Txt(listOfNotNull(if (deg > 0) t("แบต ", "battery ") + String.format(Locale.US, "%.1f°C", deg / 10.0) else null, does.ifEmpty { null }).joinToString(" · ", prefix = "· "), 12, MUT, maxLines = 1) }
 }
 
 private fun waitText() = when (Jobs.waiting) {

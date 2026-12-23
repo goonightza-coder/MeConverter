@@ -82,12 +82,10 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
     // without sound a replace counts only once confirmed for this file
     val destNow = if ((opts.mute || Prefs.muteAll) && !muteOk) minOf(dest, Dest.FOLDER) else dest
     val plan: Plan? = if (i != null && f != null) Planner.make(i, f, opts, target, q = q, maxShort = rs) else null
-    fun est(o: Opts): Long = if (i != null && f != null) Planner.make(i, f, o, target, q = q, maxShort = rs).estBytes else 0
-    fun pct(o: Opts) = plan?.let { p -> val w = est(o); if (w <= 0) 0 else ((1 - p.estBytes.toDouble() / w) * 100).toInt().coerceAtLeast(0) } ?: 0
-    var destOpen by remember { mutableStateOf(false) }; var more by remember { mutableStateOf(false) }
+    var destOpen by remember { mutableStateOf(false) }
     val mutedNow = opts.mute || Prefs.muteAll
 
-    // 3.23: the choices in short lines, what comes out and the button always in sight; the AI's own choices folded away
+    // 3.23: the choices in short lines, what comes out and the button always in sight; the AI's own choices (black bars, 30 fps, noise, sound) are not shown any more (3.24)
     Column(Modifier.fillMaxSize()) {
         Header(t("ก่อนบีบ", "Before converting"), i?.name, onBack)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -95,8 +93,7 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
                 Thumb(uri, Modifier.fillMaxSize(), Color(0xFF1E3A24), 720, 405)
                 // plays in the phone's own video app; coming back finds this screen as it was
                 Box(Modifier.align(Alignment.Center).size(56.dp).clip(RoundedCornerShape(28.dp)).background(AC).clickable(role = androidx.compose.ui.semantics.Role.Button) {
-                    try { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(uri, "video/*").addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
-                    catch (_: Throwable) { act.toast(t("ไม่มีแอปเปิดวิดีโอ", "No app to play videos")) } }
+                    act.play(uri) }
                     .semantics { contentDescription = t("เล่นวิดีโอ", "Play the video") }, contentAlignment = Alignment.Center) { Ico(Ic.play, 24.dp, BG) }
                 i?.let { v -> Box(Modifier.align(Alignment.BottomStart).padding(10.dp).clip(RoundedCornerShape(999.dp)).background(BG).padding(horizontal = 10.dp, vertical = 4.dp)) {
                     Txt(listOfNotNull(f?.let { kindName(it.kind) }, res(v.dw, v.dh), dur(v.durMs)).joinToString(" · "), 12) } }
@@ -111,32 +108,23 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
                         val got = minOf(plan.w, plan.h); if (got < minOf(rs, src)) Txt(t("AI ลดเหลือ ${res(plan.w, plan.h)}", "the AI goes to ${res(plan.w, plan.h)}"), 12, ACINK) }
                     // never larger than the original: "keep" stands for its own size
                     val sel = if (rs >= src) 4320 else rs
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        (listOf(480, 720, 1080, 1440).filter { it < src } + 4320).forEach { v -> Opt(if (v == 4320) t("คงเดิม", "Original") else "${v}p", sel == v) { rs = v } } }
+                    // the original's own size stands as a number with "original" under it; the others show what they come to
+                    val l = listOf(480, 720, 1080, 1440).filter { it < src } + 4320
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        l.forEach { v -> Opt2(if (v == 4320) res(i.dw, i.dh) ?: "${src}p" else "${v}p",
+                            if (v == 4320) t("คงเดิม", "Original") else "~" + mb(Planner.make(i, f, opts, target, q = q, maxShort = v).estBytes), sel == v, if (l.size > 1) Modifier.weight(1f) else Modifier.width(96.dp)) { rs = v } } }
                     Divider1()
                     QualityPicker(q) { q = it }
-                    if (i.aMime != null) { Divider1(); SwitchRow(t("ตัดเสียงออก", "Leave the sound out"), "", mutedNow) { opts = opts.copy(mute = it) } }
+                    // how much smaller without sound, told before and after switching
+                    val muteSaves = if (i.aMime == null) 0 else { val a = Planner.make(i, f, opts.copy(mute = false), target, q = q, maxShort = rs, ignoreMuteAll = true).estBytes; val b = Planner.make(i, f, opts.copy(mute = true), target, q = q, maxShort = rs).estBytes
+                        ((1 - b.toDouble() / a.coerceAtLeast(1)) * 100).toInt().coerceAtLeast(0) }
+                    if (i.aMime != null) { Divider1(); SwitchRow(t("ตัดเสียงออก", "Leave the sound out"), "", mutedNow, "−${muteSaves}%") { opts = opts.copy(mute = it) } }
                     Divider1()
                     GoRow(t("เมื่อบีบเสร็จ", "When it is done"), when (destNow) { Dest.FOLDER -> t("เก็บทั้งคู่ · โฟลเดอร์ที่เลือก", "Keep both · your folder"); Dest.REPLACE_TRASH -> t("แทนที่ · ต้นฉบับไปถังขยะ", "Replace · original to the trash")
                         Dest.REPLACE_DELETE -> t("แทนที่ · ลบต้นฉบับถาวร", "Replace · original deleted for good"); else -> t("เก็บไว้ทั้งคู่", "Both are kept") }, arrow = if (destOpen) Ic.up else Ic.down) { destOpen = !destOpen }
                     if (destOpen) DestPicker(destNow, muted = mutedNow, onFolder = { act.pickFolder() }) { d, ok ->
                         if (ok) { muteOk = true; dest = d }
                         else if (d == Dest.REPLACE_DELETE && dest != d) askDel = true else { dest = d; if (d == Dest.FOLDER && Prefs.tree.isEmpty()) act.pickFolder() } }
-                    Divider1()
-                    GoRow(t("ตัวเลือกเพิ่มเติม", "More options"), if (more) "" else t("AI เลือกให้แล้ว", "The AI has chosen"), arrow = if (more) Ic.up else Ic.down) { more = !more }
-                    if (more) {
-                        if (f.crop != null) SwitchRow(t("ตัดขอบดำ", "Cut black bars"), "", opts.crop, "−${pct(opts.copy(crop = false))}%") { opts = opts.copy(crop = it) }
-                        if (i.fps > 32 && i.fps < 100 && f.kind != "action") SwitchRow(t("ลดเป็น 30fps", "Lower to 30 fps"), t("ภาพไม่ได้เคลื่อนไหวเร็ว", "Motion isn't fast"), opts.fps, "−${pct(opts.copy(fps = false))}%") { opts = opts.copy(fps = it) }
-                        if (f.noise >= 2.5 && i.hdr == 0) SwitchRow(t("ลด noise", "Noise filter"), t("ทำพร้อมการย่อภาพ แทบไม่เพิ่มเวลา", "Done while resizing: almost no extra time"), opts.denoise, "−${pct(opts.copy(denoise = false))}%") { opts = opts.copy(denoise = it) }
-                        if (i.aMime != null && !mutedNow) SwitchRow(t("บีบเสียงใหม่", "Re-encode sound"), if (plan.audio == "copy") t("เก็บเสียงเดิม", "Keeps the original sound") else "${plan.audio.uppercase()} ${plan.aKbps} kbps", opts.audio, "−${pct(opts.copy(audio = false))}%") { opts = opts.copy(audio = it) }
-                        Txt(buildString {
-                            append(t("ต้นฉบับ: ", "Original: ") + "${i.codecName} · ${i.fps.toInt()} fps · " + String.format(Locale.US, "BPP %.3f", i.bppH264) + (if (i.hdr != 0) " · HDR" else ""))
-                            append(t("\nไฟล์ใหม่: ", "\nNew file: ") + "${Caps.name(plan.codec)} · ${plan.vBps / 1000} kbps")
-                            if (i.fps >= 100) append(t(" · คง fps เดิม (slow motion)", " · frame rate kept (slow motion)"))
-                            else if (i.fps > 32 && f.kind == "action" && plan.fps == null) append(t(" · คง ${i.fps.toInt()}fps เพราะเคลื่อนไหวเร็ว", " · ${i.fps.toInt()} fps kept for fast motion"))
-                            if (plan.hdr == "keep") append(t(" · คง HDR", " · HDR kept")) else if (plan.hdr == "sdr") append(t(" · HDR → ภาพปกติ", " · HDR → normal"))
-                        }, 12, MUT)
-                    }
                 }
                 if (askDel) androidx.compose.material3.AlertDialog(onDismissRequest = { askDel = false }, containerColor = CARD,
                     title = { Txt(t("ลบต้นฉบับถาวร?", "Delete the original for good?"), 17, w = FontWeight.SemiBold) },
@@ -149,6 +137,7 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
         }
         if (i != null && f != null && plan != null) BottomBar {
             before?.let { b -> Txt(t("เคยบีบไฟล์นี้แล้ว (${mb(b.outSize)}) · กดบีบจะทำใหม่อีกไฟล์", "Converted before (${mb(b.outSize)}) · converting makes another file"), 12, ACINK) }
+            SpaceWarning(plan.estBytes * 3)
             plan.skip?.let { Txt(t("ไม่แนะนำให้บีบ: ", "Not worth converting: ") + it, 13, WARNINK) }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Txt("${mb(i.size)} → " + t("คาดว่าเหลือ", "about"), 13, MUT); Txt(mb(plan.estBytes), 20, INK, FontWeight.Bold, Modifier.weight(1f))

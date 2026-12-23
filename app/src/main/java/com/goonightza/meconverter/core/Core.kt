@@ -224,7 +224,10 @@ object Diag {
             sb.appendLine("  " + SimpleDateFormat("dd/MM HH:mm", Locale.US).format(Date(k.removePrefix("n.exit_").toLongOrNull() ?: 0)) + " $v")
         }
         // crash reports of this and the previous version only (older ones were fixed since)
-        val cr = CrashLog.recent().filter { c -> c.lines().firstOrNull()?.substringAfterLast("· ")?.trim()?.toDoubleOrNull()?.let { it >= (BuildConfig.VERSION_NAME.toDoubleOrNull() ?: 0.0) - 0.15 } ?: true }
+        // versions compared part by part (as a number 3.8 looked newer than 3.23, so its crash stayed in every report)
+        fun num(v: String) = v.trim().split('.').mapNotNull { it.toIntOrNull() }.let { if (it.size < 2) null else it[0] * 1000 + it[1] }
+        val me = num(BuildConfig.VERSION_NAME) ?: 0
+        val cr = CrashLog.recent().filter { c -> num(c.lines().firstOrNull()?.substringAfterLast("· ") ?: "")?.let { it >= me - 1 } ?: true }
         sb.appendLine("crash reports: ${cr.size}"); cr.forEach { sb.appendLine(it); sb.appendLine("--") }
         return sb.toString()
     }
@@ -243,6 +246,8 @@ class App : Application() {
         // 3.0 raised 720p bits by 19 % because of one odd measured spot (by eye: hard to tell apart): back to 0.37 once
         // 3.23: the standard target is 92 (was 93); a target chosen by hand (90, 95) stays. No size limit when sharing any more
         if (!Prefs.bool("fix323", false)) { if (Prefs.quality == 93) Prefs.set("quality", 92); if (Prefs.shareMax != 0L) Prefs.set("shareMax", 0L); Prefs.putBool("fix323", true) }
+        // 3.24: the bits 3.22–3.23 had added for 720p without better quality are taken back once, and the next 3 files measured
+        if (!Prefs.bool("fix324", false)) { if (Prefs.long("k3_general_720", 1000) in 181..260) Prefs.putLong("k3_general_720", 180); Prefs.putInt("verifyLeft", 3); Prefs.putBool("fix324", true) }
         if (!Prefs.bool("fix321", false)) { Prefs.putInt("verifyLeft", 3); Prefs.putBool("fix321", true) }
         if (!Prefs.bool("fix316", false)) { if (Prefs.long("k3_general_720", 1000) in 231..299) Prefs.putLong("k3_general_720", 220); Prefs.putBool("fix316", true) }
         if (!Prefs.bool("fix312", false)) { Prefs.putInt("lanesFail", 0); Prefs.putBool("fix312", true) }

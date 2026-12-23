@@ -22,6 +22,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.goonightza.meconverter.core.Db
@@ -116,15 +118,21 @@ fun HomeScreen(act: Act) {
                     MiniChip(t("เคยบีบ ${Library.done.size}", "Done ${Library.done.size}"), tab == 1) { tab = 1; more = false; endPick() }
                     MiniChip(t("ทั้งหมด ${all.size}", "All ${all.size}"), tab == 2) { tab = 2; more = false }
                     Spacer(Modifier.weight(1f))
-                    Row(Modifier.clip(RoundedCornerShape(8.dp)).border(1.dp, if (sortOpen) AC else LINE, RoundedCornerShape(8.dp)).clickable(role = Role.Button) { sortOpen = !sortOpen }
-                        .padding(horizontal = 7.dp, vertical = 5.dp)) { Txt("⇅ " + sortName(sort, true), 12, if (sortOpen) AC else INK, maxLines = 1) }
-                }
-                if (sortOpen) Column(Modifier.fillMaxWidth().padding(start = 120.dp, end = 16.dp, top = 6.dp).clip(RoundedCornerShape(10.dp)).background(CARD).border(1.dp, LINE, RoundedCornerShape(10.dp))) {
-                    listOf("save", "size", "new", "old", "long").forEach { k ->
-                        Txt((if (k == sort) "✓ " else "   ") + sortName(k, false), 13, if (k == sort) AC else SUB,
-                            modifier = Modifier.fillMaxWidth().clickable { sort = k; Prefs.putString("homeSort", k); sortOpen = false }.padding(horizontal = 12.dp, vertical = 9.dp)) }
-                    Divider1()
-                    Txt("   " + t("เลือกวิดีโอเองจากแกลเลอรี…", "Pick a video from the gallery…"), 13, AC, modifier = Modifier.fillMaxWidth().clickable { sortOpen = false; act.pickVideo() }.padding(horizontal = 12.dp, vertical = 11.dp))
+                    // the menu lies over the list (3.24; it was part of the list and pushed every video down)
+                    Box {
+                        Box(Modifier.size(40.dp, 34.dp).clip(RoundedCornerShape(8.dp)).border(1.dp, if (sortOpen) AC else LINE, RoundedCornerShape(8.dp)).clickable(role = Role.Button) { sortOpen = !sortOpen }
+                            .semantics { contentDescription = t("เรียงลำดับ", "Sort") }, contentAlignment = Alignment.Center) { Ico(Ic.sort, 18.dp, if (sortOpen) AC else INK) }
+                        if (sortOpen) androidx.compose.ui.window.Popup(alignment = Alignment.TopEnd, offset = androidx.compose.ui.unit.IntOffset(0, with(androidx.compose.ui.platform.LocalDensity.current) { 40.dp.roundToPx() }),
+                            onDismissRequest = { sortOpen = false }, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
+                            Column(Modifier.width(250.dp).clip(RoundedCornerShape(12.dp)).background(CARD).border(1.dp, LINE, RoundedCornerShape(12.dp)).padding(vertical = 4.dp)) {
+                                listOf("save", "size", "new", "old", "long").forEach { k ->
+                                    Txt((if (k == sort) "✓ " else "    ") + sortName(k), 14, if (k == sort) AC else SUB,
+                                        modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { sort = k; Prefs.putString("homeSort", k); sortOpen = false }.padding(horizontal = 14.dp, vertical = 11.dp)) }
+                                Divider1()
+                                Txt("    " + t("เลือกวิดีโอเองจากแกลเลอรี…", "Pick a video from the gallery…"), 14, AC, modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { sortOpen = false; act.pickVideo() }.padding(horizontal = 14.dp, vertical = 11.dp))
+                            }
+                        }
+                    }
                 }
             }
             if (shown.isEmpty() && !Library.scanning) item {
@@ -139,7 +147,8 @@ fun HomeScreen(act: Act) {
                         onLongClick = { if (!picking && canPick(v)) startPick(v.id) }).padding(horizontal = 20.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (picking) { if (canPick(v)) Tick(on) else Spacer(Modifier.width(22.dp)) }
-                    Thumb(v.uri, Modifier.size(64.dp, 48.dp))
+                    // the picture plays the video; the rest of the row opens it. While ticking, the picture ticks too
+                    PlayThumb(v.uri, Modifier.size(64.dp, 48.dp), mark = !picking) { if (picking) flip() else act.play(if (row != null && row.origTrashed != 0 && row.outUri.isNotEmpty()) android.net.Uri.parse(row.outUri) else v.uri) }
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Txt(v.name, 14, w = FontWeight.Medium, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
@@ -164,6 +173,8 @@ fun HomeScreen(act: Act) {
         }
         if (cand.isNotEmpty() || picking) BottomBar {
             val sel = all.filter { it.id in picked }
+            // 3.24: said before anything starts, not when the storage is full half-way
+            if (askAll || sel.isNotEmpty()) SpaceWarning((if (askAll) cand else sel).let { l -> l.sumOf { it.estNew() } + (l.maxOfOrNull { it.estNew() } ?: 0L) * 2 })
             when {
                 picking && sel.isEmpty() -> { Txt(t("ติ๊กวิดีโอที่ต้องการ", "Tick the videos you want"), 13, MUT)
                     Ghost(t("เลือกทั้งหมด", "Select all"), modifier = Modifier.fillMaxWidth()) { picked = shown.filter { canPick(it) }.map { it.id }.toSet() } }
@@ -173,15 +184,16 @@ fun HomeScreen(act: Act) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Ghost(t("ยกเลิก", "Cancel"), modifier = Modifier.weight(1f)) { askAll = false }
                         Primary(t("เริ่มบีบ", "Start"), Ic.bolt, modifier = Modifier.weight(1f)) { convert(cand) } } }
-                else -> Primary(t("บีบทั้งหมด ${cand.size} ไฟล์", "Convert all ${cand.size}"), Ic.bolt, enabled = !Library.scanning) { askAll = true }
+                else -> { Txt(t("${cand.size} ไฟล์ · ใช้เวลา ${hours(Library.estMs(cand))}", "${cand.size} videos · ${hours(Library.estMs(cand))}"), 13, SUB)
+                    Primary(t("บีบทั้งหมด ${cand.size} ไฟล์", "Convert all ${cand.size}"), Ic.bolt, enabled = !Library.scanning) { askAll = true } }
             }
         }
     }
 }
 
-private fun sortName(k: String, short: Boolean) = when (k) {
+private fun sortName(k: String) = when (k) {
     "size" -> t("ใหญ่สุด", "Largest"); "new" -> t("ใหม่สุด", "Newest"); "old" -> t("เก่าสุด", "Oldest"); "long" -> t("ยาวสุด", "Longest")
-    else -> if (short) t("คุ้มสุด", "Best") else t("คุ้มที่สุด (ลดได้มากสุด)", "Biggest saving")
+    else -> t("คุ้มที่สุด (ลดได้มากสุด)", "Biggest saving")
 }
 
 @Composable fun MiniChip(text: String, on: Boolean, onClick: () -> Unit) =
@@ -191,3 +203,9 @@ private fun sortName(k: String, short: Boolean) = when (k) {
 @Composable fun MiniTag(text: String, bg: Color, fg: Color) = Txt(text, 11, fg, maxLines = 1, modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(bg).padding(horizontal = 6.dp, vertical = 1.dp))
 
 fun res(w: Int, h: Int): String? { val s = minOf(w, h); return when { s <= 0 -> null; s >= 2000 -> "4K"; s >= 1400 -> "1440p"; s >= 1000 -> "1080p"; s >= 700 -> "720p"; else -> "${s}p" } }
+
+/** Shown when the new files (and the work on the largest one) may not fit on the phone. */
+@Composable fun SpaceWarning(need: Long) {
+    val free = androidx.compose.runtime.remember(need) { com.goonightza.meconverter.engine.Convert.freeBytes(android.os.Environment.getExternalStorageDirectory()) }
+    if (need + 500_000_000L > free) Txt(t("⚠ พื้นที่อาจไม่พอ: ต้องใช้ราว ${mb(need)} ว่าง ${mb(free)}", "⚠ Storage may run out: about ${mb(need)} needed, ${mb(free)} free"), 13, WARNINK)
+}

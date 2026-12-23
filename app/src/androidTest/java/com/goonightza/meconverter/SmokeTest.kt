@@ -331,6 +331,13 @@ class SmokeTest {
         if (o4.status == "done") { val oi = Probe.read(ctx, Uri.parse(o4.outUri)); val si = Probe.read(ctx, u4)
             check("made-again file has the full length", kotlin.math.abs(oi.durMs - si.durMs) <= 700, "${oi.durMs} vs ${si.durMs}") }
         com.goonightza.meconverter.core.Prefs.putBool("tunedOk", tunedBefore)
+        // 3.24: a piece of an odd size is looked at before joining; one found faulty is made again alone
+        run { val f0 = Diag.get("odd.faulty"); Learn.lanesOverride = 2; Convert.testOddPiece = 2
+            val (ido, uo) = row("l3.mp4", "test_l3_odd.mp4")
+            run { val i6 = Probe.read(ctx, uo); val fp = Probe.fingerprint(ctx, uo, i6.size, i6.durMs); var g = 0; while (g++ < 5) { val d = Db.doneFor(fp) ?: break; Db.save(d.copy(fp = "old_" + d.fp)) } }
+            val oo = runBlocking { Convert.run(ctx, Db.get(ido)!!) }; store(ido, oo); Convert.testOddPiece = null; Learn.lanesOverride = 1
+            val fr = if (oo.status == "done") frames(Probe.read(ctx, Uri.parse(oo.outUri)).path).substringBefore(' ') else "?"
+            check("odd piece made again before joining, every frame kept", oo.status == "done" && Diag.get("odd.faulty") == f0 + 1 && fr == frames(Probe.read(ctx, uo).path).substringBefore(' '), "${oo.status} ${oo.reason} · looked ${Diag.get("odd.looked")} · frames $fr") }
         // a part of the original that is itself too long (frames an editing app cut off, 2.6 on the OnePlus 10T): cut again
         // by time and made again with the same settings, and the encoder is not blamed
         val ct0 = Diag.get("piece.cut_by_time"); val way0 = Diag.get("encode.next_way")
@@ -586,6 +593,56 @@ class SmokeTest {
                 "queued ${q != null} · ${Prefs.string("ai_${it0.id}", "")}")
             q?.let { Db.delete(it.id) }
         }
+        // 3.24: a finished file with one wrong piece (its original differs from 10 to 15 s) gets that piece only: found by the
+        // picture check, and by the quality measuring. Every frame, the sound and the name stay; the rest is not touched
+        for (viaVmaf in listOf(false, true)) try {
+            val l0 = Db.done().firstOrNull { it.name == "test_l.mp4" && it.outUri.isNotEmpty() } ?: Db.done().first { it.name.startsWith("test_l3") && it.outUri.isNotEmpty() }
+            val good = Probe.read(ctx, Uri.parse(l0.outUri)).path; val name = if (viaVmaf) "fixv_mc.mp4" else "fixp_mc.mp4"
+            val alt = add("l_alt.mp4", if (viaVmaf) "fixv.mp4" else "fixp.mp4")
+            val cv = ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, name); put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4"); put(MediaStore.MediaColumns.RELATIVE_PATH, "Movies/MeConverter/") }
+            val outU = ctx.contentResolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), cv)!!
+            ctx.contentResolver.openOutputStream(outU)!!.use { o -> File(good).inputStream().use { it.copyTo(o) } }; Thread.sleep(2500)
+            val ai = Probe.read(ctx, alt); val oi = Probe.read(ctx, outU)
+            val pl = Planner.make(ai, null).copy(w = oi.dw, h = oi.dh, fps = null, crop = null, denoise = 0f, hdr = "", target = 0)
+            val way = com.goonightza.meconverter.engine.Fast.ways(pl.codec).first()
+            val id = Db.save(Item(mediaId = ai.mediaId, uri = alt.toString(), name = ai.name, relPath = ai.relPath, size = ai.size, durMs = ai.durMs, status = "done", fp = "fix$viaVmaf", outUri = outU.toString(), outSize = oi.size, vmaf = -1.0, outW = oi.dw, outH = oi.dh, ts = System.currentTimeMillis()))
+            val st = Quality.QaState(pl, listOf(0L, 5_000_000L, 10_000_000L, 15_000_000L), emptySet(), if (viaVmaf) "" else "v91.00", mapOf("w" to "${way.mime},${way.tuned}", "c" to "150,150,150,150", "kb" to "400"))
+            Db.putQa(Db.Qa(id, st.enc(), ai.path, oi.path, false))
+            val r0 = Diag.get("repair.done"); val t0 = System.currentTimeMillis()
+            runBlocking { Quality.drain(gated = false) { } }
+            val row = Db.get(id)!!; val ni = Probe.read(ctx, Uri.parse(row.outUri))
+            val vm = runBlocking { Ff.run(listOf("-hide_banner", "-nostdin", "-i", ni.path, "-i", ai.path, "-lavfi", "[0:v]scale=320:180,setpts=PTS-STARTPTS[a];[1:v]scale=320:180,setpts=PTS-STARTPTS[b];[a][b]libvmaf", "-f", "null", "-"), "test") }.vmaf ?: 0.0
+            val was = runBlocking { Ff.run(listOf("-hide_banner", "-nostdin", "-i", good, "-i", ai.path, "-lavfi", "[0:v]scale=320:180,setpts=PTS-STARTPTS[a];[1:v]scale=320:180,setpts=PTS-STARTPTS[b];[a][b]libvmaf", "-f", "null", "-"), "test") }.vmaf ?: 0.0
+            check("repair (${if (viaVmaf) "found by VMAF" else "found by the picture check"}): one piece, everything else stays", Diag.get("repair.done") == r0 + 1 && row.status == "done" && row.outUri != outU.toString() && Db.qaCount() == 0 && Db.queued().isEmpty() &&
+                frames(ni.path).substringBefore(' ') == frames(good).substringBefore(' ') && ni.aMime != null && kotlin.math.abs(ni.durMs - oi.durMs) < 100 && ni.name == name && vm > was + 5 && vm > 80 && !Originals.isTrashed(ctx, alt) && com.goonightza.meconverter.engine.Ai.of(id).contains("Repaired only"),
+                "${Diag.noteOf("repair")} · VMAF ${f1(was)} -> ${f1(vm)} · frames ${frames(ni.path)} of ${frames(good)} · ${ni.aMime} · ${ni.durMs} vs ${oi.durMs} ms · ${ni.name} · quality ${row.vmaf} · ${System.currentTimeMillis() - t0} ms · ${Diag.noteOf("pic.found")}")
+            val gone = try { ctx.contentResolver.openFileDescriptor(outU, "r")?.use { true } ?: false } catch (_: Throwable) { false }
+            check("repair: the file with the wrong piece is gone, no copy left", !gone)
+            Db.hide(listOf(id))
+        } catch (e: Throwable) { check("repair", false, e.toString()); Db.qaRows().forEach { Db.deleteQa(it.itemId) } }
+        // the app's memory of a video's earlier runs, with the OnePlus 10T's own numbers of 23/12 (499 / 534 / 571 MB)
+        run {
+            val R = com.goonightza.meconverter.engine.Runs
+            fun run3(kb: Int, m: Double, a: Double, b: Double, c: Double) = R.Run(kb, kb * 1_000_000L, 720, 93, m, a, mapOf(0L to 99.7, 4_190_000L to a, 4_193_000L to b, 6_710_000L to c))
+            val l = listOf(run3(364, 92.2, 88.2, 90.2, 90.6), run3(400, 92.4, 88.2, 90.1, 91.7), run3(436, 92.7, 88.1, 90.1, 93.0))
+            val back = R.Run.dec(l[1].enc())
+            val stuck = R.stuck(l, 720)
+            check("runs: places that do not answer to more bits are found", stuck == setOf(4_190_000L, 4_193_000L) && back == l[1], "$stuck")
+            val ad = R.advice(l, 720, 93)
+            check("runs: made again, the video starts from the smallest run that was good enough", ad?.kbps == 364, "$ad")
+            val ng = R.advice(listOf(run3(400, 88.0, 80.0, 81.0, 82.0), run3(520, 88.2, 80.0, 81.0, 82.5)), 720, 93)
+            check("runs: more bits without gain are taken back", ng?.kbps == 400 && ng.noGain, "$ng")
+            val up = R.advice(listOf(run3(300, 86.0, 80.0, 81.0, 82.0)), 720, 93); check("runs: below the target asks for more, another size is not mixed in", up != null && up.kbps in 301..360 && R.advice(l, 480, 93) == null, "$up")
+            val k0 = Prefs.long("k3_action_720", 1000); val n0 = Prefs.int("k3n_action_720", 0)
+            Prefs.putLong("k3_action_720", 200); Prefs.putInt("k3n_action_720", 9)
+            val same = Learn.update("action", 720, 0.2, 92.4, 93.0); val more = Learn.update("action", 720, 0.2, 88.0, 93.0)
+            check("learning: close enough stays, clearly short asks for more", same == 0.2 && more > 0.2, "$same $more"); Prefs.putLong("k3_action_720", k0); Prefs.putInt("k3n_action_720", n0)
+            val starts = (0 until 70).map { it * 119_830L }; val s4 = Quality.spots(8_388_000, starts, 4).map { it.first }; val s8 = Quality.spots(8_388_000, starts, 8).map { it.first }
+            check("measured places lie apart, all over the film", s4.size == 4 && s8.size == 8 && s8.zipWithNext().all { (a, b) -> b - a > 600_000 }, "$s4 · $s8")
+            val O = com.goonightza.meconverter.engine.Odd
+            val am = (0 until 12).associateWith { 400 to 500 } + (13 to (423 to 725)) + (5 to (350 to 370))
+            check("a piece of an odd size stands out, its neighbour in time is looked at", O.sizes(am) == setOf(13) && O.together(setOf(12), mapOf(12 to 100L..200L, 13 to 110L..210L, 14 to 205L..300L)) == setOf(13), "${O.sizes(am)}")
+        }
         // bits shared by how hard each part is: nothing before three measured, the total stays, learned from what was needed
         run {
             val S = com.goonightza.meconverter.engine.Scene; val keepXx = Prefs.long("sc_src_xx", 0); val keepXy = Prefs.long("sc_src_xy", 0); val keepN = Prefs.int("sc_src_n", 0)
@@ -651,6 +708,7 @@ class SmokeTest {
         rule.runOnUiThread { ConvertService.start(ctx) }
         try { var qw = 0; while (qw < 40 && Jobs.stage != Stage.ENCODE) { Thread.sleep(200); qw++ }
             tap("Queue"); shot("05_queue_running"); check("queue: one card with pause and cancel", rule.onAllNodesWithText("Cancel this file").fetchSemanticsNodes().size == 1 && rule.onAllNodesWithText("Pause").fetchSemanticsNodes().size == 1)
+            check("queue: how warm the phone is", rule.onAllNodesWithText("Phone normal").fetchSemanticsNodes().isNotEmpty() && rule.onAllNodesWithText("°C", substring = true).fetchSemanticsNodes().isNotEmpty())
         } catch (e: Throwable) { check("queue while converting", false, e.toString()) }
         var waited = 0
         while (waited < 900) { Thread.sleep(2000); waited += 2; if (!Jobs.running && waited > 6) break }
@@ -681,6 +739,13 @@ class SmokeTest {
         tap("Home"); shot("05_home_new")
         // Home (3.23): several videos picked at once; "all" asks first; the analysis screen's button and quality number
         try {
+            check("home: time for everything told before asking", rule.onAllNodesWithText("videos · ~", substring = true).fetchSemanticsNodes().isNotEmpty())
+            fun rowTop() = rule.onAllNodesWithText("new_video.mp4").onLast().fetchSemanticsNode().boundsInRoot.top
+            val top0 = rowTop(); rule.onAllNodesWithContentDescription("Sort").onLast().performClick(); rule.waitForIdle(); Thread.sleep(500)
+            try { InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()?.let { b -> File(out, "05f_home_sort.png").outputStream().use { o -> b.compress(Bitmap.CompressFormat.PNG, 100, o) } } } catch (_: Throwable) {}
+            check("home: sort menu lies over the list", rule.onAllNodesWithText("Newest", substring = true).fetchSemanticsNodes().isNotEmpty() && rowTop() == top0, "row at $top0 then ${rowTop()}")
+            rule.onAllNodesWithText("Biggest saving", substring = true).onLast().performClick(); rule.waitForIdle(); Thread.sleep(400)
+            check("home: every picture can be played", rule.onAllNodesWithContentDescription("Play the video").fetchSemanticsNodes().isNotEmpty())
             tap("Select"); check("home: pick mode", rule.onAllNodesWithText("Select all").fetchSemanticsNodes().isNotEmpty())
             tap("Select all"); shot("05b_home_pick")
             check("home: picked files counted", rule.onAllNodesWithText("selected", substring = true).fetchSemanticsNodes().isNotEmpty())
@@ -694,7 +759,9 @@ class SmokeTest {
             check("analysis: button in sight without scrolling", rule.onAllNodesWithText("Convert this video").fetchSemanticsNodes().firstOrNull()?.let { n -> n.boundsInRoot.height > 10 && n.boundsInRoot.bottom <= n.root!!.semanticsOwner.rootSemanticsNode.boundsInRoot.bottom } == true)
             val before = Prefs.quality; rule.onAllNodesWithContentDescription("Higher quality").onLast().performClick(); rule.waitForIdle(); Thread.sleep(400)
             check("analysis: quality number goes up by one, for this file only", rule.onAllNodesWithText("${before + 1}").fetchSemanticsNodes().isNotEmpty() && Prefs.quality == before)
-            tap("When it is done"); tap("More options"); shot("05e_analysis_open")
+            check("analysis: sound saving in %, own size in the box, no more options", rule.onAllNodesWithText("−", substring = true).fetchSemanticsNodes().size >= 2 && rule.onAllNodesWithText("Original").fetchSemanticsNodes().size == 1 &&
+                rule.onAllNodesWithText("540p").fetchSemanticsNodes().isNotEmpty() && rule.onAllNodesWithText("More options").fetchSemanticsNodes().isEmpty())
+            tap("When it is done"); shot("05e_analysis_open")
             rule.onAllNodesWithContentDescription("Back").onLast().performClick(); rule.waitForIdle(); Thread.sleep(500)
         } catch (e: Throwable) { check("home and analysis screens", false, e.toString()) }
         tap("Queue"); shot("06_queue")

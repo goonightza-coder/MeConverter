@@ -56,6 +56,8 @@ class Slot {
 object Jobs {
     /** The file being made is joining, checking or saving: background measuring of earlier files waits (3.20). */
     @Volatile var finishing = false
+    /** The app is on screen (a slow stretch in the background is explained by it, 3.24). */
+    @Volatile var visible = false
     var running by mutableStateOf(false)
     var paused by mutableStateOf(false)
     /** "" · "charge" (waiting for the charger) · "hot" (phone too warm) · "space" (storage almost full) · "battery" (low, not charging) */

@@ -74,6 +74,7 @@ object Ic {
     val copy = "M9 9h11v11H9zM5 15H4V4h11v1"; val trash = "M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"
     val dup = "M8 8h12v12H8zM4 16V4h12"; val plus = "M12 5v14M5 12h14"; val film = "M4 5h16v14H4zM4 9h16M4 15h16M8 5v4M16 5v4M8 15v4M16 15v4"
     val warn = "M12 3l10 18H2zM12 10v5M12 18h.01"
+    val sort = "M8 20V5M4 9l4-4 4 4M16 4v15M12 15l4 4 4-4"; val temp = "M14 14.8V5a2 2 0 0 0-4 0v9.8a4 4 0 1 0 4 0z"
     val down = "M6 9l6 6 6-6"; val up = "M6 15l6-6 6 6"; val minus = "M5 12h14"; val toTop = "M5 4h14M12 20V9M7 14l5-5 5 5"
     val shield = "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"
     val close = "M6 6l12 12M18 6L6 18"; val expand = "M4 9V4h5M20 15v5h-5M15 4h5v5M9 20H4v-5"
@@ -152,6 +153,19 @@ object Ic {
 @Composable fun Opt(text: String, on: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) =
     Box(modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(10.dp)).background(if (on) ACBG else CARD).border(1.dp, if (on) AC else LINE, RoundedCornerShape(10.dp))
         .selectable(on, role = Role.RadioButton, onClick = onClick).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) { Txt(text, 13, if (on) AC else SUB, if (on) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1) }
+
+/** The same with a small second line (the size it comes to, or "original"). */
+@Composable fun Opt2(text: String, sub: String, on: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) =
+    Column(modifier.heightIn(min = 54.dp).clip(RoundedCornerShape(10.dp)).background(if (on) ACBG else CARD).border(1.dp, if (on) AC else LINE, RoundedCornerShape(10.dp))
+        .selectable(on, role = Role.RadioButton, onClick = onClick).padding(horizontal = 4.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        Txt(text, 14, if (on) AC else INK, if (on) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1); Txt(sub, 11, if (on) ACINK else MUT, maxLines = 1) }
+
+/** A video's picture with a small play mark in its corner (Home): the whole picture is the button. */
+@Composable fun PlayThumb(uri: Uri?, modifier: Modifier, mark: Boolean, onClick: () -> Unit) =
+    Box(modifier.clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button, onClick = onClick).semantics { contentDescription = t("เล่นวิดีโอ", "Play the video") }) {
+        Thumb(uri, Modifier.fillMaxSize())
+        if (mark) Box(Modifier.align(Alignment.BottomEnd).padding(3.dp).size(17.dp).clip(CircleShape).background(Color(0xCC0E1116)), contentAlignment = Alignment.Center) { Ico(Ic.play, 10.dp, INK) }
+    }
 
 /** A line that opens something: title, small text under it, value and arrow on the right. */
 @Composable fun GoRow(title: String, sub: String = "", icon: String? = null, right: String = "", arrow: String? = Ic.chev, onClick: () -> Unit) =

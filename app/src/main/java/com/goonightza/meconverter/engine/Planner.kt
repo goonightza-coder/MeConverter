@@ -82,7 +82,7 @@ object Planner {
     /**
      * early = only the file's own numbers are known (no frames looked at yet): skips only what is clearly not worth it.
      */
-    fun make(info: Info, feat: Feat?, o: Opts = Opts(), target: Long = 0, codec: String = Caps.best(), early: Boolean = false, q: Int = Prefs.quality, maxShort: Int = Prefs.maxShort): Plan {
+    fun make(info: Info, feat: Feat?, o: Opts = Opts(), target: Long = 0, codec: String = Caps.best(), early: Boolean = false, q: Int = Prefs.quality, maxShort: Int = Prefs.maxShort, ignoreMuteAll: Boolean = false): Plan {
         val kind = feat?.kind ?: "general"
         val hdrIn = info.hdr != 0
         val sdr = hdrIn && (Prefs.hdrSdr || codec == MimeTypes.VIDEO_H264 || !Prefs.bool("hdrEncOk", true))
@@ -108,7 +108,7 @@ object Planner {
         val qf = qf(q)
         // sound
         val audio: String; val ak: Int
-        if (info.aMime == null || o.mute || Prefs.muteAll) { audio = "none"; ak = 0 } else {
+        if (info.aMime == null || o.mute || (Prefs.muteAll && !ignoreMuteAll)) { audio = "none"; ak = 0 } else {
             val opus = Prefs.opusOk
             // Opus: 32 kbps stereo sounds right on a phone (2.9; was 48)
             val base = if (info.aChannels >= 2) (if (target0 >= 95) 48 else if (target0 <= 90) 28 else 32) else (if (target0 >= 95) 32 else if (target0 <= 90) 20 else 24)

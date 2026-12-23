@@ -60,6 +60,8 @@ class Act(
     val share: (Uri) -> Unit,
     /** The same with several files. */
     val shareAll: (List<Uri>) -> Unit,
+    /** Plays a video in the phone's own video app. */
+    val play: (Uri) -> Unit,
     /** Copies a converted file to a place the user picks (Android's own "save" screen): file, suggested name. */
     val saveTo: (Uri, String) -> Unit,
 )
@@ -80,6 +82,8 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+    override fun onStart() { super.onStart(); Jobs.visible = true }
+    override fun onStop() { super.onStop(); Jobs.visible = false }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handle(intent) }
     private fun handle(i: Intent?) {
         i?.getStringExtra("go")?.let { goTab = it }
@@ -164,6 +168,10 @@ private fun App(incoming: Uri?, goTab: String, consumed: () -> Unit) {
                 try { ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND_MULTIPLE).setType("video/mp4").putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(l))
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), t("ส่งวิดีโอที่บีบแล้ว", "Share the smaller videos")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
                 catch (_: Throwable) { toast = t("ไม่มีแอปให้ส่งต่อ", "No app to share with") }
+            },
+            play = { u ->
+                try { ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(u, "video/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)); com.goonightza.meconverter.core.Diag.count("play.opened") }
+                catch (_: Throwable) { toast = t("ไม่มีแอปเปิดวิดีโอ", "No app to play videos") }
             },
             saveTo = { u, name -> saveFrom = u; try { saveLauncher.launch(name) } catch (_: Throwable) { toast = t("เปิดหน้าเลือกที่บันทึกไม่ได้", "Could not open the save screen") } },
         )

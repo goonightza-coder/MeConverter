@@ -27,6 +27,11 @@ object Learn {
         val gap = target + 0.5 - vmaf
         val ideal = kUsed * 2.0.pow(if (gap < 0) gap / 4 else gap / 5)
         val now = k(kind, short)
+        // 3.24: close enough is left alone once a kind is known (3.23: 0.6 short of the target raised the bits after every
+        // file, and the average hardly moved)
+        if (n >= 3 && vmaf - target in -1.2..2.0) {
+            Prefs.putLong("k3v_$key", (vmaf * 10).toLong()); Prefs.putInt("k3n_$key", n + 1); Diag.count("learn.close_enough")
+            Diag.note("learn.$key", String.format(Locale.US, "vmaf %.1f with k %.2f: close enough, k %.2f kept (n %d)", vmaf, kUsed, now, n + 1)); return now }
         // the first 3 files of a kind go straight to the new value, later ones move halfway (steadier). At most +20 % or
         // −25 % per file: one odd file can't make every later file much bigger
         // far above the target (2.7 on the OnePlus 10T: 98.9 for a target of 93): bits are wasted, so it comes down faster,

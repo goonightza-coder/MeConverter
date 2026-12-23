@@ -411,3 +411,25 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
   pictures, quality tag, original's state, share/remove several), compare (keep both / replace / delete the original, to
   the trash or for good; save a copy to), player (plays by itself, hold for the original, places worth a look, ±10 s,
   sound switch), Settings (four groups). Gone: "convert and share" button, share size limit, "converted before" card.
+
+## 3.24
+- 3.23 on the OnePlus 10T: 534.5 MB at 11.9x, piece 14 of 70 broken (13.9 dB, VMAF 0; made/asked 1.71, 1.25 elsewhere;
+  piece 13, made at the same time, broken too and repaired in time) -> the whole video was made again (14 min), 571.3 MB
+  at 9.9x (join check 64 s). Quality 92.2 / 92.4 / 92.7 at 499 / 534 / 571 MB: three of the four places measured did not
+  answer to the bits (two lay 3 s apart), so the learning kept adding.
+- Runs: every measured run of a video is remembered (content fingerprint, last 5). Made again it starts from the smallest
+  run that reached the target (1 below is enough), more bits without gain are taken back, stuck places are left out of the
+  average. A video made before no longer moves the bits of other videos.
+- Learn: once a kind is known, −1.2…+2 around the target changes nothing. fix324: 720p factor back to 0.18 once.
+- Quality.spots: whole files at evenly spread places (4 next to a conversion, 8 when idle and cool); pieces measured while
+  converting count in the file's average and lowest score.
+- Odd: before joining, pieces of an odd size (made/asked > 1.22 × the middle), made at the same time as a faulty one, or
+  just made again are looked at (one frame, VMAF confirms).
+- Repair: a faulty piece found after converting is made again alone: good stretches copied out of the finished file, the
+  piece encoded from the original, joined, checked (frames, sound, length, picture in place), saved, then the old file
+  goes. Twice at most, or more than n/6 pieces: the whole video as before.
+- The join check moved to the check after converting (1.5 s decoded after each join); files that cannot be looked at
+  afterwards (HDR, no path) keep it while converting. Only joins faulty: joined again through MPEG-TS.
+- Slow stretches: noted with the reason the phone gives; the in-file measuring rests meanwhile. Storage warning up front.
+- Screens: sound saving in %, resolution boxes with the size / "original" under the number, sort menu as a popup behind an
+  icon, no "more options", pictures on Home play the video, time for everything above the button, phone warmth in Queue.
