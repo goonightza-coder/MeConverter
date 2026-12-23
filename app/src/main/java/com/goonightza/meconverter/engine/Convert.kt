@@ -122,7 +122,7 @@ object Convert {
         return matchOnce(src, out, atMs, crop, outAtMs, 1000)?.takeIf { it[0] > v[0] } ?: v
     }
     private suspend fun matchOnce(src: String, out: String, atMs: Long, crop: Crop?, outAtMs: Long, runUp: Long): DoubleArray? {
-        val ss = String.format(Locale.US, "%.3f", (atMs - runUp) / 1000.0 + 0.05); val from = if (runUp > 0) "trim=start=${runUp / 1000.0}," else "" val so = String.format(Locale.US, "%.3f", outAtMs / 1000.0 + 0.05)
+        val ss = String.format(Locale.US, "%.3f", (atMs - runUp) / 1000.0 + 0.05); val from = if (runUp > 0) "trim=start=${runUp / 1000.0}," else ""; val so = String.format(Locale.US, "%.3f", outAtMs / 1000.0 + 0.05)
         val c = crop?.let { "crop=${it.w}:${it.h}:${it.x}:${it.y}," } ?: ""
         val r = Ff.run(listOf("-hide_banner", "-nostdin", "-nostats", "-v", "info", "-threads", "1", "-ss", so, "-i", out, "-threads", "1", "-ss", ss, "-i", src,
             "-filter_threads", "1", "-an", "-sn", "-dn", "-lavfi", "[0:v]trim=end_frame=1,setpts=PTS-STARTPTS,scale=160:90,format=yuv420p[a];[1:v]${from}trim=end_frame=1,setpts=PTS-STARTPTS,${c}scale=160:90,format=yuv420p[b];[a][b]psnr",
@@ -536,7 +536,7 @@ object Convert {
                     val seen = looksDone.incrementAndGet(); val before = lookV.put(i, v)
                     if (!fine) { Diag.count("look.faulty"); val bad = looksBad.incrementAndGet()
                         if (doubt.get()) return@withPermit
-                        if (why == "again" && before != null && kotlin.math.abs(before - v) < 1.5) { distrust("part ${i + 1} made again reads the same (${"%.1f".format(Locale.US, v)} dB)"); return@withPermit }
+                        if (why == "again" && before != null && kotlin.math.abs(before - v) < 1.5) { distrust("part ${i + 1} made again reads the same (${String.format(Locale.US, "%.1f", v)} dB)"); return@withPermit }
                         if (seen >= 5 && bad * 2 > seen) { distrust("most looks say faulty"); return@withPermit }
                         lookFlagged.add(i); faulty(i, why) }
                     else { seenOk.add(i); if ((why == "again" || why == "careful") && good.incrementAndGet() >= 2 && !safe) careful.set(false) } } }) } }
