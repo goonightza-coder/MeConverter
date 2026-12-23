@@ -108,10 +108,10 @@ object Originals {
         if (!canTakePlace(it)) return ""
         val u = Uri.parse(it.outUri); val base = it.name.substringBeforeLast('.')
         val rel = it.relPath.ifEmpty { try { Probe.read(ctx, Uri.parse(it.uri)).relPath } catch (_: Throwable) { "" } }
-        fun put(name: String, dir: String?) = try { ctx.contentResolver.update(u, ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+        fun move(name: String, dir: String?): Boolean = try { ctx.contentResolver.update(u, ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             if (dir != null) put(MediaStore.MediaColumns.RELATIVE_PATH, dir) }, null, null) > 0 } catch (_: Throwable) { false }
-        for (n in listOf("$base.mp4", "${base}_1.mp4")) if (rel.isNotEmpty() && put(n, rel)) { Diag.count("place.folder"); return "folder" }
-        for (n in listOf("$base.mp4", "${base}_1.mp4")) if (put(n, null)) { Diag.count("place.name"); return "name" }
+        for (n in listOf("$base.mp4", "${base}_1.mp4")) if (rel.isNotEmpty() && move(n, rel)) { Diag.count("place.folder"); return "folder" }
+        for (n in listOf("$base.mp4", "${base}_1.mp4")) if (move(n, null)) { Diag.count("place.name"); return "name" }
         Diag.count("place.failed"); return ""
     }
 
