@@ -83,6 +83,7 @@ class MeasureJob : JobService() {
 
         /** Measures what waits. True = something still waits, come back later. */
         private suspend fun work(ctx: Context): Boolean {
+            if (!on) return false   // asked for before a test switched it off
             if (Db.qaCount() == 0) { done(ctx); return false }
             if (Jobs.running || Prefs.paused) return true
             val looks = Prefs.int("qaWarmLooks", 0)
@@ -93,7 +94,7 @@ class MeasureJob : JobService() {
                 return true
             }
             Diag.count("measurejob.run")
-            val before = Db.queued().size
+            val before = Db.nextQueued()   // waiting files only: one being made has its converter
             note(ctx, t("กำลังตรวจ… ต้นฉบับยังอยู่ครบ", "Checking… the originals are still in place"), true)
             // the picture check stops at a warm phone or a new file and carries on at the next look
             Quality.drain(gated = false, stop = { Jobs.running || Prefs.paused || (patient && Quality.warmNow()) }) { id -> Db.get(id)?.let { Originals.mark(it) }; Originals.trySilent(ctx); Jobs.tick++ }
@@ -101,7 +102,7 @@ class MeasureJob : JobService() {
             if (!left) { done(ctx); ConvertService.notifyTrashWaiting(ctx) }
             // a file off its original was queued to be made again: started here only when nothing else was waiting (a queue
             // the user stopped stays stopped); if Android refuses a start from the background, opening the app does it
-            if (before == 0 && Db.queued().isNotEmpty()) { Prefs.putBool("queueActive", true)
+            if (before == null && !Jobs.running && Db.nextQueued() != null) { Prefs.putBool("queueActive", true)
                 try { ConvertService.start(ctx) } catch (_: Throwable) { Diag.count("measurejob.start_refused") } }
             return left
         }
