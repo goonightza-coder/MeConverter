@@ -370,3 +370,14 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - Background measuring of earlier files waits while the current file joins/checks/saves and while the phone is warm
   (at most 10 min); 3.19's third back-to-back run: join check 65 s instead of ~12 s.
 - Settings: "What the AI decided on this phone" (checks, two at once, chip settings) and "Start these decisions over".
+
+## 3.21
+- 3.20 on the OnePlus 10T: the same 2 h file 575.7 / 620.9 / 638.8 MB; the third run hit thermal 3 and waited.
+- In-file control: the piece's average decides (the weakest spot alone only when > 5 below the target).
+- The whole file is measured for the next 3 files (verifyLeft) so the learning confirms the smaller sizes keep the target.
+- Heat: warm (LIGHT) = no in-file measuring; hot (MODERATE) = the second lane waits until it cools (one at a time)
+  instead of the whole queue stopping. Noted in plain words.
+- The app's own size tests (Experiment, idle only, cool phone, queue empty): QP floor +4 and QP ceiling +2 tried on a real
+  part of three different long videos, made twice at the same bits; score = VMAF gained + 4 per halving of size; kept
+  when the mean is > 0.3 better. Shown in "What the AI decided". Piece length and measuring frequency are not A/B
+  tested (no fair comparison within a file); heat decides the measuring instead.

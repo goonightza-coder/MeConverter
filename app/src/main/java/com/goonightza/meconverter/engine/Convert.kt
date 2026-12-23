@@ -110,6 +110,7 @@ object Convert {
         val line = r.tail.lines().lastOrNull { it.contains("PSNR y:") } ?: return null
         return Regex("average:(inf|[0-9.]+)").find(line)?.groupValues?.get(1)?.let { if (it == "inf") 99.0 else it.toDoubleOrNull() }
     }
+    private fun hot() = try { (appCtx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).currentThermalStatus >= android.os.PowerManager.THERMAL_STATUS_MODERATE } catch (_: Throwable) { false }
     private fun warm() = try { (appCtx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).currentThermalStatus >= android.os.PowerManager.THERMAL_STATUS_LIGHT } catch (_: Throwable) { false }
 
     /** The original's bytes in each piece (from the same pass): how busy each part is, when the analysis had no samples. */
@@ -419,7 +420,7 @@ object Convert {
             // the check switches itself off when it costs time (this file) or kept costing time (this phone)
             val matchOff = java.util.concurrent.atomic.AtomicBoolean(Prefs.bool("matchOffPhone", false))
             val matchMs = ArrayList<Long>(); var warmNoted = false
-            var remade = 0; val remadeAt = sortedSetOf<Int>()
+            var remade = 0; val remadeAt = sortedSetOf<Int>(); var hotNoted = false
             val inFileOn = n >= 4 && plan.target == 0L && plan.hdr == "" && srcReadable
             fun measure(i: Int, ref: File, piece: File) {
                 inFileJob = launch(Dispatchers.Default) {
@@ -440,8 +441,10 @@ object Convert {
                             // file came out 610.6 MB in one run and 702.5 MB in another (OnePlus 10T, 3.14/3.16), one weak spot
                             // pushing the rest up 30 % at a time. A weakest spot more than 5 below the target still decides
                             // alone, up to +30 % (2.9: an easy piece read 99.4, the rest got half the bits, a hard part fell to 74.7)
+                            // 3.21: the piece's average decides (one weak spot no longer pushes the rest up; the same 2 h file
+                            // came out 575.7 to 638.8 MB by which spots happened to be measured)
                             val protect = sc.low < over0.q() - 5
-                            val v = if (protect) sc.low else (sc.learn + sc.low) / 2
+                            val v = if (protect) sc.low else sc.learn
                             val gap = over0.q() + 0.5 - v
                             val f = Math.pow(2.0, if (gap < 0) gap / 4 else gap / 5).coerceIn(0.85, if (protect) 1.3 else 1.15)
                             val m = (usedKb[i] ?: kb0[i]).toDouble() / kb0[i].coerceAtLeast(1) * f
@@ -466,7 +469,7 @@ object Convert {
                 cuts.remove(i); checkPiece(i, fin)
                 val segs = listOf(File(dir, "seg_%03d.mp4".format(Locale.US, i)), File(dir, "seg_%03d_t.mp4".format(Locale.US, i)))
                 val ref = File(dir, "ref_%03d.mp4".format(Locale.US, i))
-                if (inFileOn && i % 3 == 0 && i < n - 1 && pf.getOrNull(i) == null && inFileJob?.isActive != true)
+                if (inFileOn && i % 3 == 0 && i < n - 1 && pf.getOrNull(i) == null && inFileJob?.isActive != true && !warm().also { if (it) Diag.count("infile.skipped_warm") })
                     segs.firstOrNull { it.exists() }?.let { if (it.renameTo(ref)) { Experiment.offer(ref, pp(i), usedKb[i] ?: kb0[i]); measure(i, ref, fin) } }
                 // 3.18: the other pieces compared with their part of the original at a few moments (3.17 on the OnePlus 10T:
                 // part 43 read VMAF < 30 twice and 98 once made again; only one piece in three was measured)
@@ -600,7 +603,11 @@ object Convert {
             }
             suspend fun lanes(list: List<Int>, k: Int) = coroutineScope {
                 val q = ArrayDeque(list)
-                repeat(k) { launch { while (true) { val i = synchronized(q) { q.removeFirstOrNull() } ?: break; one(i) } } }
+                // 3.21: a hot phone (thermal MODERATE or more) makes one part at a time until it cools, instead of stopping
+                repeat(k) { w -> launch { while (true) {
+                    if (w > 0) { var c = 0; while (hot() && c < 120) { if (c == 0) { Diag.count("lanes.paused_hot"); if (!hotNoted) { hotNoted = true; ai.add(t("เครื่องร้อน · บีบทีละชิ้นชั่วคราว", "Phone hot · one part at a time for a while")) } }
+                        delay(2500); c++; if (synchronized(q) { q.isEmpty() }) break } }
+                    val i = synchronized(q) { q.removeFirstOrNull() } ?: break; one(i) } } }
             }
             val pending = (0 until n).filter { !(it in j.done && File(dir, pieceName(it)).exists()) }
             if (n >= 2 && pending.size >= 2 && active.get() <= 1 && plan.hdr != "keep" && Prefs.int("lanesFail", 0) < 3 &&
@@ -762,6 +769,8 @@ object Convert {
         if (saved == null || saved.size != out.length()) { Diag.note("save.readback", "${saved?.size} vs ${out.length()}"); return Outcome("failed", t("บันทึกไฟล์ใหม่ไม่สำเร็จ", "Saving the new file failed")) }
         // quality is measured later by the CPU (no waiting): the new file by path, or a private copy when it has none
         var vm = -2.0
+        val verifyLeft = Prefs.int("verifyLeft", 0)
+        if (verifyLeft > 0) { anyLow = true; Prefs.putInt("verifyLeft", verifyLeft - 1); Diag.count("vmaf.verify_after_change") }
         val skipQa = !anyLow && Learn.skipVmaf(plan.kind, minOf(plan.w, plan.h), over.dest(), over.q()).also { if (it) Diag.count("vmaf.skipped_settled") }
         if (srcReadable && plan.hdr == "" && !skipQa) {
             val outPath = saved.path.takeIf { it.isNotEmpty() && File(it).canRead() }

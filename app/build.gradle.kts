@@ -18,8 +18,8 @@ android {
         applicationId = "com.goonightza.meconverter"
         minSdk = 29
         targetSdk = 36
-        versionCode = 33
-        versionName = "3.20"
+        versionCode = 34
+        versionName = "3.21"
         // FFmpeg (Opus, dav1d, libvmaf) is built for 64-bit ARM only: every phone from the last years.
         ndk { abiFilters += listOf("arm64-v8a") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

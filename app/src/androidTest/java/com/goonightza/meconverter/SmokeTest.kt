@@ -433,6 +433,10 @@ class SmokeTest {
                 repeat(12) { C.record(C.STRUCT, 100, 0, 600_000) }; val cheapStays = C.on(C.STRUCT)
                 C.reopen(C.JOIN, "test"); val back = C.on(C.JOIN); val sum = C.summary()
                 C.reset()
+                // 3.21: size tests: a setting under test overrides the learned one only while it is tried
+                val F = com.goonightza.meconverter.engine.Fast
+                val d0 = F.qpMinAdd(); F.qpMinTry = d0 + 4; val tried = F.qpMinAdd(); F.qpMinTry = null
+                check("size test setting applies only while tried", tried == d0 + 4 && F.qpMinAdd() == d0, "learned $d0 · tried $tried · after ${F.qpMinAdd()}")
                 check("AI switches a costly quiet check off, keeps a cheap one, brings it back on a problem", stillOn && off && cheapStays && back && sum.size >= 3, sum.joinToString(" | ")) }
             log("picture check: off for slowness ${Diag.get("match.off_slow")} · confirmed with VMAF ${Diag.get("piece.match_confirm")} · skipped warm ${Diag.get("match.skipped_warm")}")
             check("no normal piece flagged by the piece checks", Diag.get("piece.bad") == 0 && Diag.get("piece.check_systematic") == 0 && Diag.get("piece.match_low") == 0 && Diag.get("piece.match_systematic") == 0,

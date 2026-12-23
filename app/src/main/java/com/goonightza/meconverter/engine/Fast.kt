@@ -84,6 +84,11 @@ object Fast {
     fun gopS(): Float = com.goonightza.meconverter.core.Prefs.int("gopS", 10).toFloat()
     /** B-frames between reference frames (2, or what this phone's own test chose; see Experiment). */
     fun bFrames(): Int = com.goonightza.meconverter.core.Prefs.int("bFrames", 2)
+    /** QP floor/ceiling offsets this phone's own size tests chose (3.21; see Experiment), or the ones being tried. */
+    @Volatile var qpMinTry: Int? = null
+    @Volatile var qpMaxTry: Int? = null
+    fun qpMinAdd() = qpMinTry ?: com.goonightza.meconverter.core.Prefs.int("qpMinAdd", 0)
+    fun qpMaxAdd() = qpMaxTry ?: com.goonightza.meconverter.core.Prefs.int("qpMaxAdd", 0)
     suspend fun piece(ctx: Context, input: android.net.Uri, info: Info, p: Plan, way: Way, bps: Long, out: File, gop: Float = gopS(), bf: Int = bFrames(), qpExtra: Int = 0, prio: Int = prio(), onP: (Float) -> Unit) = withContext(Dispatchers.Main) {
         NativeStep.run("encode_hw") {
             val fx = ArrayList<Effect>()
@@ -178,14 +183,14 @@ object Fast {
             // no finer than QP 18 (HEVC/H.264 scale): below that the chip spends bits on detail nobody sees on a phone,
             // mostly in easy, still scenes. Chips that do not take it ignore it.
             if (Build.VERSION.SDK_INT >= 31 && mime != androidx.media3.common.MimeTypes.VIDEO_AV1 && capQ) {
-                mf.setInteger(MediaFormat.KEY_VIDEO_QP_MIN, QP_MIN)
+                mf.setInteger(MediaFormat.KEY_VIDEO_QP_MIN, QP_MIN + qpMinAdd())
                 // ceilings too: a new encoder session starts coarse until its rate control settles (2.4 on the
                 // OnePlus 10T: the first seconds scored 83.9, the rest 99+). Keyframes may be no coarser than 34.
                 // few bits for the picture: a higher ceiling, or the chip cannot get down to the bits asked (2.9 on the
                 // OnePlus 10T, 480p: asked 363 kbps, made 439). Quality is watched by the measuring instead.
                 val bpp = bps.toDouble() / (format.width.toDouble() * format.height * fps.coerceAtLeast(1f))
                 // hardware chips only: Android's software encoder (emulator test) made a size-limited file bigger with it
-                val qMax = (if (e.info.isHardwareAccelerated) qpExtra else 0) + when { !e.info.isHardwareAccelerated || format.width <= 0 || format.height <= 0 -> QP_MAX; bpp < 0.035 -> QP_MAX + 4; bpp < 0.05 -> QP_MAX + 2; else -> QP_MAX }
+                val qMax = (if (e.info.isHardwareAccelerated) qpExtra + qpMaxAdd() else 0) + when { !e.info.isHardwareAccelerated || format.width <= 0 || format.height <= 0 -> QP_MAX; bpp < 0.035 -> QP_MAX + 4; bpp < 0.05 -> QP_MAX + 2; else -> QP_MAX }
                 mf.setInteger(MediaFormat.KEY_VIDEO_QP_MAX, qMax.coerceAtMost(51)); mf.setInteger(MediaFormat.KEY_VIDEO_QP_I_MAX, (QP_I_MAX + (qMax - QP_MAX)).coerceAtMost(51))
             }
             // full speed, not playback speed (same values Media3 uses)

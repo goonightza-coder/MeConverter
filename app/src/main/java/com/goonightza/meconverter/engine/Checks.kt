@@ -59,6 +59,7 @@ object Checks {
         if (Prefs.bool("matchOffPhone", false)) out += t("ตรวจภาพย่อช้าเกินบนเครื่องนี้ · ปิดไว้", "Picture check too slow on this phone · off")
         if (!Prefs.bool("lanesOn", true)) out += t("บีบทีละชิ้น (บีบพร้อมกันแล้วเสียบ่อย)", "One part at a time (two at once broke too often)")
         else Prefs.int("lanesPieces", 0).takeIf { it > 0 }?.let { out += t("บีบ 2 ชิ้นพร้อมกัน · เสีย ${Prefs.int("lanesBroken", 0)} จาก $it ชิ้น", "Two parts at once · ${Prefs.int("lanesBroken", 0)} of $it broke") }
+        out += Experiment.sizeSummary()
         if (!Prefs.bool("tunedOk", true)) out += t("ใช้ค่ามาตรฐานของชิป (ค่าที่ปรับเองเคยมีปัญหา)", "Chip's standard settings (the tuned ones had trouble)")
         return out
     }
@@ -70,6 +71,7 @@ object Checks {
         Prefs.putBool("matchOffPhone", false); Prefs.putInt("matchSlow", 0)
         Prefs.putBool("lanesOn", true); Prefs.putInt("lanesPieces", 0); Prefs.putInt("lanesBroken", 0); Prefs.putInt("lanesFail", 0)
         Prefs.putBool("tunedOk", true)
+        for (k in listOf("qpMin", "qpMax")) { Prefs.putBool("exp_${k}_done", false); Prefs.putInt("exp_${k}_n", 0); Prefs.putLong("exp_${k}_sum", 0); Prefs.putInt("${k}Add", 0) }
         Diag.count("ai.reset")
     }
 }
