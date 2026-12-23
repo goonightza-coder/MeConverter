@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -40,7 +41,6 @@ import java.util.Locale
 
 @Composable
 fun SettingsScreen(act: Act) {
-    var taps by remember { mutableIntStateOf(0) }
     val ctx = LocalContext.current
     var media by remember { mutableStateOf(com.goonightza.meconverter.engine.Originals.canSilent(ctx)) }
     var free by remember { mutableStateOf(batteryFree(ctx)) }
@@ -50,159 +50,109 @@ fun SettingsScreen(act: Act) {
         val obs = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) { media = com.goonightza.meconverter.engine.Originals.canSilent(ctx); free = batteryFree(ctx) } }
         owner.lifecycle.addObserver(obs); onDispose { owner.lifecycle.removeObserver(obs) }
     }
-    var reload by remember { mutableIntStateOf(0) }
-    var jobs by remember { mutableStateOf<List<Triple<com.goonightza.meconverter.core.Job, String, Long>>>(emptyList()) }
-    LaunchedEffect(reload, com.goonightza.meconverter.engine.Jobs.tick) { jobs = withContext(Dispatchers.IO) { Db.jobs().map { j -> Triple(j, Db.get(j.itemId)?.name ?: "?", Work.size(java.io.File(j.dir))) } } }
+    var destOpen by remember { mutableStateOf(false) }; var aiOpen by remember { mutableStateOf(false) }; var about by remember { mutableStateOf(false) }
+    fun rescan() { appScope.launchSafe("rescan") { Library.scan(appCtxSafe()) } }
+    // 3.23: four groups, one line each; a warning at the top only while something needs the user
     Column(Modifier.fillMaxSize()) {
         Header(t("ตั้งค่า", "Settings"))
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Card(pad = 16.dp) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Ico(Ic.bolt, 22.dp, AC)
-                    Column(Modifier.weight(1f)) { Txt(t("พลังงาน", "Power"), 15, w = FontWeight.SemiBold); Txt(t("บีบได้ทุกเวลา ไม่ต้องเสียบชาร์จ", "Converts any time, no charger needed"), 12, MUT) }
-                }
-                SwitchRow(t("ทำเฉพาะตอนชาร์จ", "Only while charging"), t("ปิดไว้ = บีบได้ทันทีแม้ไม่ได้เสียบชาร์จ", "Off = converts right away, charger or not"), Prefs.chargingOnly) { Prefs.set("chargingOnly", it) }
-                Txt(t("พักเมื่อแบตต่ำกว่า (ไม่ได้ชาร์จ)", "Rest when the battery is below (not charging)"), 13, SUB)
-                ChipRow {
-                    listOf(20, 10, 0).forEach { v -> val on = Prefs.batLow == v
-                        Chip(if (v == 0) t("ไม่พัก", "Never") else "$v%", if (on) ACBG else CARD, if (on) AC else SUB, if (on) AC else LINE) { Prefs.set("batLow", v) } }
-                }
-                Txt(t("ระหว่างรอ กด \"บีบเลยตอนนี้\" ในหน้าคิวงานได้ · เครื่องร้อนมากจะพักเสมอเพื่อความปลอดภัย", "While waiting, tap \"Convert now\" on the Queue tab · a very hot phone always rests, for safety"), 12, MUT)
-                // phone makers' own battery savers can close the app in the middle of a run
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Txt(if (free) t("ทำงานเบื้องหลังได้เต็มที่", "Allowed to run in the background") else t("ระบบประหยัดแบตอาจปิดแอประหว่างบีบ", "Battery saving may close the app mid-run"), 12, if (free) ACINK else WARNINK, modifier = Modifier.weight(1f))
-                    if (!free) Ghost(t("อนุญาต", "Allow"), color = AC) { askBattery(ctx) }
-                }
-                if (Build.MANUFACTURER.lowercase() in listOf("oneplus", "oppo", "realme")) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Txt(t("OnePlus/OPPO: ข้อมูลแอป → การใช้แบตเตอรี่ → เปิด \"อนุญาตกิจกรรมเบื้องหลัง\" · ถ้าแอปยังถูกปิด เปิดแอปอีกครั้งแล้วจะทำต่อเอง",
-                        "OnePlus/OPPO: App info → Battery usage → turn on \"Allow background activity\" · if the app is still closed, open it again and it carries on"), 12, MUT, modifier = Modifier.weight(1f))
-                    Ghost(t("เปิด", "Open"), color = AC) { appInfo(ctx) }
-                }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (!free) Notice(t("ระบบประหยัดแบตอาจปิดแอประหว่างบีบ", "Battery saving may close the app mid-run")) { askBattery(ctx) }
+            if (Prefs.autoTrash && !media && Build.VERSION.SDK_INT >= 31) Notice(t("อนุญาตจัดการสื่อ แล้วแอปจะแทนที่ต้นฉบับให้โดยไม่ต้องถามทุกครั้ง", "Allow media management and originals are replaced without asking each time")) { act.manageMedia() }
+
+            Group(t("คุณภาพและขนาด", "Quality and size"))
+            Card(pad = 14.dp) {
+                QualityPicker(Prefs.quality) { Prefs.set("quality", it) }
+                Divider1()
+                Txt(t("ความละเอียดสูงสุด", "Largest resolution"), 14, w = FontWeight.Medium)
+                ChipRow { listOf(480, 720, 1080, 1440, 4320).forEach { r -> Opt(if (r == 4320) t("คงเดิม", "Keep") else "${r}p", Prefs.maxShort == r) { Prefs.set("maxShort", r); rescan() } } }
+                Divider1()
+                SwitchRow(t("แปลง HDR เป็นภาพปกติ", "Turn HDR into normal video"), "", Prefs.hdrSdr) { Prefs.set("hdrSdr", it) }
+                Divider1()
+                SwitchRow(t("ตัดเสียงออกทุกไฟล์", "Leave the sound out of every file"), if (Prefs.muteAll) t("ต้นฉบับของไฟล์เหล่านี้จะไม่ถูกลบเอง", "Their originals are never deleted by themselves") else "", Prefs.muteAll) { Prefs.set("muteAll", it); rescan() }
             }
-            Card(pad = 16.dp) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Ico(Ic.trash, 22.dp, AC)
-                    Column(Modifier.weight(1f)) { Txt(t("เมื่อบีบเสร็จ", "When a file is done"), 15, w = FontWeight.SemiBold)
-                        Txt(t("ต้นฉบับถูกแตะเฉพาะไฟล์ที่ผ่านการตรวจครบแล้ว · เปลี่ยนเฉพาะบางไฟล์ได้ในหน้าวิเคราะห์", "Originals are touched only after every check passed · can differ per file on the analysis screen"), 12, MUT) }
+
+            Group(t("เมื่อบีบเสร็จ", "When a file is done"))
+            Card(pad = 14.dp) {
+                GoRow(t("ต้นฉบับ", "The original"), when (Dest.fromPrefs()) { Dest.FOLDER -> t("เก็บทั้งคู่ · ", "Keep both · ") + Prefs.treeName; Dest.REPLACE_TRASH -> t("แทนที่ · ต้นฉบับไปถังขยะ", "Replace · original to the trash")
+                    Dest.REPLACE_DELETE -> t("แทนที่ · ลบต้นฉบับถาวร", "Replace · original deleted for good"); else -> t("เก็บไว้ทั้งคู่", "Both are kept") }, arrow = if (destOpen) Ic.up else Ic.down) { destOpen = !destOpen }
+                if (destOpen) {
+                    DestPicker(Dest.fromPrefs(), muted = false, onFolder = { act.pickFolder() }) { d, _ ->
+                        when (d) {
+                            Dest.REPLACE_DELETE -> if (Dest.fromPrefs() != d) askReplace = true
+                            Dest.FOLDER -> { Dest.setPrefs(d); if (Prefs.tree.isEmpty()) act.pickFolder() }
+                            Dest.REPLACE_TRASH -> { Dest.setPrefs(d); if (!media && Build.VERSION.SDK_INT >= 31) act.manageMedia() }
+                            else -> Dest.setPrefs(d)
+                        } }
+                    Txt(t("ต้นฉบับถูกแตะเฉพาะไฟล์ที่ผ่านการตรวจครบแล้ว", "Originals are touched only after every check passed"), 12, MUT)
                 }
-                DestPicker(Dest.fromPrefs(), muted = false, onFolder = { act.pickFolder() }) { d, _ ->
-                    when (d) {
-                        Dest.REPLACE_DELETE -> if (Dest.fromPrefs() != d) askReplace = true
-                        Dest.FOLDER -> { Dest.setPrefs(d); if (Prefs.tree.isEmpty()) act.pickFolder() }
-                        Dest.REPLACE_TRASH -> { Dest.setPrefs(d); if (!media && Build.VERSION.SDK_INT >= 31) act.manageMedia() }
-                        else -> Dest.setPrefs(d)
-                    } }
                 if (askReplace) androidx.compose.material3.AlertDialog(onDismissRequest = { askReplace = false }, containerColor = CARD,
                     title = { Txt(t("ลบต้นฉบับถาวร?", "Delete originals for good?"), 17, w = FontWeight.SemiBold) },
-                    text = { Txt(t("ต้นฉบับจะถูกลบถาวรหลังไฟล์ใหม่ผ่านการตรวจครบและวัดคุณภาพแล้ว จากนั้นไฟล์ใหม่จะใช้ชื่อและที่อยู่เดิม · ลบแล้วกู้คืนไม่ได้ ไม่ผ่านถังขยะ · ไฟล์ที่ตัดเสียงจะเก็บต้นฉบับไว้เสมอ",
-                        "Each original is deleted for good once its new file passed every check and its quality was measured; the new file then takes its name and place · this cannot be undone, nothing goes to the trash · picture-only files always keep their original"), 14, SUB) },
+                    text = { Txt(t("ต้นฉบับจะถูกลบถาวรหลังไฟล์ใหม่ผ่านการตรวจครบ จากนั้นไฟล์ใหม่จะใช้ชื่อและที่อยู่เดิม · กู้คืนไม่ได้ ไม่เข้าถังขยะ · ไฟล์ที่ตัดเสียงออกจะเก็บต้นฉบับไว้เสมอ",
+                        "Each original is deleted for good once its new file passed every check; the new file then takes its name and place · this cannot be undone, nothing goes to the trash · picture-only files always keep their original"), 14, SUB) },
                     confirmButton = { Ghost(t("ลบถาวร", "Delete for good"), color = WARNINK) { askReplace = false; Dest.setPrefs(Dest.REPLACE_DELETE)
                         com.goonightza.meconverter.core.Diag.count("replace.turned_on"); if (!media && Build.VERSION.SDK_INT >= 31) act.manageMedia() } },
                     dismissButton = { Ghost(t("ยกเลิก", "Cancel")) { askReplace = false } })
-                if (Prefs.autoTrash) {
-                    Txt((if (Prefs.replaceOrig) t("ลบถาวรและแทนที่", "Deleted for good and replaced") + " · " else "") + t("ลบเฉพาะเมื่อไฟล์ใหม่ผ่านการตรวจครบ: เปิดได้ ยาวเท่าเดิม มีเสียง บันทึกแล้วอ่านกลับได้ และวัดคุณภาพแล้วไม่ต่ำกว่าเกณฑ์ · ไฟล์ที่ข้ามหรือทำไม่สำเร็จไม่ถูกลบ",
-                        "Only when the new file passed every check: it opens, same length, sound kept, saved and read back, and its measured quality is not below the target · skipped or failed files are never touched"), 12, ACINK,
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(ACBG).padding(horizontal = 12.dp, vertical = 8.dp))
-                    if (Build.VERSION.SDK_INT >= 31) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Txt(if (media) t("สิทธิ์จัดการสื่อ: อนุญาตแล้ว · ลบได้โดยไม่ต้องถาม", "Media management: allowed · no questions asked")
-                            else t("สิทธิ์จัดการสื่อ: ยังไม่อนุญาต · แอปจะถามยืนยันครั้งเดียวเมื่อเปิดแอป", "Media management: not allowed · the app asks once when it is open"), 12, if (media) ACINK else WARNINK, modifier = Modifier.weight(1f))
-                        if (!media) Ghost(t("อนุญาต", "Allow"), color = AC) { act.manageMedia() }
-                    }
-                }
             }
-            if (jobs.isNotEmpty()) Card(pad = 16.dp) {
-                Txt(t("งานค้าง", "Unfinished work"), 15, w = FontWeight.SemiBold)
-                Txt(t("อยู่ที่ Android/media/com.goonightza.meconverter/งานค้าง · เปิดดูได้ด้วยแอปไฟล์ · ถูกลบเองเมื่อถอนแอป", "In Android/media/com.goonightza.meconverter/งานค้าง · visible in the Files app · removed with the app"), 12, MUT)
-                jobs.forEach { (j, name, size) ->
-                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Column(Modifier.weight(1f)) { Txt(name, 13, maxLines = 1); Txt("${(j.pct * 100).toInt()}% · ${mb(size)}", 12, MUT) }
-                        Txt(t("ลบ", "Delete"), 13, WARNINK, modifier = Modifier.clickable(role = Role.Button) { Work.drop(ctx, j.itemId); Db.delete(j.itemId); reload++ }.padding(10.dp))
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Ghost(t("ทำต่อทั้งหมด", "Resume all"), Ic.play, AC, Modifier.weight(1f)) { act.startQueue(); act.go(Scr.Queue) }
-                    Ghost(t("ลบทั้งหมด", "Delete all"), Ic.trash, WARNINK, Modifier.weight(1f)) { jobs.forEach { (j, _, _) -> Work.drop(ctx, j.itemId); Db.delete(j.itemId) }; reload++ }
-                }
-            }
-            // 3.20: what the app decided by itself on this phone, in plain words
-            Card(pad = 16.dp) {
-                var reset by remember { mutableStateOf(false) }; var tickAi by remember { mutableStateOf(0) }
-                Txt(t("สิ่งที่ AI ตัดสินใจบนเครื่องนี้", "What the AI decided on this phone"), 15, w = FontWeight.SemiBold)
-                Txt(t("งานตรวจที่ไม่เคยเจอปัญหาและกินเวลา AI ปิดเอง เจอปัญหาจากทางอื่นก็เปิดกลับเอง · การป้องกันต้นฉบับเปิดตลอด",
-                    "Checks that never find anything and cost time are switched off by the AI, and back on when a problem shows up another way · protection of originals is always on"), 12, MUT)
-                key(tickAi) { com.goonightza.meconverter.engine.Checks.summary().forEach { Txt("· $it", 13, SUB) } }
-                Ghost(t("เริ่มเรียนรู้ใหม่", "Start these decisions over"), Ic.refresh, modifier = Modifier.fillMaxWidth()) { reset = true }
-                if (reset) androidx.compose.material3.AlertDialog(onDismissRequest = { reset = false }, containerColor = CARD,
-                    title = { Txt(t("เริ่มเรียนรู้ใหม่?", "Start over?"), 17, w = FontWeight.SemiBold) },
-                    text = { Txt(t("งานตรวจทุกอย่างกลับมาเปิด และ AI จะเก็บสถิติใหม่ · ค่าคุณภาพที่เรียนรู้ไว้ยังอยู่", "Every check comes back on and the AI counts again · the quality it learned is kept"), 14, SUB) },
-                    confirmButton = { Ghost(t("เริ่มใหม่", "Start over"), color = AC) { com.goonightza.meconverter.engine.Checks.reset(); reset = false; tickAi++ } },
-                    dismissButton = { Ghost(t("ยกเลิก", "Cancel")) { reset = false } })
-            }
-            // 3.15: "Check converted files" taken out: none of its checks found the green flashes (3.14 on the OnePlus 10T
-            // reported every file clean, the flashing ones too), so "no faulty files" misled. Files are made again from Home.
-            Card(pad = 16.dp) {
-                Txt(t("คุณภาพเป้าหมาย", "Quality target"), 15, w = FontWeight.SemiBold)
-                RadioRow(t("สูง (VMAF 95)", "High (VMAF 95)"), t("แทบแยกไม่ออกจากต้นฉบับ · ไฟล์ใหญ่กว่าสมดุลราว 30%", "Hard to tell from the original · files about 30% bigger than Balanced"), Prefs.quality == 95) { Prefs.set("quality", 95) }
-                RadioRow(t("สมดุล (VMAF 93)", "Balanced (VMAF 93)"), t("แนะนำ · บนจอโทรศัพท์ดูไม่ออก", "Recommended · looks the same on a phone screen"), Prefs.quality == 93) { Prefs.set("quality", 93) }
-                RadioRow(t("ประหยัด (VMAF 90)", "Saver (VMAF 90)"), t("ไฟล์เล็กกว่าสมดุลราว 20–25% · บางฉากนุ่มลงเล็กน้อย", "Files about 20–25% smaller than Balanced · some scenes a little softer"), Prefs.quality == 90) { Prefs.set("quality", 90) }
-                Txt(t("ความละเอียดสูงสุด", "Largest resolution"), 15, w = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
-                ChipRow {
-                    listOf(480, 720, 1080, 1440, 4320).forEach { r -> val on = Prefs.maxShort == r
-                        Chip(if (r == 4320) t("คงเดิม", "Keep") else "${r}p", if (on) ACBG else CARD, if (on) AC else SUB, if (on) AC else LINE) { Prefs.set("maxShort", r); appScope.launchSafe("rescan") { Library.scan(appCtxSafe()) } } }
-                }
-                Txt(t("720p ดูบนมือถือแทบไม่ต่างจาก 1080p แต่ไฟล์เล็กกว่าเกือบครึ่ง", "On a phone 720p looks almost the same as 1080p, at nearly half the size"), 12, MUT)
-                SwitchRow(t("แปลง HDR เป็นภาพปกติ", "Turn HDR into normal video"), t("ไฟล์เล็กลงและเปิดได้ทุกเครื่อง · ปิดไว้ = เก็บ HDR", "Smaller and plays everywhere · off = HDR kept"), Prefs.hdrSdr) { Prefs.set("hdrSdr", it) }
-                SwitchRow(t("บีบวิดีโอใหม่อัตโนมัติ", "Convert new videos by themselves"), t("คลิปใหม่ที่คุ้มจะบีบเข้าคิวเองราว 1 นาทีหลังถ่ายหรือบันทึก · ทำตามเงื่อนไขชาร์จ แบตเตอรี่ และความร้อนเหมือนเดิม",
-                    "New clips worth it are queued about a minute after they are saved · charger, battery and heat rules still apply"), Prefs.autoNew) {
+
+            Group(t("การทำงาน", "Running"))
+            Card(pad = 14.dp) {
+                SwitchRow(t("บีบวิดีโอใหม่อัตโนมัติ", "Convert new videos by themselves"), "", Prefs.autoNew) {
+                    // only videos added from now on (the ones already here are Home's)
+                    if (it) Library.seenNew()
                     Prefs.set("autoNew", it); com.goonightza.meconverter.engine.NewVideos.schedule(appCtxSafe()) }
-                SwitchRow(t("ตัดเสียงออกทุกไฟล์", "Leave the sound out of every file"), t("เหลือแค่ภาพ ไฟล์เล็กลงและเร็วขึ้น · ต้นฉบับของไฟล์เหล่านี้จะไม่ถูกลบ เพราะเสียงยังอยู่ในนั้นเท่านั้น",
-                    "Picture only: smaller and faster · their originals are never deleted, the sound is only there"), Prefs.muteAll) { Prefs.set("muteAll", it); appScope.launchSafe("rescan") { Library.scan(appCtxSafe()) } }
+                Divider1()
+                SwitchRow(t("ทำเฉพาะตอนชาร์จ", "Only while charging"), "", Prefs.chargingOnly) { Prefs.set("chargingOnly", it) }
+                Divider1()
+                Txt(t("พักเมื่อแบตต่ำกว่า (ไม่ได้ชาร์จ)", "Rest when the battery is below (not charging)"), 14, w = FontWeight.Medium)
+                ChipRow { listOf(20, 10, 0).forEach { v -> Opt(if (v == 0) t("ไม่พัก", "Never") else "$v%", Prefs.batLow == v) { Prefs.set("batLow", v) } } }
+                if (Build.MANUFACTURER.lowercase() in listOf("oneplus", "oppo", "realme")) { Divider1()
+                    GoRow(t("อนุญาตกิจกรรมเบื้องหลัง", "Allow background activity"), t("ข้อมูลแอป → การใช้แบตเตอรี่", "App info → Battery usage")) { appInfo(ctx) } }
             }
-            Card(pad = 16.dp) {
-                Txt(t("บีบแล้วส่งต่อ", "Convert and share"), 15, w = FontWeight.SemiBold)
-                Txt(t("แชร์วิดีโอจากแกลเลอรีมาที่ MeConverter แอปจะบีบด่วนแล้วเปิดหน้าส่งต่อให้ · ขนาดไฟล์สูงสุด:", "Share a video from the gallery to MeConverter: it is converted at once and the share sheet opens · largest file:"), 12, MUT)
-                ChipRow {
-                    listOf(0L, 10_000_000L, 25_000_000L, 50_000_000L).forEach { v -> val on = Prefs.shareMax == v
-                        Chip(if (v == 0L) t("ไม่จำกัด", "No limit") else "${v / 1_000_000} MB", if (on) ACBG else CARD, if (on) AC else SUB, if (on) AC else LINE) { Prefs.set("shareMax", v) } }
+
+            Group(t("แอป", "App"))
+            Card(pad = 14.dp) {
+                GoRow(t("AI บนเครื่องนี้", "The AI on this phone"), t("เรียนรู้จากไฟล์ที่บีบแล้ว · ดูสิ่งที่ตัดสินใจเอง", "Learns from every file · see what it decided"), arrow = if (aiOpen) Ic.up else Ic.down) { aiOpen = !aiOpen }
+                if (aiOpen) {
+                    var reset by remember { mutableStateOf(false) }; var tickAi by remember { mutableStateOf(0) }
+                    key(tickAi) { com.goonightza.meconverter.engine.Checks.summary().forEach { Txt("· $it", 13, SUB) } }
+                    Ghost(t("เริ่มเรียนรู้ใหม่", "Start these decisions over"), Ic.refresh, modifier = Modifier.fillMaxWidth()) { reset = true }
+                    if (reset) androidx.compose.material3.AlertDialog(onDismissRequest = { reset = false }, containerColor = CARD,
+                        title = { Txt(t("เริ่มเรียนรู้ใหม่?", "Start over?"), 17, w = FontWeight.SemiBold) },
+                        text = { Txt(t("งานตรวจทุกอย่างกลับมาเปิด และ AI จะเก็บสถิติใหม่ · ค่าคุณภาพที่เรียนรู้ไว้ยังอยู่", "Every check comes back on and the AI counts again · the quality it learned stays"), 14, SUB) },
+                        confirmButton = { Ghost(t("เริ่มใหม่", "Start over"), color = AC) { com.goonightza.meconverter.engine.Checks.reset(); reset = false; tickAi++ } },
+                        dismissButton = { Ghost(t("ยกเลิก", "Cancel")) { reset = false } })
                 }
-            }
-            Card(pad = 16.dp) {
-                Txt(t("ไฟล์ที่เคยบีบ", "Converted before"), 15, w = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Count(t("บีบแล้ว", "Converted"), "${Library.done.size}", true, Modifier.weight(1f)) { act.go(Scr.History) }
-                    Count(t("ยังไม่บีบ", "Not yet"), "${Library.cand.size}", false, Modifier.weight(1f)) { act.go(Scr.Home) }
+                Divider1()
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Txt(t("ภาษา", "Language"), 14, w = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    Opt("ไทย", Prefs.lang == "th") { Prefs.set("lang", "th") }; Opt("English", Prefs.lang == "en") { Prefs.set("lang", "en") }
                 }
-                Txt(t("จำไฟล์จากเนื้อในไฟล์ ไม่ใช่ชื่อ จึงไม่บีบซ้ำแม้ย้ายหรือเปลี่ยนชื่อ · ไฟล์ที่แอปอื่นบีบมาแล้วจะถูกข้ามด้วย",
-                    "Files are recognised by their content, not their name, so moving or renaming never makes the app redo them · files other apps already shrank are skipped"), 12, MUT)
+                Divider1()
+                GoRow(t("วินิจฉัยปัญหา", "Diagnostics")) { act.go(Scr.Diag) }
+                Divider1()
+                GoRow(t("เกี่ยวกับ", "About"), right = BuildConfig.VERSION_NAME, arrow = if (about) Ic.up else Ic.down) { about = !about }
+                if (about) Txt("MeConverter ${BuildConfig.VERSION_NAME} · ${Ff.version()}\n" + t("ทุกอย่างทำในเครื่อง แอปไม่มีสิทธิ์ใช้อินเทอร์เน็ต\nใช้ Media3 (Apache 2.0), FFmpeg (LGPL 2.1), Opus (BSD), dav1d (BSD) และ libvmaf (BSD-2-Clause-Patent) · ซอร์สโค้ดและสคริปต์บิลด์อยู่ที่ github.com/goonightza-coder/MeConverter",
+                    "Everything happens on the phone; the app has no internet permission\nUses Media3 (Apache 2.0), FFmpeg (LGPL 2.1), Opus (BSD), dav1d (BSD) and libvmaf (BSD-2-Clause-Patent) · source and build script at github.com/goonightza-coder/MeConverter"), 12, MUT)
             }
-            Card(pad = 16.dp) {
-                Txt(t("ภาษา", "Language"), 15, w = FontWeight.SemiBold)
-                ChipRow {
-                    Chip("ไทย", if (Prefs.lang == "th") ACBG else CARD, if (Prefs.lang == "th") AC else SUB, if (Prefs.lang == "th") AC else LINE) { Prefs.set("lang", "th") }
-                    Chip("English", if (Prefs.lang == "en") ACBG else CARD, if (Prefs.lang == "en") AC else SUB, if (Prefs.lang == "en") AC else LINE) { Prefs.set("lang", "en") }
-                }
-            }
-            Card(pad = 16.dp) {
-                Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { act.go(Scr.Diag) }.heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Txt(t("วินิจฉัยปัญหา", "Diagnostics"), 15, modifier = Modifier.weight(1f)); Ico(Ic.chev, 18.dp, MUT) }
-                Txt("MeConverter ${BuildConfig.VERSION_NAME} · ${Ff.version()}", 12, MUT, modifier = Modifier.clickable { taps++ })
-                Txt(t("ใช้ Media3 (Apache 2.0), FFmpeg (LGPL 2.1), Opus (BSD), dav1d (BSD) และ libvmaf (BSD-2-Clause-Patent) · ซอร์สโค้ดและสคริปต์บิลด์อยู่ที่ github.com/goonightza-coder/MeConverter",
-                    "Uses Media3 (Apache 2.0), FFmpeg (LGPL 2.1), Opus (BSD), dav1d (BSD) and libvmaf (BSD-2-Clause-Patent) · source and build script at github.com/goonightza-coder/MeConverter"), 11, MUT)
-            }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(12.dp))
         }
     }
 }
+
+@Composable private fun Group(name: String) = Txt(name, 13, MUT, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
+
+/** Something the user has to allow; gone once it is. */
+@Composable private fun Notice(text: String, onAllow: () -> Unit) =
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(WARNBG).border(1.dp, androidx.compose.ui.graphics.Color(0xFF4A3820), RoundedCornerShape(14.dp)).padding(start = 14.dp, end = 6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Txt(text, 13, WARNINK, modifier = Modifier.weight(1f).padding(vertical = 8.dp))
+        Txt(t("อนุญาต", "Allow"), 14, AC, FontWeight.SemiBold, Modifier.clickable(role = Role.Button, onClick = onAllow).padding(horizontal = 8.dp, vertical = 12.dp)) }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable fun ChipRow(content: @Composable () -> Unit) =
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
 
 private fun appCtxSafe(): Context = com.goonightza.meconverter.core.appCtx
-
-@Composable private fun Count(label: String, n: String, on: Boolean, m: Modifier, onClick: () -> Unit) =
-    Column(m.clip(RoundedCornerShape(12.dp)).background(if (on) ACBG else androidx.compose.ui.graphics.Color(0xFF222934)).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp)) {
-        Txt(label, 12, if (on) ACINK else SUB); Txt(n, 20, if (on) AC else INK, FontWeight.Bold) }
 
 @Composable
 fun DupsScreen(act: Act, onBack: () -> Unit) {

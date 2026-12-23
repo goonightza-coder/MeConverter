@@ -67,8 +67,12 @@ object Db : SQLiteOpenHelper(appCtxOrNull(), "mc.db", null, 4) {
     data class Qa(val itemId: Long, val plan: String, val src: String, val out: String, val tmp: Boolean)
     @Synchronized fun putQa(q: Qa) { writableDatabase.insertWithOnConflict("qa", null, ContentValues().apply {
         put("item_id", q.itemId); put("plan", q.plan); put("src", q.src); put("out", q.out); put("tmp", if (q.tmp) 1 else 0); put("ts", System.currentTimeMillis()) }, SQLiteDatabase.CONFLICT_REPLACE) }
-    fun qaNext(): Qa? = readableDatabase.rawQuery("SELECT item_id,plan,src,out,tmp FROM qa ORDER BY ts ASC LIMIT 1", null).use { c ->
-        if (!c.moveToFirst()) null else Qa(c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getString(3) ?: "", c.getInt(4) == 1) }
+    fun qaRows(): List<Qa> = readableDatabase.rawQuery("SELECT item_id,plan,src,out,tmp FROM qa ORDER BY ts ASC", null).use { c ->
+        buildList { while (c.moveToNext()) add(Qa(c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getString(3) ?: "", c.getInt(4) == 1)) } }
+    /** How far a file's checking has come (its place in the line stays). */
+    @Synchronized fun setQaPlan(itemId: Long, plan: String) { writableDatabase.update("qa", ContentValues().apply { put("plan", plan) }, "item_id=?", arrayOf("$itemId")) }
+    /** True while a file's quality (VMAF) is still to be measured; false when only pictures are left to check. */
+    fun qaVmafLeft(): Boolean = qaRows().any { com.goonightza.meconverter.engine.Quality.QaState.dec(it.plan).vm.isEmpty() }
     /** Files whose quality is still to be measured, in the order they are taken (the Queue screen shows them). */
     fun qaItems(): List<Item> = q("id IN (SELECT item_id FROM qa)").let { l ->
         val order = readableDatabase.rawQuery("SELECT item_id FROM qa ORDER BY ts ASC", null).use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }
@@ -130,6 +134,9 @@ object Db : SQLiteOpenHelper(appCtxOrNull(), "mc.db", null, 4) {
     /** True if this content is one of the app's own outputs. */
     fun isOutput(fp: String): Boolean = fp.isNotEmpty() && q("out_fp=?", arrayOf(fp), "id DESC", "1").isNotEmpty()
     fun outputUris(): Set<String> = q("out_uri != ''").map { it.outUri }.toSet()
+    /** Goes next: ahead of every other waiting file. */
+    @Synchronized fun first(id: Long) { val top = queued().filter { it.id != id }.maxOfOrNull { it.prio } ?: 0L
+        writableDatabase.execSQL("UPDATE files SET prio=? WHERE id=?", arrayOf<Any>(top.coerceAtMost(Long.MAX_VALUE - 10) + 1, id)) }
     fun nextQueued(): Item? = q("status='queued'", order = "prio DESC, id ASC", limit = "1").firstOrNull()
     fun queued(): List<Item> = q("status IN ('queued','running')", order = "prio DESC, id ASC")
     fun recent(n: Int = 30): List<Item> = q("status IN ('done','skipped','failed','dup') AND hidden=0", order = "ts DESC", limit = "$n")

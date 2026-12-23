@@ -45,7 +45,11 @@ class Slot {
     var pct by mutableFloatStateOf(0f)
     var detail by mutableStateOf("")
     var itemId by mutableLongStateOf(0L)
-    fun clear() { name = ""; stage = null; pct = 0f; detail = ""; itemId = 0L }
+    /** For the speed shown while encoding: since when (0 = not yet), from how far, and how long the video is. */
+    var t0 by mutableLongStateOf(0L); var p0 = 0f; var durMs = 0L
+    /** Seconds of video per second, or null until it can be told (15 s). */
+    fun speed(): Double? { val el = System.currentTimeMillis() - t0; return if (t0 == 0L || el < 15_000 || pct <= p0) null else (pct - p0) * durMs / el.toDouble() }
+    fun clear() { name = ""; stage = null; pct = 0f; detail = ""; itemId = 0L; t0 = 0L; durMs = 0L }
 }
 
 /** What the queue is doing right now, for the screens (Compose state). */
@@ -65,6 +69,8 @@ object Jobs {
     var qaId by mutableLongStateOf(0L)
     var qaPct by mutableFloatStateOf(0f)
     var qaWait by mutableStateOf("")
+    /** Pieces whose picture is checked, "38/70" ("" while the quality is measured). */
+    var qaPart by mutableStateOf("")
     /** Every file is made; only quality measuring is left. */
     var onlyMeasuring by mutableStateOf(false)
     // the first converter, for screens that show one file
@@ -116,7 +122,7 @@ class ConvertService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun setPaused(p: Boolean) { Jobs.paused = p; Prefs.set("paused", p) }
+    private fun setPaused(p: Boolean) { Jobs.slots.forEach { it.t0 = 0L }; Jobs.paused = p; Prefs.set("paused", p) }
     private fun pausedText() = t("พักไว้", "Paused") + (if (Jobs.name.isNotEmpty()) " · ${Jobs.name} ${(Jobs.stagePct * 100).toInt()}%" else "")
     private fun holdWake() {
         if (wake?.isHeld == true) return
@@ -154,10 +160,11 @@ class ConvertService : Service() {
     /** One file on one converter. */
     private suspend fun one(slot: Int, item: Item, together: () -> Boolean) {
         val sl = Jobs.slots[slot]
-        sl.name = item.name; sl.stage = Stage.ANALYZE; sl.pct = Db.job(item.id)?.pct ?: 0f; sl.detail = ""; sl.itemId = item.id; Jobs.tick++
+        sl.name = item.name; sl.stage = Stage.ANALYZE; sl.pct = Db.job(item.id)?.pct ?: 0f; sl.detail = ""; sl.itemId = item.id; sl.t0 = 0L; sl.durMs = item.durMs; Jobs.tick++
         val t0 = System.currentTimeMillis(); var tog = together()
         Jobs.finishing = false
-        val o = try { Convert.run(this, item) { s, p, d -> sl.stage = s; sl.pct = p; if (d.isNotEmpty()) sl.detail = d; tog = tog && together(); notifyStage(item.name, s, p) } }
+        val o = try { Convert.run(this, item) { s, p, d -> sl.stage = s; sl.pct = p; if (d.isNotEmpty()) sl.detail = d
+                if (s == Stage.ENCODE && sl.t0 == 0L && !Jobs.paused) { sl.p0 = p; sl.t0 = System.currentTimeMillis() }; tog = tog && together(); notifyStage(item.name, s, p) } }
             catch (e: CancellationException) { sl.clear(); Jobs.tick++; Jobs.finishing = false; throw e }
             finally { Jobs.finishing = false }
         val wall = System.currentTimeMillis() - t0
@@ -204,8 +211,9 @@ class ConvertService : Service() {
             coroutineScope {
                 // quality of finished files, next to the converters (CPU, low thread count)
                 var qa: kotlinx.coroutines.Job? = null
-                fun startQa() { if (qa?.isActive != true && Db.qaCount() > 0) qa = launch(Dispatchers.IO) { Jobs.measuring = Db.qaCount()
-                    Quality.drain { id -> Jobs.measuring = Db.qaCount(); Db.get(id)?.let { Originals.mark(it) }; Originals.trySilent(this@ConvertService); Jobs.tick++ }
+                // next to the converters: quality only. Pictures (every piece): when nothing is left to convert (3.23)
+                fun startQa(pictures: Boolean = false) { if (qa?.isActive != true && (if (pictures) Db.qaCount() > 0 else Db.qaVmafLeft())) qa = launch(Dispatchers.IO) { Jobs.measuring = Db.qaCount()
+                    Quality.drain(pictures = pictures) { id -> Jobs.measuring = Db.qaCount(); Db.get(id)?.let { Originals.mark(it) }; Originals.trySilent(this@ConvertService); Jobs.tick++ }
                     Jobs.measuring = 0 } }
                 val busy = arrayOfNulls<kotlinx.coroutines.Job>(2)
                 while (true) {
@@ -231,14 +239,16 @@ class ConvertService : Service() {
                     if (busy.none { it?.isActive == true } && Db.nextQueued() == null) {
                         // last files' quality; a file queued meanwhile starts at once (3.10: it waited for the measuring,
                         // then the loop ended and the file sat in the queue)
-                        startQa()
                         // 3.22: said plainly instead of leaving the last file's text up while it waits for a cool phone
-                        if (qa?.isActive == true) { Jobs.onlyMeasuring = true; var said = ""
+                        suspend fun waitQa() { if (qa?.isActive != true) return
+                            Jobs.onlyMeasuring = true; var said = ""
                             while (qa?.isActive == true && Db.nextQueued() == null) {
                                 val s = if (Jobs.waiting.isNotEmpty() || Jobs.paused) "" else measuringText()
                                 if (s.isEmpty()) said = "" else if (s != said) { said = s; notifyText(s, if (Jobs.qaWait.isEmpty()) (Jobs.qaPct * 100).toInt() else -1) }
                                 delay(400) }
                             Jobs.onlyMeasuring = false }
+                        waitQa()   // the measuring that ran next to the last file
+                        if (Db.nextQueued() == null) { startQa(pictures = true); waitQa() }
                         if (Db.nextQueued() != null) { Diag.count("queue.joined_late"); continue }
                         // the phone's one-time keyframe test, only now that nothing waits (never delays a file)
                         try { Experiment.runIfReady() } catch (e: CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "exp") }
@@ -298,7 +308,8 @@ class ConvertService : Service() {
     }
     private fun measuringText() = t("บีบเสร็จแล้ว · ", "Converted · ") + when (Jobs.qaWait) {
         "cool" -> t("รอเครื่องเย็นเพื่อตรวจคุณภาพ", "waiting for the phone to cool to check quality")
-        else -> t("ตรวจคุณภาพ ${(Jobs.qaPct * 100).toInt()}%", "checking quality ${(Jobs.qaPct * 100).toInt()}%") }
+        else -> if (Jobs.qaPart.isNotEmpty()) t("ตรวจภาพ ${Jobs.qaPart} ชิ้น", "checking pictures ${Jobs.qaPart}")
+            else t("ตรวจคุณภาพ ${(Jobs.qaPct * 100).toInt()}%", "checking quality ${(Jobs.qaPct * 100).toInt()}%") }
     private fun notifyTrashWaiting() = notifyTrashWaiting(this)
     /** "Convert and share": done → one tap opens Android's share sheet with the new file. */
     private fun notifyShare(it: Item) {
@@ -313,7 +324,7 @@ class ConvertService : Service() {
         notifyTrashWaiting()
         stopForeground(STOP_FOREGROUND_REMOVE)
         val n = Notification.Builder(this, "convert").setSmallIcon(R.drawable.ic_notif).setContentTitle(t("บีบเสร็จแล้ว", "All done"))
-            .setContentText(t("ได้พื้นที่คืน ", "Space freed ") + mb(Jobs.savedThisRun)).setAutoCancel(true)
+            .setContentText(t("เล็กลง ", "Smaller by ") + mb(Jobs.savedThisRun)).setAutoCancel(true)
             .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)).build()
         nm.notify(2, n)
     }

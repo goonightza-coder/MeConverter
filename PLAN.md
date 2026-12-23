@@ -392,3 +392,22 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
   anyway. One file at a time whoever asks (mutex). RECEIVE_BOOT_COMPLETED added (needed for persisted jobs).
 - The measuring list entry goes only after the result is saved; rows left "being measured" by the old order are freed at start.
 - Opening the app with a queue the user stopped no longer starts that queue just because a measurement was left.
+
+## 3.23
+- 3.22 report: 2 h file 499.0 MB at 11.2x, VMAF 92.2 / 88.2; only 2 of 70 pieces measured in the file (warm), and one easy
+  first piece had set the rest to x0.85.
+- Quality target is a number, 85–97 (Settings, and per file); standard 92 (93 before; a hand-picked 90/95 stays).
+  Planner.qf is continuous.
+- Scene: bits shared between the pieces by how busy each is (the original's bytes in it, or the analysis motion), with an
+  exponent learned from the pieces measured in each file (starts at 0.5 = the old square root). Same total.
+- In-file control waits for three measured pieces, then the geometric mean of the last four (exception: a piece more than
+  6 below the target raises the rest at once).
+- The picture check left the conversion. After converting, when nothing is being converted and the phone is cool, one
+  frame of every piece not measured yet (one core, qa row keeps how far it came: plan|starts|seen|vmaf). Under 18 dB:
+  confirmed with VMAF, then the video is made again (first as before, next time in one pass, then kept with a warning).
+  The converter stays up at most 10 min for a warm phone, MeasureJob carries on. A file is in History when all is done.
+- Screens: Home (pick several, "all" asks first, one row for the space that can be freed -> SpaceScreen), before
+  converting (button always in sight, AI's choices folded), Queue (one card, next/remove per file), History (by day,
+  pictures, quality tag, original's state, share/remove several), compare (keep both / replace / delete the original, to
+  the trash or for good; save a copy to), player (plays by itself, hold for the original, places worth a look, ±10 s,
+  sound switch), Settings (four groups). Gone: "convert and share" button, share size limit, "converted before" card.

@@ -559,6 +559,46 @@ class SmokeTest {
         log("timings:" + Diag.report(ctx, "").lines().filter { it.contains("analyze") || it.contains("audio") || it.contains("encode.piece") }.joinToString(" ·"))
         log("speed: ${Diag.noteOf("speed.files")} · sound ${Diag.noteOf("audio.speed")}")
         log("quality per file: ${Diag.noteOf("vmaf.files")}")
+        // 3.23: after the quality, one frame of every piece not measured yet; carries on where it stopped; a faulty piece is
+        // confirmed before the video is made again, and the original stays
+        run {
+            val it0 = Db.history().firstOrNull { it.name == "test_l.mp4" && it.outUri.isNotEmpty() }
+            if (it0 == null) { log("picture check skipped: no file in pieces"); return@run }
+            val si = Probe.read(ctx, Uri.parse(it0.uri)); val oi = Probe.read(ctx, Uri.parse(it0.outUri)); val pl = Planner.make(oi, null).copy(crop = null, hdr = "")
+            val starts = listOf(0L, 5_000_000L, 10_000_000L, 15_000_000L)
+            fun put(seen: Set<Int>) { Db.save(it0.copy(vmaf = -1.0)); Db.putQa(Db.Qa(it0.id, Quality.QaState(pl, starts, seen, "v91.50").enc(), si.path, oi.path, false)) }
+            Prefs.putString("spots_${it0.id}", "")
+            val m0 = Diag.get("piece.match_confirm"); val f0 = Diag.get("pic.files")
+            // stopped after two pieces, then carried on
+            put(emptySet()); runBlocking { Quality.drain(gated = false, stop = { Quality.QaState.dec(Db.qaRows().first().plan).seen.size >= 2 }) { } }
+            val half = Db.qaRows().firstOrNull()?.let { Quality.QaState.dec(it.plan).seen }
+            runBlocking { Quality.drain(gated = false) { } }
+            val r = Db.get(it0.id)!!
+            check("picture check: stops, carries on, good pieces pass", half == setOf(0, 1) && Db.qaCount() == 0 && r.vmaf == 91.5 && Diag.get("pic.files") == f0 + 1 && Diag.get("piece.match_confirm") == m0 && Prefs.string("spots_${it0.id}", "").isNotEmpty(),
+                "half $half · vmaf ${r.vmaf} · confirmed ${Diag.get("piece.match_confirm") - m0} · spots ${Prefs.string("spots_${it0.id}", "")} · ${Diag.noteOf("piece.match")}")
+            // reads far off, but the measurement says it is fine: nothing is made again
+            put(setOf(0, 1)); Quality.testFarPiece = 2; Quality.testFarVmaf = 88.0; runBlocking { Quality.drain(gated = false) { } }
+            check("picture check: a wrong alarm is not made again", Db.get(it0.id)?.status == "done" && Db.queued().isEmpty(), Diag.noteOf("piece.match"))
+            put(setOf(0, 1)); Quality.testFarPiece = 2; Quality.testFarVmaf = 12.0; runBlocking { Quality.drain(gated = false) { } }
+            val q = Db.queued().firstOrNull { it.uri == it0.uri }
+            check("picture check: a faulty piece is made again, the original stays", q != null && Db.qaCount() == 0 && !Originals.isTrashed(ctx, Uri.parse(it0.uri)) && Prefs.string("ai_${it0.id}", "").contains("minute 0"),
+                "queued ${q != null} · ${Prefs.string("ai_${it0.id}", "")}")
+            q?.let { Db.delete(it.id) }
+        }
+        // bits shared by how hard each part is: nothing before three measured, the total stays, learned from what was needed
+        run {
+            val S = com.goonightza.meconverter.engine.Scene; val keepXx = Prefs.long("sc_src_xx", 0); val keepXy = Prefs.long("sc_src_xy", 0); val keepN = Prefs.int("sc_src_n", 0)
+            Prefs.putLong("sc_src_xx", 0); Prefs.putLong("sc_src_xy", 0); Prefs.putInt("sc_src_n", 0)
+            val x = listOf(-0.7, -0.2, 0.3, 0.6); val len = listOf(100.0, 100.0, 100.0, 60.0)
+            val a0 = S.alpha("src"); val sh = S.share(x, len, "src"); val mean = sh.indices.sumOf { sh[it] * len[it] } / len.sum()
+            repeat(4) { S.learn("src", x.map { v -> v to 6.0 + 0.8 * v }) }
+            val a1 = S.alpha("src")
+            check("scenes: shares keep the total, learned towards what was needed", kotlin.math.abs(mean - 1) < 0.001 && sh[0] < 1 && sh[3] > 1 && a0 == 0.5 && a1 in 0.65..0.85, "start $a0 learned $a1 · ${sh.map { "%.2f".format(Locale.US, it) }}")
+            check("in-file: nothing changes before three measured", S.rest(listOf(0.85, 0.85)) == null && kotlin.math.abs((S.rest(listOf(0.85, 1.0, 1.15)) ?: 0.0) - 0.992) < 0.01, "${S.rest(listOf(0.85, 1.0, 1.15))}")
+            Prefs.putLong("sc_src_xx", keepXx); Prefs.putLong("sc_src_xy", keepXy); Prefs.putInt("sc_src_n", keepN)
+            val qf = (85..97).map { Planner.qf(it) }
+            check("every quality number changes the size", qf.zipWithNext().all { (p, n) -> n > p * 1.05 } && kotlin.math.abs(Planner.qf(93) - 1) < 1e-9 && Prefs.quality == 92, "92: ${"%.2f".format(Locale.US, Planner.qf(92))} · 95: ${"%.2f".format(Locale.US, Planner.qf(95))} · default ${Prefs.quality}")
+        }
         check("long videos are also measured at a piece start", Diag.noteOf("vmaf.files").contains("piece start"), Diag.noteOf("vmaf.files").take(300))
 
     }
@@ -635,11 +675,32 @@ class SmokeTest {
         check("new video offered", Library.fresh.any { it.name == "new_video.mp4" }, "fresh ${Library.fresh.map { it.name }}")
         rule.waitForIdle(); Thread.sleep(800)
         tap("Home"); shot("05_home_new")
+        // Home (3.23): several videos picked at once; "all" asks first; the analysis screen's button and quality number
+        try {
+            tap("Select"); check("home: pick mode", rule.onAllNodesWithText("Select all").fetchSemanticsNodes().isNotEmpty())
+            tap("Select all"); shot("05b_home_pick")
+            check("home: picked files counted", rule.onAllNodesWithText("selected", substring = true).fetchSemanticsNodes().isNotEmpty())
+            tap("Cancel")
+            val q0 = Db.queued().size; tap("Convert all", sub = true); shot("05c_home_ask")
+            check("home: all asks before starting", rule.onAllNodesWithText("Start now?", substring = true).fetchSemanticsNodes().isNotEmpty() && Db.queued().size == q0 && !Jobs.running)
+            tap("Cancel")
+            tap("new_video.mp4"); var aw = 0
+            while (aw < 40 && rule.onAllNodesWithText("Convert this video").fetchSemanticsNodes().isEmpty()) { rule.waitForIdle(); Thread.sleep(500); aw++ }
+            shot("05d_analysis")
+            check("analysis: button in sight without scrolling", rule.onAllNodesWithText("Convert this video").fetchSemanticsNodes().firstOrNull()?.let { n -> n.boundsInRoot.height > 10 && n.boundsInRoot.bottom <= n.root!!.semanticsOwner.rootSemanticsNode.boundsInRoot.bottom } == true)
+            val before = Prefs.quality; rule.onAllNodesWithContentDescription("Higher quality").onLast().performClick(); rule.waitForIdle(); Thread.sleep(400)
+            check("analysis: quality number goes up by one, for this file only", rule.onAllNodesWithText("${before + 1}").fetchSemanticsNodes().isNotEmpty() && Prefs.quality == before)
+            tap("When it is done"); tap("More options"); shot("05e_analysis_open")
+            rule.onAllNodesWithContentDescription("Back").onLast().performClick(); rule.waitForIdle(); Thread.sleep(500)
+        } catch (e: Throwable) { check("home and analysis screens", false, e.toString()) }
         tap("Queue"); shot("06_queue")
         tap("History"); shot("07_history")
-        try { Thread.sleep(1000); tap("Restore", sub = true); var rw = 0
+        try { Thread.sleep(1000); tap("Home"); tap("Manage space"); shot("07b_space"); tap("Restore all"); var rw = 0
             while (rw < 30 && Originals.isTrashed(ctx, svc[0])) { Thread.sleep(1000); rw++ }
             check("original restored from the trash", !Originals.isTrashed(ctx, svc[0]), "after ${rw}s")
+            tap("History"); tap("Select"); rule.onAllNodesWithText("svc_c.mp4", substring = true).onLast().performClick(); rule.waitForIdle(); shot("07c_history_pick")
+            check("history: picked file can be shared or removed", rule.onAllNodesWithText("Share 1").fetchSemanticsNodes().isNotEmpty() && rule.onAllNodesWithText("Remove 1", substring = true).fetchSemanticsNodes().isNotEmpty())
+            tap("Cancel")
         } catch (e: Throwable) { check("restore button", false, e.toString()) }
         Prefs.set("autoTrash", false)
         // only the service's files in History, so the one to open is on screen (the list grew with the piece tests)
@@ -649,14 +710,20 @@ class SmokeTest {
             rule.onAllNodesWithText("svc_c.mp4", substring = true).onLast().performClick(); rule.waitForIdle(); Thread.sleep(2500); shot("08_compare")
             // full screen: both play in step, one frame forward, close
             val pl0 = Diag.get("compare.playing"); val st0 = Diag.get("compare.step")
-            tap("Play and compare full screen"); Thread.sleep(2500); shot("08b_full_compare")
-            rule.onAllNodesWithContentDescription("Play").onLast().performClick(); var pw = 0
-            while (pw < 20 && Diag.get("compare.playing") == pl0) { rule.waitForIdle(); Thread.sleep(300); pw++ }
-            check("full-screen compare plays", Diag.get("compare.playing") > pl0)
+            tap("Replace the original"); shot("08a_compare_replace")
+            check("compare: replacing says what happens", rule.onAllNodesWithText("Replace · original to the trash").fetchSemanticsNodes().isNotEmpty())
+            tap("For good · no undo"); check("compare: deleting for good says so", rule.onAllNodesWithText("Replace · delete original for good").fetchSemanticsNodes().isNotEmpty())
+            tap("Play and compare full screen"); var pw = 0
+            // 3.23: plays by itself
+            while (pw < 40 && Diag.get("compare.playing") == pl0) { rule.waitForIdle(); Thread.sleep(300); pw++ }
+            check("full-screen compare plays by itself", Diag.get("compare.playing") > pl0); shot("08b_full_compare")
+            val sp0 = Diag.get("compare.spot"); tap("Worth a look", sub = true); check("compare: goes to a place worth a look", Diag.get("compare.spot") > sp0)
+            tap("Sound: new"); check("compare: sound switches", rule.onAllNodesWithText("Sound: original").fetchSemanticsNodes().isNotEmpty())
             rule.onAllNodesWithContentDescription("Next frame").onLast().performClick(); rule.waitForIdle(); Thread.sleep(800); shot("08c_full_step")
             check("frame step", Diag.get("compare.step") > st0)
             rule.onAllNodesWithContentDescription("Close").onLast().performClick(); rule.waitForIdle(); Thread.sleep(800)
-            tap("Keep both") } catch (e: Throwable) { check("compare screen", false, e.toString()) }
+            tap("Keep both"); tap("Done")
+            check("compare: keep both changes nothing", !Originals.isTrashed(ctx, svc[0]) && Db.byUri(svc[0].toString())?.origTrashed == 0) } catch (e: Throwable) { check("compare screen", false, e.toString()) }
         measureJobTest()
         tap("Settings"); shot("09_settings")
         // the resolution chips wrap instead of squeezing the last one ("Keep" must lie flat)
@@ -703,6 +770,15 @@ class SmokeTest {
             check("new file took the original's name", after?.name == "test_r.mp4" && after.relPath == "Movies/MCTest/", "${after?.relPath}${after?.name}")
         }
         Prefs.set("replaceOrig", false); Prefs.set("autoTrash", false)
+        // 3.23, "replace" from the compare screen: the new file moves to the original's folder and takes its name; where
+        // Android does not allow videos (Download) it only takes the name
+        run {
+            fun made(n: String) = add("e.mp4", n).toString()
+            val i1 = Item(name = "holiday.mkv", relPath = "Movies/MCPlace/", outUri = made("holiday_mc.mp4")); val w1 = Originals.takePlace(ctx, i1); val r1 = Probe.read(ctx, Uri.parse(i1.outUri))
+            val i2 = Item(name = "clip.mp4", relPath = "Download/", outUri = made("clip_mc.mp4")); val w2 = Originals.takePlace(ctx, i2); val r2 = Probe.read(ctx, Uri.parse(i2.outUri))
+            check("compare replace: place and name", w1 == "folder" && r1.relPath == "Movies/MCPlace/" && r1.name == "holiday.mp4", "$w1 · ${r1.relPath}${r1.name}")
+            check("compare replace: from Download, name only", w2 == "name" && r2.name == "clip.mp4", "$w2 · ${r2.relPath}${r2.name}")
+        }
     }
 
 }

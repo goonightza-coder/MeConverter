@@ -95,6 +95,32 @@ object Originals {
         return false
     }
 
+    /** True when the new file can go to the original's place: a file of this app in Android's video list (not one in a
+     *  folder the user chose, which Android hands out through another door). */
+    fun canTakePlace(it: Item) = it.outUri.isNotEmpty() && Uri.parse(it.outUri).authority == MediaStore.AUTHORITY
+
+    /**
+     * 3.23, "replace" chosen on the compare screen, after the original is out of the way: the new file moves to the
+     * original's folder and takes its name. Android lets apps keep videos only under DCIM, Movies and Pictures; from
+     * anywhere else (Download) it stays in Movies/MeConverter, with the original's name. Returns "folder", "name" or "".
+     */
+    fun takePlace(ctx: Context, it: Item): String {
+        if (!canTakePlace(it)) return ""
+        val u = Uri.parse(it.outUri); val base = it.name.substringBeforeLast('.')
+        val rel = it.relPath.ifEmpty { try { Probe.read(ctx, Uri.parse(it.uri)).relPath } catch (_: Throwable) { "" } }
+        fun put(name: String, dir: String?) = try { ctx.contentResolver.update(u, ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            if (dir != null) put(MediaStore.MediaColumns.RELATIVE_PATH, dir) }, null, null) > 0 } catch (_: Throwable) { false }
+        for (n in listOf("$base.mp4", "${base}_1.mp4")) if (rel.isNotEmpty() && put(n, rel)) { Diag.count("place.folder"); return "folder" }
+        for (n in listOf("$base.mp4", "${base}_1.mp4")) if (put(n, null)) { Diag.count("place.name"); return "name" }
+        Diag.count("place.failed"); return ""
+    }
+
+    /** Before an original comes back from the trash: a new file that took its name steps aside. */
+    fun stepAside(ctx: Context, it: Item) {
+        if (Over.dec(it.over).dest() < Dest.REPLACE_TRASH || !canTakePlace(it)) return
+        try { ctx.contentResolver.update(Uri.parse(it.outUri), ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, it.name.substringBeforeLast('.') + "_mc.mp4") }, null, null) } catch (_: Throwable) {}
+    }
+
     private fun finishReplace(ctx: Context, it: Item) {
         val base = it.name.substringBeforeLast('.')
         var named = false

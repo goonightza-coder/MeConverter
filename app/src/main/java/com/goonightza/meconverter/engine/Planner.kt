@@ -75,6 +75,8 @@ object Planner {
      * moves this up or down from the quality measured on this phone's own encoder.
      */
     private fun baseBpp(kind: String) = when (kind) { "talk" -> 0.045; "screen" -> 0.04; "action" -> 0.075; else -> 0.06 }
+    /** Bits for quality target q compared with 93 (3.23: every number from 85 to 97 can be chosen; it was three steps). */
+    fun qf(q: Int): Double = if (q >= 93) 2.0.pow((q - 93) / 4.6) else 2.0.pow((q - 93) / 6.0)
     fun codecFactor(c: String) = when (c) { MimeTypes.VIDEO_AV1 -> 0.72; MimeTypes.VIDEO_H264 -> 1.55; else -> 1.0 }
 
     /**
@@ -103,7 +105,7 @@ object Planner {
             else if (kind == "talk" && mx < 2.0 && fr in 28f..31f) outFps = 24f
         }
         val target0 = q.toDouble()
-        val qf = when { target0 >= 95 -> 1.35; target0 <= 90 -> 0.75; else -> 1.0 }
+        val qf = qf(q)
         // sound
         val audio: String; val ak: Int
         if (info.aMime == null || o.mute || Prefs.muteAll) { audio = "none"; ak = 0 } else {

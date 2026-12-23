@@ -74,6 +74,8 @@ object Ic {
     val copy = "M9 9h11v11H9zM5 15H4V4h11v1"; val trash = "M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"
     val dup = "M8 8h12v12H8zM4 16V4h12"; val plus = "M12 5v14M5 12h14"; val film = "M4 5h16v14H4zM4 9h16M4 15h16M8 5v4M16 5v4M8 15v4M16 15v4"
     val warn = "M12 3l10 18H2zM12 10v5M12 18h.01"
+    val down = "M6 9l6 6 6-6"; val up = "M6 15l6-6 6 6"; val minus = "M5 12h14"; val toTop = "M5 4h14M12 20V9M7 14l5-5 5 5"
+    val shield = "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"
     val close = "M6 6l12 12M18 6L6 18"; val expand = "M4 9V4h5M20 15v5h-5M15 4h5v5M9 20H4v-5"
     val share = c(18f, 5f, 3f) + c(6f, 12f, 3f) + c(18f, 19f, 3f) + "M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"
 }
@@ -145,6 +147,57 @@ object Ic {
 
 @Composable fun Tag(text: String, bg: Color = CARD, fg: Color = INK, line: Color = LINE) =
     Box(Modifier.clip(RoundedCornerShape(8.dp)).background(bg).border(1.dp, line, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 5.dp)) { Txt(text, 12, fg) }
+
+/** A small choice among a few (settings, resolution): lies flat, wraps to the next line. */
+@Composable fun Opt(text: String, on: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) =
+    Box(modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(10.dp)).background(if (on) ACBG else CARD).border(1.dp, if (on) AC else LINE, RoundedCornerShape(10.dp))
+        .selectable(on, role = Role.RadioButton, onClick = onClick).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) { Txt(text, 13, if (on) AC else SUB, if (on) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1) }
+
+/** A line that opens something: title, small text under it, value and arrow on the right. */
+@Composable fun GoRow(title: String, sub: String = "", icon: String? = null, right: String = "", arrow: String? = Ic.chev, onClick: () -> Unit) =
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(role = Role.Button, onClick = onClick), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        icon?.let { Ico(it, 18.dp, AC) }
+        Column(Modifier.weight(1f)) { Txt(title, 14, w = FontWeight.Medium); if (sub.isNotEmpty()) Txt(sub, 12, MUT) }
+        if (right.isNotEmpty()) Txt(right, 13, SUB)
+        arrow?.let { Ico(it, 16.dp, MUT) }
+    }
+
+/** The outlined box a [GoRow] sits in on its own (Home). */
+@Composable fun Boxed(modifier: Modifier = Modifier, content: @Composable () -> Unit) =
+    Box(modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(CARD).border(1.dp, LINE, RoundedCornerShape(14.dp)).padding(horizontal = 14.dp)) { content() }
+
+@Composable fun Divider1() = Box(Modifier.fillMaxWidth().height(1.dp).background(DIV))
+
+const val Q_MIN = 85; const val Q_MAX = 97
+fun qualityName(q: Int) = when {
+    q >= 95 -> t("สูง · แทบแยกไม่ออก ไฟล์ใหญ่ขึ้น", "High · hard to tell apart, bigger files")
+    q >= 94 -> t("ค่อนข้างสูง", "Fairly high")
+    q >= 91 -> t("สมดุล · แนะนำ 92", "Balanced · 92 recommended")
+    q >= 89 -> t("ประหยัด · บางฉากนุ่มลงเล็กน้อย", "Saver · some scenes a little softer")
+    else -> t("เล็กมาก · เห็นความต่างได้", "Very small · the difference can be seen") }
+
+/** Quality target as a number: slider and − / + (3.23). */
+@Composable fun QualityPicker(q: Int, onChange: (Int) -> Unit) = Column {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Txt(t("คุณภาพ", "Quality"), 14, w = FontWeight.Medium, modifier = Modifier.weight(1f)); Txt("$q", 24, AC, FontWeight.Bold) }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        IconBtn(Ic.minus, t("ลดคุณภาพ", "Lower quality")) { if (q > Q_MIN) onChange(q - 1) }
+        androidx.compose.material3.Slider(q.toFloat().coerceIn(Q_MIN.toFloat(), Q_MAX.toFloat()), { v -> val n = Math.round(v); if (n != q) onChange(n) },
+            Modifier.weight(1f).semantics { contentDescription = t("คุณภาพ", "Quality") }, valueRange = Q_MIN.toFloat()..Q_MAX.toFloat(),
+            colors = androidx.compose.material3.SliderDefaults.colors(thumbColor = AC, activeTrackColor = AC, inactiveTrackColor = LINE))
+        IconBtn(Ic.plus, t("เพิ่มคุณภาพ", "Higher quality")) { if (q < Q_MAX) onChange(q + 1) }
+    }
+    Txt(qualityName(q), 12, MUT)
+}
+
+/** Round tick of a row that can be picked. */
+@Composable fun Tick(on: Boolean) = Box(Modifier.size(22.dp).clip(CircleShape).background(if (on) AC else Color.Transparent).border(2.dp, if (on) AC else Color(0xFF5A6575), CircleShape),
+    contentAlignment = Alignment.Center) { if (on) Ico(Ic.check, 14.dp, BG) }
+
+/** The bar that stays at the bottom of a screen with its main button. */
+@Composable fun BottomBar(content: @Composable ColumnScope.() -> Unit) = Column(Modifier.fillMaxWidth().background(NAV)) {
+    Box(Modifier.fillMaxWidth().height(1.dp).background(LINE))
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content) }
 
 private val thumbs = LruCache<String, ImageBitmap>(80)
 /** Android's own thumbnail for a video (cached). */

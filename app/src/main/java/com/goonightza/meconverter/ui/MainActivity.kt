@@ -39,7 +39,7 @@ import com.goonightza.meconverter.engine.Library
 
 sealed class Scr {
     object Home : Scr(); object Queue : Scr(); object History : Scr(); object Settings : Scr()
-    class Analysis(val uri: Uri) : Scr(); class Compare(val id: Long) : Scr(); class Full(val id: Long) : Scr(); object Dups : Scr(); object Diag : Scr()
+    class Analysis(val uri: Uri) : Scr(); class Compare(val id: Long) : Scr(); class Full(val id: Long) : Scr(); object SpaceS : Scr(); object Dups : Scr(); object Diag : Scr()
 }
 
 /** Things screens ask of the activity: permissions, Android's trash dialog, pickers. */
@@ -58,6 +58,10 @@ class Act(
     val toast: (String) -> Unit,
     /** Opens Android's share sheet with a converted file. */
     val share: (Uri) -> Unit,
+    /** The same with several files. */
+    val shareAll: (List<Uri>) -> Unit,
+    /** Copies a converted file to a place the user picks (Android's own "save" screen): file, suggested name. */
+    val saveTo: (Uri, String) -> Unit,
 )
 
 class MainActivity : ComponentActivity() {
@@ -112,6 +116,18 @@ private fun App(incoming: Uri?, goTab: String, consumed: () -> Unit) {
             Prefs.set("tree", u.toString()); Prefs.set("treeName", Uri.decode(u.lastPathSegment ?: "").substringAfter(':').ifEmpty { u.lastPathSegment ?: "" }); Prefs.set("place", "custom")
         }
     }
+    var saveFrom by remember { mutableStateOf<Uri?>(null) }
+    val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { to -> val from = saveFrom; saveFrom = null
+        if (to != null && from != null) { toast = t("กำลังบันทึก…", "Saving…")
+            appScope.launchSafe("save.to") {
+                val ok = try { val n = ctx.contentResolver.openInputStream(from)!!.use { i -> ctx.contentResolver.openOutputStream(to)!!.use { o -> i.copyTo(o, 1 shl 20) } }
+                    n > 0 && n == (ctx.contentResolver.openFileDescriptor(from, "r")?.use { it.statSize } ?: -1L) }
+                    catch (e: Throwable) { com.goonightza.meconverter.core.CrashLog.record(e, "save.to"); false }
+                // half a copy is worse than none
+                if (!ok) try { android.provider.DocumentsContract.deleteDocument(ctx.contentResolver, to) } catch (_: Throwable) {}
+                com.goonightza.meconverter.core.Diag.count(if (ok) "save.to" else "save.to_failed")
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { toast = if (ok) t("บันทึกสำเนาแล้ว", "Copy saved") else t("บันทึกไม่สำเร็จ (พื้นที่ไม่พอหรือโฟลเดอร์เขียนไม่ได้)", "Could not save (no space, or the folder cannot be written)") }
+            } } }
     val act = remember {
         Act(
             startQueue = {
@@ -144,6 +160,12 @@ private fun App(incoming: Uri?, goTab: String, consumed: () -> Unit) {
                     com.goonightza.meconverter.core.Diag.count("share.sheet") }
                 catch (_: Throwable) { toast = t("ไม่มีแอปให้ส่งต่อ", "No app to share with") }
             },
+            shareAll = { l ->
+                try { ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND_MULTIPLE).setType("video/mp4").putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(l))
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), t("ส่งวิดีโอที่บีบแล้ว", "Share the smaller videos")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                catch (_: Throwable) { toast = t("ไม่มีแอปให้ส่งต่อ", "No app to share with") }
+            },
+            saveTo = { u, name -> saveFrom = u; try { saveLauncher.launch(name) } catch (_: Throwable) { toast = t("เปิดหน้าเลือกที่บันทึกไม่ได้", "Could not open the save screen") } },
         )
     }
     // permission may be given in Android's settings while the app is in the background: check again on return
@@ -238,7 +260,7 @@ private fun App(incoming: Uri?, goTab: String, consumed: () -> Unit) {
         if (incoming != null || goTab.isNotEmpty()) consumed()
     }
     LaunchedEffect(toast) { if (toast != null) { kotlinx.coroutines.delay(3500); toast = null } }
-    BackHandler(scr != tab || tab != Scr.Home) { scr = if (scr != tab) (when (val c = scr) { is Scr.Diag -> Scr.Settings; is Scr.Full -> Scr.Compare(c.id); else -> tab }) else Scr.Home.also { tab = Scr.Home } }
+    BackHandler(scr != tab || tab != Scr.Home) { scr = if (scr != tab) (when (val c = scr) { is Scr.Diag -> Scr.Settings; is Scr.Full -> Scr.Compare(c.id); is Scr.Dups -> Scr.SpaceS; else -> tab }) else Scr.Home.also { tab = Scr.Home } }
 
     Box(Modifier.fillMaxSize().background(BG)) {
         Column(Modifier.fillMaxSize().systemBarsPadding()) {
@@ -251,7 +273,8 @@ private fun App(incoming: Uri?, goTab: String, consumed: () -> Unit) {
                     is Scr.Analysis -> AnalysisScreen(s.uri, act) { scr = tab }
                     is Scr.Compare -> CompareScreen(s.id, act) { scr = tab }
                     is Scr.Full -> FullCompareScreen(s.id) { scr = Scr.Compare(s.id) }
-                    Scr.Dups -> DupsScreen(act) { scr = Scr.Home }
+                    Scr.SpaceS -> SpaceScreen(act) { scr = Scr.Home }
+                    Scr.Dups -> DupsScreen(act) { scr = Scr.SpaceS }
                     Scr.Diag -> DiagScreen { scr = Scr.Settings }
                 }
             }

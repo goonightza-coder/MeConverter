@@ -5,6 +5,9 @@ import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.view.LayoutInflater
 import androidx.compose.foundation.background
+import androidx.compose.runtime.mutableIntStateOf
+import com.goonightza.meconverter.core.dur as clock
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -56,16 +59,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
-private fun clock(ms: Long): String { val s = (ms / 1000).coerceAtLeast(0); return String.format(Locale.US, "%d:%02d", s / 60, s % 60) }
-
 /** One video in a TextureView (from the layout file), shown in Compose. */
 @Composable private fun Video(p: ExoPlayer, m: Modifier) = AndroidView(factory = { c ->
     (LayoutInflater.from(c).inflate(R.layout.player_texture, null) as PlayerView).also { it.player = p } }, modifier = m)
 
 /**
  * Before/after, full screen: the original and the new file play in step, one over the other. Left of the line is the
- * original, right is the new file. Drag the line; pinch to zoom both at once (drag to move around, double tap to
- * reset); the bar jumps anywhere; ‹ › step one frame. Turns with the phone, so portrait and landscape videos fill the
+ * original, right is the new file. It plays by itself. Drag the line; hold a button to see the original alone; pinch to
+ * zoom both at once (drag to move around, double tap to reset); a tap hides the buttons; the bar jumps anywhere; ‹ ›
+ * step one frame; one button goes through the weakest places measured. Turns with the phone, so portrait and landscape videos fill the
  * screen.
  */
 @Composable
@@ -119,11 +121,17 @@ private fun ComparePlayer(it: Item, frameMs: Long, onBack: () -> Unit) {
     var scale by remember { mutableFloatStateOf(1f) }
     var off by remember { mutableStateOf(Offset.Zero) }
     var box by remember { mutableStateOf(IntSize(1, 1)) }
+    var bars by remember { mutableStateOf(true) }        // a tap hides the buttons
+    var hold by remember { mutableStateOf(false) }       // held down: the original over the whole picture
+    // the sound comes from the new file (from the original if the new one has none)
+    val muted = com.goonightza.meconverter.engine.Over.dec(it.over).o.mute
+    var newSound by remember { mutableStateOf(!muted) }
+    // places worth a look, weakest first (measured after converting, 3.23)
+    val spots = remember { com.goonightza.meconverter.core.Prefs.string("spots_${it.id}", "").split(',').mapNotNull { s -> s.toLongOrNull() } }
+    var spotAt by remember { mutableIntStateOf(-1) }
+    LaunchedEffect(newSound) { a.volume = if (newSound) 0f else 1f; b.volume = if (newSound) 1f else 0f }
     DisposableEffect(it.id) {
         a.setMediaItem(MediaItem.fromUri(Uri.parse(it.uri))); b.setMediaItem(MediaItem.fromUri(Uri.parse(it.outUri)))
-        // the sound comes from the new file (from the original if the new one has none)
-        val muted = com.goonightza.meconverter.engine.Over.dec(it.over).o.mute
-        a.volume = if (muted) 1f else 0f; b.volume = if (muted) 0f else 1f
         a.prepare(); b.prepare()
         val l = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) { if (isPlaying) Diag.count("compare.playing") }
@@ -138,6 +146,14 @@ private fun ComparePlayer(it: Item, frameMs: Long, onBack: () -> Unit) {
     }
     fun play(on: Boolean) { playing = on; if (on) { a.seekTo(b.currentPosition); a.play(); b.play() } else { a.pause(); b.pause(); seek(b.currentPosition, true) } }
     fun step(d: Int) { play(false); seek((pos + d * frameMs).coerceIn(0, dur), true); Diag.count("compare.step") }
+    /** To another place, carrying on as before (playing or paused). */
+    fun jump(ms: Long) { seek(ms.coerceIn(0, (dur - 500).coerceAtLeast(0)), true); if (playing) { a.play(); b.play() } }
+    // 3.23: plays by itself as soon as both are ready (6 s at most for the original: a file this phone reads slowly)
+    LaunchedEffect(it.id) {
+        var w = 0
+        while (w < 60 && !(b.playbackState == Player.STATE_READY && a.playbackState == Player.STATE_READY)) { delay(100); w++ }
+        if (!playing && !dragging) { play(true); Diag.count("compare.autoplay") }
+    }
     // keep the two in step while playing
     LaunchedEffect(Unit) {
         while (true) {
@@ -147,52 +163,76 @@ private fun ComparePlayer(it: Item, frameMs: Long, onBack: () -> Unit) {
         }
     }
     val ar = if (it.outW > 0 && it.outH > 0) it.outW.toFloat() / it.outH else 16f / 9
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    val cut = if (hold) 1f else split
+    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { bars = !bars }) }, contentAlignment = Alignment.Center) {
         Box(Modifier.aspectRatio(ar).clipToBounds().onSizeChanged { box = it }
             .pointerInput(Unit) { detectTransformGestures { _, pan, zoom, _ ->
                 scale = (scale * zoom).coerceIn(1f, 8f)
                 val mx = box.width * (scale - 1) / 2; val my = box.height * (scale - 1) / 2
                 off = if (scale <= 1.01f) Offset.Zero else Offset((off.x + pan.x).coerceIn(-mx, mx), (off.y + pan.y).coerceIn(-my, my))
                 if (zoom != 1f) Diag.count("compare.zoom") } }
-            .pointerInput(Unit) { detectTapGestures(onDoubleTap = { scale = 1f; off = Offset.Zero }, onTap = { p -> split = (p.x / box.width).coerceIn(0.02f, 0.98f) }) }
+            .pointerInput(Unit) { detectTapGestures(onDoubleTap = { scale = 1f; off = Offset.Zero }, onTap = { bars = !bars }) }
             .semantics { contentDescription = t("วิดีโอเทียบ ต้นฉบับซ้าย ไฟล์ใหม่ขวา", "Compare: original left, new file right") }) {
             val zoomed = Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = off.x; translationY = off.y }
             Box(zoomed) { Video(b, Modifier.fillMaxSize()) }
             // the original, cut at the line (the cut is on the screen, not on the zoomed picture)
-            Box(Modifier.fillMaxSize().drawWithContent { clipRect(right = size.width * split) { this@drawWithContent.drawContent() } }) { Box(zoomed) { Video(a, Modifier.fillMaxSize()) } }
+            Box(Modifier.fillMaxSize().drawWithContent { clipRect(right = size.width * cut) { this@drawWithContent.drawContent() } }) { Box(zoomed) { Video(a, Modifier.fillMaxSize()) } }
             // the line and its handle
-            val d = LocalDensity.current
-            val x = with(d) { (box.width * split).toDp() }
-            Box(Modifier.offset(x = x - 1.dp).width(2.dp).fillMaxHeight().background(INK))
-            Box(Modifier.offset(x = x - 24.dp).width(48.dp).fillMaxHeight()
-                .pointerInput(Unit) { detectHorizontalDragGestures { ch, drag -> ch.consume(); split = (split + drag / box.width).coerceIn(0.02f, 0.98f) } }
-                .semantics { contentDescription = t("เส้นแบ่ง ลากซ้ายขวา", "Split line, drag left or right") }, contentAlignment = Alignment.Center) {
-                Box(Modifier.size(34.dp).clip(CircleShape).background(INK), contentAlignment = Alignment.Center) { Txt("‹›", 15, BG, FontWeight.Bold) }
+            if (!hold) {
+                val d = LocalDensity.current
+                val x = with(d) { (box.width * split).toDp() }
+                Box(Modifier.offset(x = x - 1.dp).width(2.dp).fillMaxHeight().background(INK))
+                Box(Modifier.offset(x = x - 24.dp).width(48.dp).fillMaxHeight()
+                    .pointerInput(Unit) { detectHorizontalDragGestures { ch, drag -> ch.consume(); split = (split + drag / box.width).coerceIn(0.02f, 0.98f) } }
+                    .semantics { contentDescription = t("เส้นแบ่ง ลากซ้ายขวา", "Split line, drag left or right") }, contentAlignment = Alignment.Center) {
+                    if (bars) Box(Modifier.size(34.dp).clip(CircleShape).background(INK), contentAlignment = Alignment.Center) { Txt("‹›", 15, BG, FontWeight.Bold) }
+                }
             }
-            Box(Modifier.padding(10.dp).clip(RoundedCornerShape(999.dp)).background(BG).padding(horizontal = 10.dp, vertical = 4.dp)) { Txt(t("ต้นฉบับ · ", "Original · ") + mb(it.size), 12) }
-            Box(Modifier.align(Alignment.TopEnd).padding(10.dp).clip(RoundedCornerShape(999.dp)).background(AC).padding(horizontal = 10.dp, vertical = 4.dp)) { Txt(t("ใหม่ · ", "New · ") + mb(it.outSize), 12, BG, FontWeight.SemiBold) }
+            if (bars || hold) Box(Modifier.padding(10.dp).clip(RoundedCornerShape(999.dp)).background(BG).padding(horizontal = 10.dp, vertical = 4.dp)) { Txt(t("ต้นฉบับ · ", "Original · ") + mb(it.size), 12) }
+            if (bars && !hold) Box(Modifier.align(Alignment.TopEnd).padding(10.dp).clip(RoundedCornerShape(999.dp)).background(AC).padding(horizontal = 10.dp, vertical = 4.dp)) { Txt(t("ใหม่ · ", "New · ") + mb(it.outSize), 12, BG, FontWeight.SemiBold) }
             if (scale > 1.01f) Box(Modifier.align(Alignment.BottomEnd).padding(10.dp).clip(RoundedCornerShape(999.dp)).background(BG).padding(horizontal = 10.dp, vertical = 4.dp)) {
                 Txt(String.format(Locale.US, "%.1f×", scale), 12) }
         }
+        if (bars) Box(Modifier.align(Alignment.TopStart).padding(if (landscape) 10.dp else 16.dp).padding(top = if (landscape) 34.dp else 20.dp)) { IconBtn(Ic.close, t("ปิด", "Close"), onClick = onBack) }
         // controls: over the bottom of the video in landscape, under it in portrait
-        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0x99000000))
-            .padding(horizontal = 16.dp, vertical = if (landscape) 4.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (bars) Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0x99000000)).pointerInput(Unit) { detectTapGestures { } }
+            .padding(horizontal = 16.dp, vertical = if (landscape) 4.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(if (landscape) 2.dp else 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Txt(clock(pos), 12, SUB)
-                Slider(pos.toFloat().coerceIn(0f, dur.toFloat()), { v -> if (!dragging) resume = playing; dragging = true; if (playing) { a.pause(); b.pause(); playing = false }; seek(v.toLong(), false) }, Modifier.weight(1f), valueRange = 0f..dur.toFloat().coerceAtLeast(1f),
+                Txt(clock(pos.coerceAtLeast(0)), 12, SUB)
+                Slider(pos.toFloat().coerceIn(0f, dur.toFloat()), { v -> if (!dragging) resume = playing; dragging = true; if (playing) { a.pause(); b.pause(); playing = false }; seek(v.toLong(), false) }, Modifier.weight(1f), valueRange = 0f..dur.toFloat(),
                     onValueChangeFinished = { seek(pos, true); dragging = false; Diag.count("compare.seek"); if (resume) { resume = false; play(true); Diag.count("compare.seek_play_on") } },
                     colors = SliderDefaults.colors(thumbColor = AC, activeTrackColor = AC, inactiveTrackColor = LINE))
                 Txt(clock(dur), 12, SUB)
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                IconBtn(Ic.close, t("ปิด", "Close"), onClick = onBack)
+            val main: @Composable () -> Unit = {
                 IconBtn(Ic.back, t("ถอยหนึ่งเฟรม", "Previous frame")) { step(-1) }
+                TxtBtn("−10", t("ถอย 10 วินาที", "Back 10 seconds")) { jump(pos - 10_000) }
                 Box(Modifier.size(52.dp).clip(CircleShape).background(AC).clickable(role = Role.Button) { play(!playing) }
                     .semantics { contentDescription = if (playing) t("หยุด", "Pause") else t("เล่น", "Play") }, contentAlignment = Alignment.Center) {
                     Ico(if (playing) Ic.pause else Ic.play, 24.dp, BG) }
+                TxtBtn("+10", t("ข้าม 10 วินาที", "Forward 10 seconds")) { jump(pos + 10_000) }
                 IconBtn(Ic.chev, t("เดินหน้าหนึ่งเฟรม", "Next frame")) { step(1) }
-                IconBtn(Ic.refresh, t("ขนาดปกติ", "Reset zoom")) { scale = 1f; off = Offset.Zero }
+            }
+            val extra: @Composable (Modifier) -> Unit = { m ->
+                Box(m.height(44.dp).clip(RoundedCornerShape(999.dp)).background(if (hold) AC else CARD).border(1.dp, if (hold) AC else LINE, RoundedCornerShape(999.dp))
+                    .pointerInput(Unit) { detectTapGestures(onPress = { hold = true; Diag.count("compare.hold"); tryAwaitRelease(); hold = false }) }.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                    Txt(t("กดค้างดูต้นฉบับ", "Hold: original"), 13, if (hold) BG else INK, maxLines = 1) }
+                if (it.outCodec.isNotEmpty() && !muted) Pill(if (newSound) t("เสียง: ไฟล์ใหม่", "Sound: new") else t("เสียง: ต้นฉบับ", "Sound: original"), m) { newSound = !newSound }
+                if (spots.isNotEmpty()) Pill(t("ไปจุดที่ควรดู", "Worth a look") + " (${(spotAt.coerceAtLeast(0)) + 1}/${spots.size})", m) {
+                    spotAt = (spotAt + 1) % spots.size; jump(spots[spotAt]); Diag.count("compare.spot") }
+            }
+            if (landscape) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) { main(); extra(Modifier) }
+            else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) { main() }
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) { extra(Modifier.fillMaxWidth()) }
             }
         }
     }
 }
+
+@Composable private fun Pill(text: String, m: Modifier, onClick: () -> Unit) =
+    Box(m.height(44.dp).clip(RoundedCornerShape(999.dp)).background(CARD).border(1.dp, LINE, RoundedCornerShape(999.dp)).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) { Txt(text, 13, maxLines = 1) }
+
+@Composable private fun TxtBtn(text: String, label: String, onClick: () -> Unit) =
+    Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(CARD).border(1.dp, LINE, RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClick = onClick)
+        .semantics { contentDescription = label }, contentAlignment = Alignment.Center) { Txt(text, 13, w = FontWeight.SemiBold) }

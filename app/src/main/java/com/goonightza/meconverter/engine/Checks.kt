@@ -12,9 +12,8 @@ import com.goonightza.meconverter.core.t
  */
 object Checks {
     const val JOIN = "join"          // decoding the joined file at every join
-    const val PICTURE = "picture"    // one frame of each piece against its original
     const val STRUCT = "struct"      // the pieces' structure (parameter sets between slices)
-    private val all = listOf(JOIN, PICTURE, STRUCT)
+    private val all = listOf(JOIN, STRUCT)
     private const val QUIET_FILES = 10
 
     fun on(k: String) = !Prefs.bool("chk_${k}_off", false)
@@ -43,7 +42,6 @@ object Checks {
 
     private fun name(k: String) = when (k) {
         JOIN -> t("ตรวจรอยต่อหลังรวมไฟล์", "Join check after joining")
-        PICTURE -> t("ตรวจภาพย่อทุกชิ้น", "Picture check of every part")
         else -> t("ตรวจโครงสร้างชิ้น", "Structure check of parts")
     }
 
@@ -56,7 +54,8 @@ object Checks {
             out += name(k) + ": " + (if (on(k)) t("เปิด", "on") else t("ปิด", "off")) +
                 (if (why.isNotEmpty()) " · $why" else if (runs > 0) t(" · ใช้ไป $runs ไฟล์ เจอปัญหา $finds ครั้ง", " · $runs files, $finds problems found") else "")
         }
-        if (Prefs.bool("matchOffPhone", false)) out += t("ตรวจภาพย่อช้าเกินบนเครื่องนี้ · ปิดไว้", "Picture check too slow on this phone · off")
+        Prefs.int("picFiles", 0).takeIf { it > 0 }?.let { out += t("ตรวจภาพทุกชิ้นหลังบีบเสร็จ · $it ไฟล์ เจอชิ้นเสีย ${Prefs.int("picFinds", 0)} ชิ้น", "Every part's picture checked after converting · $it files, ${Prefs.int("picFinds", 0)} faulty parts") }
+        Scene.summary()?.let { out += t("แบ่ง bitrate ตามความยากของฉาก: เรียนรู้แล้ว $it", "Bits shared by how hard each scene is: learned $it") }
         if (!Prefs.bool("lanesOn", true)) out += t("บีบทีละชิ้น (บีบพร้อมกันแล้วเสียบ่อย)", "One part at a time (two at once broke too often)")
         else Prefs.int("lanesPieces", 0).takeIf { it > 0 }?.let { out += t("บีบ 2 ชิ้นพร้อมกัน · เสีย ${Prefs.int("lanesBroken", 0)} จาก $it ชิ้น", "Two parts at once · ${Prefs.int("lanesBroken", 0)} of $it broke") }
         out += Experiment.sizeSummary()
@@ -68,7 +67,7 @@ object Checks {
     fun reset() {
         for (k in all) for (f in listOf("off")) Prefs.putBool("chk_${k}_$f", false)
         for (k in all) { Prefs.putInt("chk_${k}_quiet", 0); Prefs.putInt("chk_${k}_finds", 0); Prefs.putInt("chk_${k}_runs", 0); Prefs.putLong("chk_${k}_ms", 0); Prefs.putString("chk_${k}_why", "") }
-        Prefs.putBool("matchOffPhone", false); Prefs.putInt("matchSlow", 0)
+        for (k in listOf("src", "mot")) { Prefs.putLong("sc_${k}_xx", 0); Prefs.putLong("sc_${k}_xy", 0); Prefs.putInt("sc_${k}_n", 0) }
         Prefs.putBool("lanesOn", true); Prefs.putInt("lanesPieces", 0); Prefs.putInt("lanesBroken", 0); Prefs.putInt("lanesFail", 0)
         Prefs.putBool("tunedOk", true)
         for (k in listOf("qpMin", "qpMax")) { Prefs.putBool("exp_${k}_done", false); Prefs.putInt("exp_${k}_n", 0); Prefs.putLong("exp_${k}_sum", 0); Prefs.putInt("${k}Add", 0) }

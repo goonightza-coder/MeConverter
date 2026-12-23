@@ -101,8 +101,8 @@ object Prefs {
     var place by mutableStateOf("folder"); private set
     var tree by mutableStateOf(""); private set
     var treeName by mutableStateOf(""); private set
-    /** Quality target (VMAF): 95 high · 93 balanced · 90 saver */
-    var quality by mutableStateOf(93); private set
+    /** Quality target (VMAF), any number from 85 to 97; 92 = balanced */
+    var quality by mutableStateOf(92); private set
     /** Largest short side: 480, 720, 1080, 1440 or 4320 (= keep) */
     var maxShort by mutableStateOf(1080); private set
     /** HDR videos become normal (SDR) videos: smaller and play everywhere. Off = HDR kept. */
@@ -126,7 +126,7 @@ object Prefs {
         lang = sp.getString("lang", if (Locale.getDefault().language == "th") "th" else "en")!!
         chargingOnly = sp.getBoolean("chargingOnly", false); batLow = sp.getInt("batLow", 20)
         place = sp.getString("place", "folder")!!; tree = sp.getString("tree", "")!!; treeName = sp.getString("treeName", "")!!
-        quality = sp.getInt("quality", 93); maxShort = sp.getInt("maxShort", 1080); hdrSdr = sp.getBoolean("hdrSdr", false); shareMax = sp.getLong("shareMax", 0L)
+        quality = sp.getInt("quality", 92); maxShort = sp.getInt("maxShort", 1080); hdrSdr = sp.getBoolean("hdrSdr", false); shareMax = sp.getLong("shareMax", 0L)
         opusOk = sp.getBoolean("opusOk", true); paused = sp.getBoolean("paused", false); autoTrash = sp.getBoolean("autoTrash", false)
         muteAll = sp.getBoolean("muteAll", false); replaceOrig = sp.getBoolean("replaceOrig", false); autoNew = sp.getBoolean("autoNew", false)
     }
@@ -241,6 +241,8 @@ class App : Application() {
         // had cut off): that is undone once, so the phone uses the app's settings again
         if (!Prefs.bool("fix27", false)) { Prefs.putBool("tunedOk", true); Prefs.putBool("fix27", true) }
         // 3.0 raised 720p bits by 19 % because of one odd measured spot (by eye: hard to tell apart): back to 0.37 once
+        // 3.23: the standard target is 92 (was 93); a target chosen by hand (90, 95) stays. No size limit when sharing any more
+        if (!Prefs.bool("fix323", false)) { if (Prefs.quality == 93) Prefs.set("quality", 92); if (Prefs.shareMax != 0L) Prefs.set("shareMax", 0L); Prefs.putBool("fix323", true) }
         if (!Prefs.bool("fix321", false)) { Prefs.putInt("verifyLeft", 3); Prefs.putBool("fix321", true) }
         if (!Prefs.bool("fix316", false)) { if (Prefs.long("k3_general_720", 1000) in 231..299) Prefs.putLong("k3_general_720", 220); Prefs.putBool("fix316", true) }
         if (!Prefs.bool("fix312", false)) { Prefs.putInt("lanesFail", 0); Prefs.putBool("fix312", true) }
