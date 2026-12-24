@@ -141,10 +141,13 @@ object Align {
         val r = At(Math.round((best - zero) * 1000.0 / rate), eb, e[zero], e.max())
         // a still picture fits everywhere; nothing like it anywhere fits nowhere
         if (eb > 400) {
-            // 3.28: a shaky 60 fps film made at 30 fps shows every other picture, so no shift fits all of them although each
-            // one is there (a good clip was called broken): every picture looked for by itself, half of them found = it is there
-            var found = 0
-            for (i in 0 until m) { val y = a[i]; if (s.any { x -> var sum = 0L; for (q in x.indices) { val d = x[q] - y[q]; sum += d * d }; sum < 400L * x.size }) found++ }
+            // 3.28: no shift fits. Two good films do that too (a good clip was called broken): a shaky 60 fps one made at 30 fps
+            // shows every other picture, and one without colour notes comes out with other brightness numbers (it looks the
+            // same on screen). So each picture is looked for by itself, by its shapes: half of them found = it is there.
+            // A good one is alike to 0.98, a half green one to 0.57, another film to 0.2
+            fun norm(x: IntArray): FloatArray { val m0 = x.average(); val sd = sqrt(x.sumOf { (it - m0) * (it - m0) } / x.size).coerceAtLeast(1.0); return FloatArray(x.size) { ((x[it] - m0) / sd).toFloat() } }
+            val sn = s.map { norm(it) }; var found = 0
+            for (i in 0 until m) { val y = norm(a[i]); if (sn.any { x -> var sum = 0f; for (q in x.indices) sum += x[q] * y[q]; sum > 0.9f * x.size }) found++ }
             lastSay.set("best %.0f, %d of %d pictures found".format(Locale.US, eb, found, m))
             if (found * 2 >= m) { com.goonightza.meconverter.core.Diag.count("align.one_by_one"); return Still }
             return Nowhere
