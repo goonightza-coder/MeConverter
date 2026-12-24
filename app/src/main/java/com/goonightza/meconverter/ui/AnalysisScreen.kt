@@ -66,10 +66,13 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
     fun again() { before?.let { b -> Db.forget(b.fp) } }
     LaunchedEffect(uri) {
         try {
-            val i = withContext(Dispatchers.IO) { Probe.read(ctx, uri) }; info = i
-            feat = withContext(Dispatchers.Default) { Analyze.quick(ctx, i) { prog = it } }
+            // (3.33: what the screen shows is only ever written on the screen's own thread; now and then in the tests the screen
+            // stayed at "looking, 100 %" although the analysis had ended)
+            val main = Dispatchers.Main.immediate; val hand = android.os.Handler(android.os.Looper.getMainLooper())
+            val i = withContext(Dispatchers.IO) { Probe.read(ctx, uri) }; withContext(main) { info = i }
+            val r = withContext(Dispatchers.Default) { Analyze.quick(ctx, i) { p -> hand.post { prog = p } } }; withContext(main) { feat = r }
         } catch (e: Throwable) { if (e is kotlinx.coroutines.CancellationException && !kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]!!.isActive) throw e   // (this screen was left; a limit inside that ran out is said)
-            CrashLog.record(e, "analysis"); err = t("วิเคราะห์ไฟล์นี้ไม่ได้", "Couldn't analyse this file") }
+            CrashLog.record(e, "analysis"); withContext(Dispatchers.Main.immediate) { err = t("วิเคราะห์ไฟล์นี้ไม่ได้", "Couldn't analyse this file") } }
     }
     val i = info; val f = feat
     // what happens when done, for this file (starts from Settings)

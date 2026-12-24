@@ -932,6 +932,10 @@ class SmokeTest {
                 Thread.getAllStackTraces().filter { (_, s) -> s.any { "meconverter" in it.className && "SmokeTest" !in it.className } }.forEach { (t, s) -> log("  ${t.name} ${t.state}: " + s.take(14).joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }) }
                 rule.mainClock.advanceTimeBy(500); androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications(); rule.waitForIdle(); Thread.sleep(1000); log("after the clock was moved: ${rule.onAllNodesWithText("Convert this video").fetchSemanticsNodes().size}") }
             check("analysis: button in sight without scrolling", rule.onAllNodesWithText("Convert this video").fetchSemanticsNodes().firstOrNull()?.let { n -> n.boundsInRoot.height > 10 && n.boundsInRoot.bottom <= n.root!!.semanticsOwner.rootSemanticsNode.boundsInRoot.bottom } == true)
+            // opened again and again: it never stays at "looking"
+            run { var ok = 0; repeat(8) { rule.onAllNodesWithContentDescription("Back").onLast().performClick(); rule.waitForIdle(); Thread.sleep(300); tap("new_video.mp4"); var w8 = 0
+                while (w8 < 40 && rule.onAllNodesWithText("Convert this video").fetchSemanticsNodes().isEmpty()) { rule.waitForIdle(); Thread.sleep(300); w8++ }; if (w8 < 40) ok++ }
+                check("analysis: opened eight times, ready eight times", ok == 8, "$ok") }
             val before = Prefs.quality; rule.onAllNodesWithContentDescription("Higher quality").onLast().performClick(); rule.waitForIdle(); Thread.sleep(400)
             check("analysis: quality number goes up by one, for this file only", rule.onAllNodesWithText("${before + 1}").fetchSemanticsNodes().isNotEmpty() && Prefs.quality == before)
             check("analysis: sound saving in %, own size in the box, no more options", rule.onAllNodesWithText("−", substring = true).fetchSemanticsNodes().size >= 2 && rule.onAllNodesWithText("Original").fetchSemanticsNodes().size == 1 &&
