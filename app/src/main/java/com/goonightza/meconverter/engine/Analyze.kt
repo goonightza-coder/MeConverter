@@ -135,7 +135,7 @@ object Analyze {
             for (t in times) a += listOf("-noaccurate_seek", "-threads", "1", "-ss", String.format(Locale.US, "%.3f", t / 1e6), "-i", info.path)
             fun to(k: Int, n: Int, vf: String, f: File) { a += listOf("-map", "$k:v:0", "-frames:v", "$n", "-fps_mode", "passthrough", "-vf", "$vf,format=gray,format=rgb24", "-c:v", "rawvideo", "-f", "mov", f.path) }
             for (k in times.indices) to(k, 3, "scale=$sw:$sh:flags=bilinear", outs[k])
-            if (wantD) dt.forEachIndexed { x, k -> to(k, 1, (if (big) "scale=$iw:$ih:flags=bilinear," else "") + "crop=$dw:$dh", dets[x]) }
+            if (wantD) dt.forEachIndexed { x, k -> to(k, 1, (if (big || info.par != 1f) "scale=$iw:$ih:flags=bilinear," else "") + "crop=$dw:$dh", dets[x]) }
             // (whatever was written counts, also when one point failed)
             Ff.run(a, "analyze")
             for (k in times.indices) { val l = read(outs[k], sw, sh, 3); val p = l.firstOrNull() ?: continue
@@ -228,7 +228,8 @@ object Analyze {
         val nz = fd?.get(0) ?: 0.0; val fl = fd?.get(1) ?: 0.0; val dt = fd?.get(2) ?: 1.0
         val fw = all.firstOrNull()?.w ?: 0; val fh = all.firstOrNull()?.h ?: 0
         var crop: Crop? = null
-        if (fw > 0 && all.size >= 2) {
+        // (not for pixels that are not square: the cut is given in shown pixels, FFmpeg's checks count stored ones)
+        if (fw > 0 && all.size >= 2 && info.par == 1f) {
             val top = all.minOf { it.bars[0] }; val bot = all.minOf { it.bars[1] }; val lf = all.minOf { it.bars[2] }; val rt = all.minOf { it.bars[3] }
             if ((top + bot > fh * 0.04 || lf + rt > fw * 0.04) && top + bot < fh / 2 && lf + rt < fw / 2) {
                 val sx = info.dw.toDouble() / fw; val sy = info.dh.toDouble() / fh

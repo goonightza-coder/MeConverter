@@ -24,7 +24,7 @@ clip "testsrc=size=320x180:rate=30:duration=20" 460 20 1M l2.mp4 -g 30
 clip "testsrc2=size=320x180:rate=30:duration=50" 380 50 600k md.mp4 -g 30
 # a keyframe every 5 seconds only, as many films have, and a picture that is another one every 4 frames, so that a picture
 # read 167 ms late is seen to be wrong (3.33)
-clip "nullsrc=size=4x4:rate=30:duration=51,format=yuv444p,geq=lum='30+190*mod(abs(sin((X+1)*12.9898+(Y+1)*78.233+floor(N/4)*37.719)*43758.5453),1)':cb=128:cr=128,scale=320:180:flags=neighbor,format=yuv420p" 385 51 700k mdk.mp4 -g 150 -keyint_min 150 -sc_threshold 0 -minrate 700k -maxrate 700k -bufsize 700k -x264-params nal-hrd=cbr
+clip "nullsrc=size=4x4:rate=30:duration=51,format=yuv444p,geq=lum='30+190*mod(abs(sin((X+1)*12.9898+(Y+1)*78.233+floor(N/4)*37.719)*43758.5453),1)':cb=128:cr=128,scale=320:180:flags=neighbor,setsar=1,format=yuv420p" 385 51 700k mdk.mp4 -g 150 -keyint_min 150 -sc_threshold 0 -minrate 700k -maxrate 700k -bufsize 700k -x264-params nal-hrd=cbr
 # 3.26: a moving picture (every moment looks different) with a sound whose loudness moves, and the same file with
 # times of its own: picture 0.2 s after the sound; sound 0.3 s after the picture; edits Android does not follow
 ffmpeg -v error -y -f lavfi -i "mandelbrot=size=320x180:rate=30:maxiter=200:end_scale=0.002" -f lavfi -i "aevalsrc='0.5*sin(2*PI*440*t)*(0.05+0.95*gt(mod(t,1.7),0.8))*(0.4+0.6*gt(mod(t,4.1),2))':s=48000" -t 20 -c:v libx264 -pix_fmt yuv420p -b:v 1500k -g 30 -bf 3 -c:a aac -b:a 128k -ac 2 $T/mv.mp4
@@ -50,6 +50,8 @@ ffmpeg -v error -y -f lavfi -i "testsrc2=size=640x360:rate=30:duration=5,hue=h=2
 # 3.33: another one, for replacing it while the app is not on the screen
 ffmpeg -v error -y -f lavfi -i "testsrc2=size=640x360:rate=30:duration=5,hue=h=100" -f lavfi -i "sine=frequency=560:duration=5:sample_rate=48000" -c:v libx264 -preset veryfast -b:v 3M -pix_fmt yuv420p -c:a aac -b:a 128k -ac 2 -shortest /tmp/owned_2.mp4
 ffmpeg -v error -y -f lavfi -i "testsrc2=size=640x360:rate=30:duration=5,hue=h=20" -f lavfi -i "sine=frequency=530:duration=5:sample_rate=48000" -c:v libx264 -preset veryfast -b:v 3M -pix_fmt yuv420p -c:a aac -b:a 128k -ac 2 -shortest /tmp/owned_3.mp4
+# pixels that are not square (a film from a DVD): 360x288 stored, 524x288 shown
+clip "testsrc2=size=360x288:rate=30:duration=20,setsar=16/11" 470 20 1500k sar.mp4 -g 30
 # a wide picture with black bars; the same with something in the lower bar from 9.2 to 10.8 s, between the places the
 # analysis looks at (subtitles); two sound tracks
 clip "testsrc2=size=640x264:rate=30:duration=20,pad=640:360:0:48:black" 450 20 2M barn.mp4 -g 30

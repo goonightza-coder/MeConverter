@@ -17,10 +17,16 @@ data class Info(
     val aMime: String?, val aChannels: Int, val aBitrate: Long, val aTracks: Int,
     /** 0 = SDR, 6 = HDR10 (PQ), 7 = HLG */
     val hdr: Int, val mediaId: Long, val relPath: String, val dateTaken: Long,
+    /** How wide a stored pixel is shown against its height (1 = square, as nearly always; 1.42 on a wide DVD film). */
+    val par: Float = 1f,
 ) {
-    /** Width and height as shown (rotation applied). */
-    val dw get() = if (rot == 90 || rot == 270) h else w
-    val dh get() = if (rot == 90 || rot == 270) w else h
+    // 3.33: pixels that are not square are shown stretched: the chip's picture already was, but the new file's size was planned from
+    // the stored one, so such a film came out squeezed between black bars (the looks called it faulty and kept the original)
+    private val sw get() = if (par > 1f) Math.round(w * par) else w
+    private val sh get() = if (par < 1f) Math.round(h / par) else h
+    /** Width and height as shown (pixel shape and rotation applied). */
+    val dw get() = if (rot == 90 || rot == 270) sh else sw
+    val dh get() = if (rot == 90 || rot == 270) sw else sh
     val short get() = minOf(dw, dh)
     /** Bits per pixel per frame of the video track. */
     val bpp: Double get() = if (w * h > 0 && fps > 0) vBitrate.toDouble() / (w.toDouble() * h * fps) else 0.0
@@ -81,7 +87,7 @@ object Probe {
         // the media list can report 0 for a file that was just written: ask the file itself
         if (size <= 0) size = try { ctx.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: 0L } catch (_: Throwable) { 0L }
         val ex = MediaExtractor()
-        var w = 0; var h = 0; var rot = 0; var fps = 0f; var vMime = ""; var vBr = 0L; var aMime: String? = null; var aCh = 0; var aBr = 0L; var aN = 0; var hdr = 0; var durUs = 0L
+        var w = 0; var h = 0; var rot = 0; var fps = 0f; var vMime = ""; var vBr = 0L; var aMime: String? = null; var aCh = 0; var aBr = 0L; var aN = 0; var hdr = 0; var durUs = 0L; var par = 1f
         try {
             ex.setDataSource(ctx, uri, null)
             for (i in 0 until ex.trackCount) {
@@ -89,6 +95,9 @@ object Probe {
                 if (f.containsKey(MediaFormat.KEY_DURATION)) durUs = maxOf(durUs, f.getLong(MediaFormat.KEY_DURATION))
                 if (mime.startsWith("video/") && vMime.isEmpty()) {
                     vMime = mime; w = f.getInteger(MediaFormat.KEY_WIDTH); h = f.getInteger(MediaFormat.KEY_HEIGHT)
+                    // ("sar-width", "sar-height": the names have constants only from Android 11 on)
+                    try { val a = if (f.containsKey("sar-width")) f.getInteger("sar-width") else 0; val b = if (f.containsKey("sar-height")) f.getInteger("sar-height") else 0
+                        if (a > 0 && b > 0) (a.toFloat() / b).let { if (it in 0.3f..3.5f) par = it } } catch (_: Throwable) {}
                     if (f.containsKey(MediaFormat.KEY_ROTATION)) rot = f.getInteger(MediaFormat.KEY_ROTATION)
                     if (f.containsKey(MediaFormat.KEY_FRAME_RATE)) fps = try { f.getInteger(MediaFormat.KEY_FRAME_RATE).toFloat() } catch (_: Throwable) { f.getFloat(MediaFormat.KEY_FRAME_RATE) }
                     if (f.containsKey(MediaFormat.KEY_BIT_RATE)) vBr = f.getInteger(MediaFormat.KEY_BIT_RATE).toLong()
@@ -118,7 +127,7 @@ object Probe {
         if (fps <= 0f || fps > 1000f) fps = 30f
         val durMs = durUs / 1000
         if (vBr <= 0 && durMs > 0 && size > 0) vBr = (size * 8 * 1000 / durMs) - (if (aMime != null) 128_000L else 0L)
-        return Info(uri, path, name, size, durMs, w, h, rot, fps, vMime, vBr, aMime, aCh, aBr, aN, hdr, mediaId, rel, taken)
+        return Info(uri, path, name, size, durMs, w, h, rot, fps, vMime, vBr, aMime, aCh, aBr, aN, hdr, mediaId, rel, taken, par)
     }
 
     /** Fingerprint: size + SHA-1 of the first and last 64 KB. Same video under another name or folder = same fingerprint. */

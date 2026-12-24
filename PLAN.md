@@ -578,4 +578,6 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
   still in 98.5 % of a part's frames gets 10 a second.
 - Faults that switched something off for ever get another chance after 3, 12, 27, 48 days.
 - Found in the tests, before release: a time limit on FFmpeg ended as "read interrupted" and broke the analysis off.
+- Found in the tests, before release: films whose pixels are not square (from DVDs) came out squeezed between black bars; the
+  looks noticed and kept the original. Their shown size is read now.
 - Not tested on the phone yet: all of it; above all replacing originals with the screen off on OxygenOS, and a whole night.

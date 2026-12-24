@@ -664,6 +664,10 @@ class SmokeTest {
             val (id, u, o) = made("m6_bars.mp4", "barn.mp4"); val oi = Probe.read(ctx, Uri.parse(o.outUri)); val m = runBlocking { Quality.measureNow(id) }
             check("a file without its bars: right shape, measured right", o.status == "done" && oi.dw.toDouble() / oi.dh > 2.2 && !Prefs.bool("warn_$id", true) && m && Db.get(id)!!.vmaf > 75, "${oi.dw}x${oi.dh} · vmaf ${Db.get(id)?.vmaf} ${Diag.noteOf("measure")} ${if (m) "" else Diag.noteOf("measure.cannot")} · $u")
         } catch (e: Throwable) { check("black bars", false, e.toString()) } finally { Analyze.testCropMs = null }
+        // pixels that are not square: shown as wide as the original, not squeezed between black bars
+        try { clean(); val (id, u, o) = made("m6_sar.mp4", "sar.mp4"); val si = Probe.read(ctx, u); val oi = Probe.read(ctx, Uri.parse(o.outUri)); val m = runBlocking { Quality.measureNow(id) }
+            check("pixels that are not square: the right shape, every piece seen right", o.status == "done" && si.dw in 520..528 && kotlin.math.abs(oi.dw.toDouble() / oi.dh - 1.818) < 0.04 && !Prefs.bool("warn_$id", true) && m && Db.get(id)!!.vmaf > 70, "original ${si.dw}x${si.dh} (${si.w}x${si.h}, ${si.par}) · new ${oi.dw}x${oi.dh} ${oi.par} · ${Diag.noteOf("look.seen")} · vmaf ${Db.get(id)?.vmaf} ${if (m) "" else Diag.noteOf("measure.cannot")}")
+        } catch (e: Throwable) { check("pixels that are not square", false, e.toString()) }
         // the whole picture made again at the end: looked at again, all of it
         try { clean(); val a0 = Diag.get("again.seen"); val t0 = Prefs.bool("tunedOk", true); Prefs.putBool("tunedOk", true); Prefs.putBool("joinTs", true); val l0 = Diag.get("look.each"); Convert.testBadJoin = true; val (id, u, o) = made("m6_again.mp4"); Convert.testBadJoin = false
             val n = Convert.pieces(ctx, Probe.read(ctx, u)).first.size; Prefs.putBool("joinTs", false)
