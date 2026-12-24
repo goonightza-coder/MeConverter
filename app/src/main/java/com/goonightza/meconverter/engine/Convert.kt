@@ -540,7 +540,7 @@ object Convert {
                         val l = len(i) / 1000; val rels = if (n > 1 || l < 240_000) listOf(null) else (0 until (l / 120_000).toInt().coerceAtMost(60)).map { k -> (k * 120_000L + 60_000L) as Long? }
                         var ok = true; for (rel in rels) { val x = Look.at(src, File(dir, pieceName(i)), pp(i), b[i] / 1000, l, rel); v = minOf(v, x.v)
                             if (x.colour < 99) { toneN.incrementAndGet(); if (x.colour < 20) toneBad.incrementAndGet() }
-                            if (!x.ok) { ok = false; break } }
+                            if (!x.ok) { ok = false; Diag.note("look.why", "part ${i + 1}: ${"%.1f".format(Locale.US, x.v)} dB, ${x.why} | ${Diag.noteOf("look.why")}".take(400)); break } }
                         ok && !testLookWrong } } catch (e: CancellationException) { throw e } catch (_: Throwable) { true }
                     (System.currentTimeMillis() - t0).let { Diag.time("look.piece", it); extraMs.addAndGet(it); lookMs.addAndGet(it) }
                     val seen = looksDone.incrementAndGet(); val before = lookV.put(i, v)

@@ -100,6 +100,8 @@ object Align {
     object Still : Found
     object Nowhere : Found
     private val names = java.util.concurrent.atomic.AtomicInteger(0)
+    /** What the last look that found nothing saw, for the report. */
+    val lastSay = java.util.concurrent.atomic.AtomicReference("")
     private const val W = 64; private const val H = 36; private const val RATE = 60
 
     private suspend fun grab(f: String, ms: Long, len: Long, pre: String, rate: Int): Array<IntArray>? {
@@ -143,6 +145,7 @@ object Align {
             // one is there (a good clip was called broken): every picture looked for by itself, half of them found = it is there
             var found = 0
             for (i in 0 until m) { val y = a[i]; if (s.any { x -> var sum = 0L; for (q in x.indices) { val d = x[q] - y[q]; sum += d * d }; sum < 400L * x.size }) found++ }
+            lastSay.set("best %.0f, %d of %d pictures found".format(Locale.US, eb, found, m))
             if (found * 2 >= m) { com.goonightza.meconverter.core.Diag.count("align.one_by_one"); return Still }
             return Nowhere
         }
