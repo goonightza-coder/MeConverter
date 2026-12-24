@@ -615,8 +615,9 @@ class SmokeTest {
             val badC = listOf("front", "back", "off").sumOf { Prefs.int("care_bad_$it", 0) }
             check("a check that is wrong is not believed twice", same(o, u) && Diag.get("look.distrusted") == d0 + 1 && Diag.get("piece.redo_now") - r0 <= 2 && badC == 0 && Prefs.bool("warn_$id", false) && !Originals.wanted(Db.get(id)!!.copy(vmaf = 95.0, over = Over(dest = com.goonightza.meconverter.engine.Dest.REPLACE_TRASH).enc())), "made again ${Diag.get("piece.redo_now") - r0} · ${Diag.noteOf("look.distrusted")} · counted against the phone $badC · AI ${com.goonightza.meconverter.engine.Ai.of(id)}")
         } catch (e: Throwable) { check("a check that is wrong", false, e.toString()) } finally { Convert.testLookWrong = false }
+        // (the clip is a little over 50 s: pieces of 26 s make two, of 24 and 26 s)
         // 3.31: pieces of 20 s and more are looked at just after a keyframe of the original, and all of them are right
-        try { clean(); val k0 = Diag.get("look.at_key"); val f0 = Diag.get("look.faulty"); Convert.pieceLenMs = 25_000; Convert.pieceMaxMs = 30_000
+        try { clean(); val k0 = Diag.get("look.at_key"); val f0 = Diag.get("look.faulty"); Convert.pieceLenMs = 26_000; Convert.pieceMaxMs = 30_000
             val (id, u, o) = made("m6_keys.mp4", "md.mp4"); Convert.pieceLenMs = 6_000; Convert.pieceMaxMs = 8_000
             val n = Convert.pieces(ctx, Probe.read(ctx, u)).first.size
             check("looks just after keyframes: every piece seen right, none made again", same(o, u) && Diag.get("look.at_key") > k0 && Diag.get("look.faulty") == f0 && Diag.noteOf("look.seen").startsWith("$n of $n") && !Prefs.bool("warn_$id", true), "at keys ${Diag.get("look.at_key") - k0} · ${Diag.noteOf("look.seen")} · ${Diag.noteOf("look.why")}")
