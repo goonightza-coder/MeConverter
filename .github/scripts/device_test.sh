@@ -14,7 +14,7 @@ adb logcat -v time > smoke-out/logcat.txt 2>&1 & LP=$!
 # "Media management" for the delete-original test (what the user allows once in Settings)
 adb shell dumpsys deviceidle whitelist +$PKG >> smoke-out/install.txt 2>&1   # as if "run in background" was allowed
 adb shell appops set $PKG MANAGE_MEDIA allow >> smoke-out/install.txt 2>&1; adb shell appops get $PKG MANAGE_MEDIA >> smoke-out/install.txt 2>&1
-adb shell mkdir -p /sdcard/Movies/MCOwned && adb push /tmp/owned_o.mp4 /sdcard/Movies/MCOwned/owned_o.mp4 >> smoke-out/install.txt 2>&1
+adb shell mkdir -p /sdcard/Movies/MCOwned && adb push rel/owned_o.mp4 /sdcard/Movies/MCOwned/owned_o.mp4 >> smoke-out/install.txt 2>&1
 D=$(adb shell pm path $PKG | head -1 | tr -d '\r' | sed 's/^package://; s/base\.apk$//')
 adb shell ls -la "${D}lib/arm64/" > smoke-out/ffmpeg_shell.txt 2>&1
 adb shell "${D}lib/arm64/libffmpeg.so" -hide_banner -version 2>&1 | head -5 >> smoke-out/ffmpeg_shell.txt
@@ -36,6 +36,12 @@ kill $LP 2>/dev/null
 adb root > /dev/null 2>&1; sleep 3
 adb pull /data/data/$PKG/files/smoke smoke-out/smoke > /dev/null 2>&1
 adb pull /data/data/$PKG/files/crash smoke-out/crash > /dev/null 2>&1
+sha256sum rel/*.apk > smoke-out/apks.txt 2>&1; adb shell getprop ro.build.version.release >> smoke-out/apks.txt
+# 3.30: every class of the app loaded and started on this Android, in a process of its own (3.29: one class of the
+# shipped app was refused by Android, so nothing could be converted). After the reports are saved: a new test run
+# starts by clearing them
+timeout 600 adb shell am instrument -w -r -e class $PKG.SmokeTest#classes $PKG.test/androidx.test.runner.AndroidJUnitRunner > smoke-out/classes.txt 2>&1
+tail -12 smoke-out/classes.txt
 cat smoke-out/logcat_full.txt >> smoke-out/logcat.txt 2>/dev/null; rm -f smoke-out/logcat_full.txt
 grep -E "MCTEST|AndroidRuntime|FATAL|ActivityTaskManager|$PKG" smoke-out/logcat.txt | tail -4000 > smoke-out/logcat_app.txt
 gzip -9 -f smoke-out/logcat.txt

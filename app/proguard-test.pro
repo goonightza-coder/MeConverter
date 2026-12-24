@@ -1,4 +1,4 @@
-# Only for the emulator test build (-PrelTest): the test APK calls app and library classes directly, so they keep their names.
+# 3.30: the shipped app too, so that it is the app that was tested. The test APK calls app and library classes directly, so they keep their names.
 -keep class com.goonightza.meconverter.** { *; }
 -keep class androidx.** { *; }
 -keep class kotlin.** { *; }

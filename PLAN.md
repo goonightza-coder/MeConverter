@@ -518,3 +518,13 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - Found in the tests: after a piece failed, the other lane could take its old cut file just before it was deleted, and every retry
   then found no file (safe mode saved the file, slower). The cut is made again when its file is gone.
 - Not tested on the phone yet: the time all 61 looks take, and Android's own removing with Media management on OxygenOS.
+
+## 3.30
+- 3.29 on the OnePlus 10T: nothing could be converted. Android refused one class of the shipped app
+  (Convert$body$r$1, "failed to verify": R8 wrote a wrong register move in the conversion's one big coroutine). Every
+  emulator test had passed, but on another build: the tests built the app with keep rules (-PrelTest), the release without.
+- Now: the release always has the tested rules; the app and its test are built once, in the build job; every test
+  machine installs those very files; the release is that same file (its SHA-256 in the notes). One machine runs on
+  Android 15 (the phone's). Each machine also loads and starts every class of the app in a run of its own (SmokeTest#classes).
+- Looks: at most about 4 minutes for a 2-hour film (3.29: 7).
+- Not changed: how videos are made, measured and checked.

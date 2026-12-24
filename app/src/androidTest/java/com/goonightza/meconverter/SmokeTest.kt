@@ -193,6 +193,23 @@ class SmokeTest {
     private val only: Set<String>? = InstrumentationRegistry.getArguments().getString("only")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()?.ifEmpty { null }
     private fun want(s: String) = only == null || s in only!!
 
+    /**
+     * 3.30: every class of the app loaded and started, as the phone would (run alone, in a process of its own: a class
+     * that fails to start stays broken for that process). 3.29 shipped a class Android refused ("failed to verify"), so
+     * nothing could be converted on the phone although every test had passed on a build made another way.
+     */
+    @Test fun classes() {
+        @Suppress("DEPRECATION") val names = dalvik.system.DexFile(ctx.applicationInfo.sourceDir).entries().toList().filter { it.startsWith("com.goonightza.meconverter.") }
+        val bad = ArrayList<String>(); var ok = 0
+        for (n in names) try { Class.forName(n, true, ctx.classLoader); ok++ }
+            catch (e: ExceptionInInitializerError) { ok++ }   // it loaded; only its start needs the app running
+            catch (e: VerifyError) { bad.add("$n: ${e.message?.take(300)}") }
+            catch (e: LinkageError) { bad.add("$n: ${e.javaClass.simpleName} ${e.message?.take(300)} ${e.cause?.javaClass?.simpleName ?: ""}") }
+            catch (_: Throwable) { ok++ }
+        android.util.Log.i("MCTEST", "classes: $ok of ${names.size} loaded" + if (bad.isEmpty()) "" else " · refused: " + bad.joinToString(" | "))
+        org.junit.Assert.assertTrue("classes: ${names.size} found, refused: ${bad.joinToString(" | ")}", names.size > 100 && bad.isEmpty())
+    }
+
     @Test fun full() {
         basics()
         log("sections: ${only ?: "all"}")

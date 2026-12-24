@@ -9,7 +9,7 @@ jobs:
   # Public repo: GitHub's machines are free. push to main = check build; commit message starting with "release" = GitHub release.
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -57,9 +57,12 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          WANT_TEST: ${{ (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[test')) && '1' || '0' }}
         run: |
           set -o pipefail
-          gradle assembleRelease --no-daemon --stacktrace --warning-mode=none 2>&1 | tee gradle.log
+          # with [test]: the test too, against this very app (the test videos go into it)
+          if [ "$WANT_TEST" = 1 ]; then bash .github/scripts/test_assets.sh; T=assembleReleaseAndroidTest; else T=; fi
+          gradle assembleRelease $T --no-daemon --stacktrace --warning-mode=none 2>&1 | tee gradle.log
           A=app/build/outputs/apk/release/app-release.apk; ls -la $A
           unzip -l $A | grep -E "libffmpeg|classes" || true
           M=$(find app/build/intermediates -name AndroidManifest.xml -path '*merged_manifest*release*' | head -1); grep -o 'uses-permission[^>]*' "$M"
@@ -71,13 +74,15 @@ jobs:
           gh release create "$V" MeConverter-$V.apk --title "MeConverter $V" --notes "${{ github.event.head_commit.message }}" || gh release upload "$V" MeConverter-$V.apk --clobber
           echo "https://github.com/${{ github.repository }}/releases/download/$V/MeConverter-$V.apk"
         env: { GH_TOKEN: "${{ github.token }}" }
-      # "release … [test]": the APK waits here and is released only if the emulator test passes (one round, not two)
-      - name: Keep the APK for release after the test
-        if: startsWith(github.event.head_commit.message, 'release') && contains(github.event.head_commit.message, '[test')
-        run: V=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts); mkdir -p out && cp app/build/outputs/apk/release/app-release.apk out/MeConverter-$V.apk
+      # 3.30: with [test], the app and its test as they were built, for every test machine and (if all pass) the release
+      - name: Keep the app and its test
+        if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[test')
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/androidTest/release/app-release-androidTest.apk rel/
+          grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts > rel/version.txt; ls -la rel; sha256sum rel/*.apk
       - uses: actions/upload-artifact@v4
-        if: startsWith(github.event.head_commit.message, 'release') && contains(github.event.head_commit.message, '[test')
-        with: { name: apk, path: out/, retention-days: 3 }
+        if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[test')
+        with: { name: apks, path: rel/, retention-days: 3 }
       # Build logs go to the "ci-log" branch so they can be read without signing in.
       - name: Logs to ci-log branch
         if: always()
@@ -104,13 +109,15 @@ jobs:
           ONLY=$(printf '%s' "$MSG" | grep -o '\[test:[a-z,|]*\]' | head -1 | sed 's/\[test://; s/\]//')
           python3 - "$ONLY" >> $GITHUB_OUTPUT <<'PY'
           import json, sys
-          parts = sys.argv[1].split('|') if sys.argv[1] else ['convert,pieces,quality', 'care', 'match', 'replace,service']
-          print('parts=' + json.dumps([{'n': i + 1, 'only': p} for i, p in enumerate(parts)]))
+          parts = [(p, 34) for p in sys.argv[1].split('|')] if sys.argv[1] else [('convert,pieces,quality', 34), ('care', 34), ('match', 34), ('replace,service', 34), ('convert,service', 35)]
+          # 3.30: the whole test also runs part of it on Android 15, the phone's
+          print('parts=' + json.dumps([{'n': i + 1, 'only': p, 'api': a} for i, (p, a) in enumerate(parts)]))
           PY
 
   device-test:
-    # [test] = everything; [test:pieces|service] = quick check + only those sections, | = on its own machine
-    needs: plan-test
+    # 3.30: the app and its test are built ONCE (build job) and every machine installs those very files; the app that
+    # passes is the app that is released (3.29 was built twice, differently, and the shipped one could not convert)
+    needs: [plan-test, build]
     strategy:
       fail-fast: false
       matrix: { part: "${{ fromJson(needs.plan-test.outputs.parts) }}" }
@@ -119,99 +126,26 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: "17" }
-      - name: Android SDK
-        run: |
-          SDKM=$(ls -d $ANDROID_HOME/cmdline-tools/*/bin | sort -V | tail -1)/sdkmanager
-          yes | $SDKM --licenses > /dev/null || true
-          $SDKM "platforms;android-36" "build-tools;36.0.0" > /dev/null
-          echo "sdk.dir=$ANDROID_HOME" > local.properties
-      - uses: actions/cache/restore@v4
-        id: native
-        with:
-          path: native/out
-          key: native-${{ hashFiles('.github/scripts/build_ffmpeg.sh') }}
-      - name: Build FFmpeg (cache miss only)
-        if: steps.native.outputs.cache-hit != 'true'
-        run: pip install -q meson ninja && bash .github/scripts/build_ffmpeg.sh > native.log 2>&1 || { tail -60 native.log; exit 1; }
-      - name: FFmpeg into the app, test videos
-        run: |
-          mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/assets && cp native/out/libffmpeg.so app/src/main/jniLibs/arm64-v8a/ && cp native/out/versions.txt app/src/main/assets/ffmpeg-versions.txt
-          command -v ffmpeg > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null; }
-          T=app/src/androidTest/assets; mkdir -p $T
-          G="-c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -b:a 128k -ac 2 -shortest"
-          clip() { ffmpeg -v error -y -f lavfi -i "$1" -f lavfi -i "sine=frequency=$2:duration=$3:sample_rate=48000" -b:v $4 $G "${@:6}" $T/$5; }
-          clip "testsrc2=size=960x540:rate=30:duration=8" 440 8 5M a.mp4 -metadata location=+13.7563+100.5018/ -metadata creation_time=2024-05-01T08:30:00Z
-          ffmpeg -v error -y -f lavfi -i "testsrc2=size=1360x780:rate=60:duration=5" -f lavfi -i "sine=frequency=300:duration=5:sample_rate=48000" -vf "crop=1280:720:40+30*sin(n*1.9):30+25*cos(n*2.7),noise=alls=22:allf=t+u,format=yuv420p" -c:v libx264 -preset veryfast -b:v 14M -c:a aac -b:a 128k -ac 2 -shortest $T/b.mp4
-          clip "testsrc2=size=640x360:rate=30:duration=5" 500 5 3M c.mp4
-          clip "testsrc2=size=640x360:rate=30:duration=5" 600 5 120k e.mp4
-          for k in 1 2 3 4; do clip "testsrc2=size=640x360:rate=30:duration=4,hue=h=$((k*70))" $((300+k*50)) 4 3M q$k.mp4; done
-          # portrait phone video (rotation 90)
-          ffmpeg -v error -y -f lavfi -i "testsrc2=size=1280x720:rate=30:duration=5" -f lavfi -i "sine=frequency=350:duration=5:sample_rate=48000" -c:v libx264 -preset veryfast -b:v 6M -pix_fmt yuv420p -c:a aac -b:a 128k -ac 2 -shortest /tmp/p0.mp4
-          ffmpeg -v error -y -display_rotation 90 -i /tmp/p0.mp4 -c copy $T/p.mp4 || ffmpeg -v error -y -i /tmp/p0.mp4 -c copy -metadata:s:v:0 rotate=90 $T/p.mp4
-          # HDR (HLG, 10-bit HEVC)
-          ffmpeg -v error -y -f lavfi -i "testsrc2=size=1280x720:rate=30:duration=4" -f lavfi -i "sine=frequency=380:duration=4:sample_rate=48000" -vf format=yuv420p10le -c:v libx265 -preset ultrafast -b:v 6M \
-            -color_primaries bt2020 -color_trc arib-std-b67 -colorspace bt2020nc -x265-params "log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc" -tag:v hvc1 -c:a aac -b:a 128k -ac 2 -shortest $T/h.mp4
-          # longer videos for pieces and resume (the test makes pieces of 6 s); a keyframe every second, like phone cameras
-          clip "testsrc2=size=320x180:rate=30:duration=20" 420 20 1M l.mp4 -g 30
-          # the same clip with another picture from 11 to 16 s (3.24: a finished file whose third piece is not its original's)
-          clip "testsrc2=size=320x180:rate=30:duration=20,negate=enable='between(t,11,15.98)'" 420 20 1M l_alt.mp4 -g 30
-          clip "testsrc=size=320x180:rate=30:duration=20" 460 20 1M l2.mp4 -g 30
-          clip "testsrc2=size=320x180:rate=30:duration=50" 380 50 600k md.mp4 -g 30
-          # 3.26: a moving picture (every moment looks different) with a sound whose loudness moves, and the same file with
-          # times of its own: picture 0.2 s after the sound; sound 0.3 s after the picture; edits Android does not follow
-          ffmpeg -v error -y -f lavfi -i "mandelbrot=size=320x180:rate=30:maxiter=200:end_scale=0.002" -f lavfi -i "aevalsrc='0.5*sin(2*PI*440*t)*(0.05+0.95*gt(mod(t,1.7),0.8))*(0.4+0.6*gt(mod(t,4.1),2))':s=48000" -t 20 -c:v libx264 -pix_fmt yuv420p -b:v 1500k -g 30 -bf 3 -c:a aac -b:a 128k -ac 2 $T/mv.mp4
-          ffmpeg -v error -y -itsoffset 0.2 -i $T/mv.mp4 -i $T/mv.mp4 -map 0:v -map 1:a -c copy $T/mvl.mp4
-          ffmpeg -v error -y -i $T/mv.mp4 -itsoffset 0.3 -i $T/mv.mp4 -map 0:v -map 1:a -c copy $T/mva.mp4
-          python3 .github/scripts/edts.py $T/mv.mp4 $T/mve.mp4 0.1 6 6
-          python3 .github/scripts/edts.py $T/mv.mp4 $T/mvc.mp4 0 6 9
-          # a downloaded-style .mp4 in fragments (no index of the whole file at the start)
-          ffmpeg -hide_banner -loglevel error -y -i $T/l.mp4 -c copy -movflags frag_keyframe+default_base_moof+global_sidx $T/fr.mp4
-          # 3.16: a file trimmed without making it again (hidden start, edit list), like a gallery's quick trim
-          ffmpeg -hide_banner -loglevel error -y -ss 2.9 -i $T/l.mp4 -c copy $T/lt.mp4
-          clip "testsrc2=size=320x180:rate=30:duration=20,hue=h=120" 520 20 1M l3.mp4 -g 30
-          # a still screen (stored frames that repeat the one before are tiny): pieces get fewer frames
-          clip "color=c=0x303840:size=640x360:rate=30:duration=20" 300 20 200k st.mp4 -g 30
-          clip "testsrc2=size=640x360:rate=30:duration=4,hue=h=300" 640 4 3M s.mp4
-          clip "testsrc2=size=640x360:rate=30:duration=5,hue=h=160" 660 5 3M m.mp4
-          clip "testsrc2=size=640x360:rate=30:duration=5,hue=h=230" 680 5 3M r.mp4
-          clip "testsrc2=size=1920x1080:rate=30:duration=4" 720 4 12M hd.mp4
-          # a "new video" for the prompt on Home (big enough to be worth converting)
-          clip "testsrc2=size=960x540:rate=30:duration=6,hue=h=40" 700 6 6M n.mp4
-          # a video that belongs to another app (pushed by the shell), for deleting the original in the background
-          ffmpeg -v error -y -f lavfi -i "testsrc2=size=640x360:rate=30:duration=5,hue=h=200" -f lavfi -i "sine=frequency=610:duration=5:sample_rate=48000" -c:v libx264 -preset veryfast -b:v 3M -pix_fmt yuv420p -c:a aac -b:a 128k -ac 2 -shortest /tmp/owned_o.mp4
-          ffprobe -v error -show_entries stream_side_data=rotation:stream=color_transfer -of compact $T/p.mp4 $T/h.mp4 || true; ffprobe -v error -show_entries format_tags -of compact $T/a.mp4 || true
-          ls -la $T
-      - uses: gradle/actions/setup-gradle@v4
-        with: { gradle-version: "8.13" }
-      - name: Build release app + test (R8 on, like the shipping build)
-        run: |
-          mkdir -p smoke-out
-          gradle -PrelTest assembleRelease assembleReleaseAndroidTest --no-daemon --warning-mode=none > smoke-out/gradle.txt 2>&1 || true
-          grep -E "^e: |error:|What went wrong|BUILD" -A4 smoke-out/gradle.txt | head -80
-          mkdir -p rel && cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/androidTest/release/app-release-androidTest.apk rel/ && ls -la rel
-          gradle --stop || true
+      - uses: actions/download-artifact@v4
+        with: { name: apks, path: rel }
       - name: Free disk space
         run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/node_modules /opt/hostedtoolcache/CodeQL || true
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-      # the emulator saved right after its first start: later runs start from it instead of a cold boot
-      # saved right after the snapshot is made (never after a test: the tests change the emulator's storage)
       - uses: actions/cache/restore@v4
         id: avd
         with:
           path: |
             ~/.android/avd/*
             ~/.android/adb*
-          key: avd-34-google_apis-x86_64-v2
+          key: avd-${{ matrix.part.api }}-google_apis-x86_64-v2
       - name: Make the emulator snapshot (cache miss only)
         if: steps.avd.outputs.cache-hit != 'true'
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
+          api-level: ${{ matrix.part.api }}
           target: google_apis
           arch: x86_64
           ram-size: 4096M
@@ -227,13 +161,13 @@ jobs:
           path: |
             ~/.android/avd/*
             ~/.android/adb*
-          key: avd-34-google_apis-x86_64-v2
+          key: avd-${{ matrix.part.api }}-google_apis-x86_64-v2
       - name: Run on emulator
         uses: reactivecircus/android-emulator-runner@v2
         env:
           ONLY: ${{ matrix.part.only }}
         with:
-          api-level: 34
+          api-level: ${{ matrix.part.api }}
           target: google_apis
           arch: x86_64
           ram-size: 4096M
@@ -250,6 +184,7 @@ jobs:
             && git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" smoke-${{ matrix.part.n }} || true; cd ..
           grep -q "OK (1 test)" smoke-out/quick.txt || { echo "::error::quick test failed"; exit 1; }
           grep -q "OK (1 test)" smoke-out/full.txt || { echo "::error::full test failed"; exit 1; }
+          grep -q "OK (1 test)" smoke-out/classes.txt || { echo "::error::a class of the app does not load on this Android"; exit 1; }
 
   release-after-test:
     needs: [build, device-test]
@@ -257,10 +192,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
-        with: { name: apk, path: out }
-      - name: Release (test passed)
+        with: { name: apks, path: rel }
+      - name: Release the very file that passed (test passed)
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          F=$(ls out/MeConverter-*.apk | head -1); V=$(basename "$F" .apk); V=${V#MeConverter-}
-          gh release create "$V" "$F" --repo "${{ github.repository }}" --title "MeConverter $V" --notes "${{ github.event.head_commit.message }}" || gh release upload "$V" "$F" --repo "${{ github.repository }}" --clobber
-          echo "https://github.com/${{ github.repository }}/releases/download/$V/MeConverter-$V.apk"
+          V=$(cat rel/version.txt); F=MeConverter-$V.apk; cp rel/app-release.apk "$F"; S=$(sha256sum "$F" | cut -c1-64)
+          gh release create "$V" "$F" --repo "${{ github.repository }}" --title "MeConverter $V" --notes "${{ github.event.head_commit.message }}
+
+          SHA-256 $S (the same file every test machine installed)" || gh release upload "$V" "$F" --repo "${{ github.repository }}" --clobber
+          echo "https://github.com/${{ github.repository }}/releases/download/$V/$F"

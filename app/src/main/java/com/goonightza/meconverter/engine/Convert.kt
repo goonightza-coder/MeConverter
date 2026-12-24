@@ -503,7 +503,7 @@ object Convert {
             val canLook = src.isNotEmpty() && plan.hdr == ""
             val careful = java.util.concurrent.atomic.AtomicBoolean(safe); val good = java.util.concurrent.atomic.AtomicInteger(0)
             val redo = java.util.concurrent.ConcurrentLinkedQueue<Int>(); val redone = ConcurrentHashMap<Int, Int>()
-            val extraMs = java.util.concurrent.atomic.AtomicLong(0); val extraMost = testExtraMs ?: (15_000L + info.durMs / 60); val sizeMs = java.util.concurrent.atomic.AtomicLong(0); val lookMost = 60_000L + info.durMs / 20
+            val extraMs = java.util.concurrent.atomic.AtomicLong(0); val extraMost = testExtraMs ?: (15_000L + info.durMs / 60); val sizeMs = java.util.concurrent.atomic.AtomicLong(0); val lookMost = 60_000L + info.durMs / 40   // (3.30: about 4 minutes for a 2-hour film, at most; 1.7 s a look needs under 2)
             val looked: MutableSet<Int> = ConcurrentHashMap.newKeySet(); val lookJobs = java.util.concurrent.ConcurrentLinkedQueue<kotlinx.coroutines.Job>()
             val badSpans = ConcurrentHashMap<Int, LongRange>(); val state = ConcurrentHashMap<Int, String>(); val stateTwo = ConcurrentHashMap<Int, Boolean>()
             val badLog: MutableList<String> = java.util.Collections.synchronizedList(ArrayList()); val failed = ConcurrentHashMap<Int, Int>()
