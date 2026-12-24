@@ -501,3 +501,8 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - Quality is measured by a button in History; an original that reads oddly gives "cannot be measured", not a number.
 - fix328 drops what was waiting and takes back wrong scores, warnings and remembered runs.
 - Tests: four machines side by side ([test:a|b] = a and b on their own).
+- Found in the tests, before release: a good clip without colour notes (other brightness numbers, same picture on screen) was
+  called broken by the look and made twice. Shapes are compared when brightness differs (good 0.98, half green 0.57, another
+  film 0.2). Every "broken" now writes its reason in the report.
+- Not tested on the phone yet: speed, heat and size against 3.25 (second film: 610.2 s, 467.9 MB; first film: 638.9 s, 514.1 MB).
+  Agreed: slower or hotter than 3.25 = the converter goes back to the 3.25 way.
