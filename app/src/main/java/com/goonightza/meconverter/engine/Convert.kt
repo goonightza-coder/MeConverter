@@ -519,19 +519,22 @@ object Convert {
             // The same piece made again and reading the same = it is the check: nothing more is made again or looked at for
             // this file, two at once again. Broken pieces read differently every time. The picture check after converting stays.
             val lookV = ConcurrentHashMap<Int, Double>(); val looksDone = java.util.concurrent.atomic.AtomicInteger(0); val looksBad = java.util.concurrent.atomic.AtomicInteger(0); val lookMs = java.util.concurrent.atomic.AtomicLong(0); val doubt = java.util.concurrent.atomic.AtomicBoolean(false)
-            val lookFlagged: MutableSet<Int> = ConcurrentHashMap.newKeySet(); val lookSlot = kotlinx.coroutines.sync.Semaphore(1)
+            val lookFlagged: MutableSet<Int> = ConcurrentHashMap.newKeySet(); val lookCounted = java.util.concurrent.ConcurrentLinkedQueue<Pair<String, Boolean>>(); val lookSlot = kotlinx.coroutines.sync.Semaphore(1)
             val toneN = java.util.concurrent.atomic.AtomicInteger(0); val toneBad = java.util.concurrent.atomic.AtomicInteger(0)
             fun distrust(why: String) { if (!doubt.compareAndSet(false, true)) return
                 Diag.count("look.distrusted"); Diag.note("look.distrusted", "$why · ${looksBad.get()} of ${looksDone.get()} looks said faulty"); Care.did("doubt")
                 redo.clear(); suspect.removeAll(lookFlagged); badSpans.keys.removeAll(lookFlagged); if (!safe) careful.set(false)
                 // what was counted against the phone is taken back
-                lookFlagged.forEach { i -> val b0 = state[i] ?: "front"; if (stateTwo[i] == true) Care.count(b0, false, 0, -1) else if (Care.oneNow()) Care.count(b0, true, 0, -1) }
+                // (3.31: exactly what was counted, as it was counted: worked out again it could differ, and a wrong check stayed
+                // counted against the phone, which can make it work one piece at a time for nothing)
+                while (true) { val (b1, one) = lookCounted.poll() ?: break; Care.count(b1, one, 0, -1) }
                 badLog.clear(); ai.add(t("ผลตรวจระหว่างบีบไม่น่าเชื่อ จึงหยุดบีบซ้ำ และเก็บต้นฉบับไว้ให้", "The checks while converting could not be trusted, so nothing more was made again, and the original is kept")) }
             fun faulty(i: Int, how: String) {
                 if (!suspect.add(i)) return
                 spans[i]?.let { badSpans[i] = it }; careful.set(true); good.set(0)
                 val b0 = state[i] ?: "front"; badLog.add("part ${i + 1} ($how): " + Care.where(b0, Care.heat(), stateTwo[i] == true))
-                if (stateTwo[i] == true) Care.count(b0, false, 0, 1) else if (Care.oneNow()) Care.count(b0, true, 0, 1)
+                val byLook = i in lookFlagged
+                if (stateTwo[i] == true) { Care.count(b0, false, 0, 1); if (byLook) lookCounted.add(b0 to false) } else if (Care.oneNow()) { Care.count(b0, true, 0, 1); if (byLook) lookCounted.add(b0 to true) }
                 val c = (redone[i] ?: 0) + 1; redone[i] = c; if (c <= 2 && !doubt.get()) redo.add(i)
                 // made at the same moment: the trouble may have hit those too
                 Odd.together(setOf(i), spans + badSpans).filter { it in j.done }.forEach { lookAt(it, "together") }
@@ -573,7 +576,7 @@ object Convert {
             /** A faulty piece is taken out, to be made again right away. */
             suspend fun takeOut(i: Int) { lock.withLock { j = j.copy(done = j.done - i); Db.saveJob(j) }
                 File(dir, pieceName(i)).delete(); suspect.remove(i); seenOk.remove(i); measured.remove(i); pieceChecks.remove(i); looked.remove(i); pstat.remove(i); spans.remove(i)
-                remade++; remadeAt.add(i); Care.did("redo"); Diag.count("piece.redo_now") }
+                remade++; remadeAt.add(i); Care.did("redo"); Diag.count("piece.redo_now"); if (doubt.get()) Diag.count("piece.redo_after_doubt") }
             /** The original where it was, or followed to where it was moved to. */
             fun sourceThere(): Boolean {
                 if (src.isEmpty() || File(src).canRead()) return true
