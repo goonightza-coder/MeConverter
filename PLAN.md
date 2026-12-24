@@ -529,3 +529,12 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - Looks: at most about 4 minutes for a 2-hour film (3.29: 7).
 - Not changed: how videos are made, measured and checked.
 - Before release: all five machines passed on one build (Android 14 x4, Android 15 x1), every class loaded on each.
+
+## 3.31
+- 3.30 on the OnePlus 10T, second film: converted, 61 of 61 pieces seen right, but 744 s (3.25: 610), heat 0→3, 503.9 MB.
+  The phone was warm at the start (the queue waited), got hot, and most pieces were made one at a time (each piece was
+  faster than in 3.28: 14.6 s against 17.5 s). Looks took 1.76 s each: the moment looked at lay just before one of the
+  original's keyframes (every 5.005 s), so 5 s of it were decoded each time. Now a look is made just after one (a test
+  film here: 190 against 394 ms). Size: Runs compared the 3.28 run (five pieces, two hard ones late) with the 3.30 run
+  (three pieces) and added 7.5 % bits; now runs are compared where all of them were measured. The analysis's keyframe
+  lookup is under its time limit too (one analysis took 41 s).

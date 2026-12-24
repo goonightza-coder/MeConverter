@@ -51,8 +51,19 @@ object Runs {
 
     /** Bits to start with for a video made before at this size, and why. null = no run to go by. */
     data class Advice(val kbps: Int, val why: String, val noGain: Boolean)
+    /**
+     * 3.31: runs measured at different places are compared where all of them were measured. On the OnePlus 10T the film's
+     * 3.28 run had two hard places late in it that 3.30 did not measure: 91.9 against 94.1 looked like too few bits (0.1
+     * under the line), although at the same three places it read 93.1, on target. The film came out 6 % bigger.
+     */
+    fun fair(rs: List<Run>): List<Run> {
+        if (rs.size < 2) return rs
+        val shared = rs.first().spots.keys.filter { k -> rs.all { r -> r.spots.keys.any { abs(it - k) < 1500 } } }
+        if (shared.size < 2) return rs
+        return rs.map { r -> r.copy(mean = shared.map { k -> r.spots.entries.minByOrNull { abs(it.key - k) }!!.value }.average()) }
+    }
     fun advice(l: List<Run>, short: Int, q: Int): Advice? {
-        val rs = l.filter { it.short == short && it.mean > 30 }; if (rs.isEmpty()) return null
+        val rs = fair(l.filter { it.short == short && it.mean > 30 }); if (rs.isEmpty()) return null
         rs.filter { it.mean >= q - 1.0 }.minByOrNull { it.kbps }?.let { b ->
             // clearly above the target: a little less is tried, never a leap
             val f = if (b.mean > q + 2.0) 2.0.pow(-(b.mean - (q + 0.5)) / 4).coerceAtLeast(0.8) else 1.0

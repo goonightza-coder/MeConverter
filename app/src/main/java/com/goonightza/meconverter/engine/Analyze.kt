@@ -107,6 +107,8 @@ object Analyze {
 
     /** Emulator test only: Android's frame reader returns nothing (as on the OnePlus 10T with one file in 2.6). */
     @Volatile var testNoReader = false
+    /** Emulator test only: finding the keyframes hangs this long (3.30 on the OnePlus 10T: an analysis took 41 s). */
+    @Volatile var testSyncStallMs = 0L
 
     /**
      * Brightness and black bars read by FFmpeg, for files where Android's frame reader hangs (OnePlus 10T, 2.6/2.7: first
@@ -151,13 +153,16 @@ object Analyze {
         val frag = Probe.fragmented(info.path)
         val even = (0 until want).map { k -> (durUs * (k + 0.5) / want).toLong() }
         // ordinary files: each point moved to its keyframe (quick with the file's index), so the motion pair starts there
-        val syncs = ArrayList<Long>()
-        if (!frag) { val ex = MediaExtractor()
+        // (3.31: in the background, waited for 2 s at most: opening a file can hang there, and it is not interrupted)
+        val syncs: List<Long> = if (frag) emptyList() else withTimeoutOrNull(2_000) { com.goonightza.meconverter.core.appScope.async(Dispatchers.IO) {
+            val out = ArrayList<Long>(); if (testSyncStallMs > 0) Thread.sleep(testSyncStallMs)
+            val ex = MediaExtractor()
             try { ex.setDataSource(ctx, info.uri, null)
                 val vt = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
                 if (vt != null) { ex.selectTrack(vt)
-                    for (t in even) { if (System.currentTimeMillis() - t0 > 2_000) break; ex.seekTo(t, MediaExtractor.SEEK_TO_PREVIOUS_SYNC); val st = ex.sampleTime; if (st >= 0) syncs.add(st) } }
-            } catch (_: Throwable) {} finally { ex.release() } }
+                    for (t in even) { if (System.currentTimeMillis() - t0 > 2_000) break; ex.seekTo(t, MediaExtractor.SEEK_TO_PREVIOUS_SYNC); val st = ex.sampleTime; if (st >= 0) out.add(st) } }
+            } catch (_: Throwable) {} finally { try { ex.release() } catch (_: Throwable) {} }
+            out }.await() } ?: emptyList<Long>().also { Diag.count("analyze.sync_timeout") }
         val times = (if (syncs.size == even.size) syncs.distinct() else even).filter { it < durUs - 2 * gapUs }.ifEmpty { listOf(0L) }
         val sw = 320; val sh = (320.0 * info.dh / info.dw.coerceAtLeast(1)).toInt().coerceAtLeast(16)
         var done = 0

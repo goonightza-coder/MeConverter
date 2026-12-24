@@ -13,6 +13,25 @@ object Look {
         /** False: nothing speaks against it, but nothing could be compared either (3.29: its original is not removed). */
         val sure: Boolean = true)
 
+    /**
+     * 3.31: the moment of a piece (ms from its start) that is cheapest to look at: just after one of the original's
+     * keyframes (its reader starts there) and close after one of the new piece's (one every [gopMs] from its start),
+     * near the middle. A quarter of a second after the keyframe, so it is after it however the two clocks of an odd
+     * original differ (167 ms on the OnePlus 10T). Null for short pieces (their start is used) or without keyframe times.
+     */
+    fun pickRel(lenMs: Long, startUs: Long, keysUs: LongArray, gopMs: Long): Long? {
+        if (lenMs < 20_000 || keysUs.isEmpty() || gopMs <= 0) return null
+        val lo = lenMs / 4; val hi = lenMs * 3 / 4; val mid = lenMs / 2
+        var at = java.util.Arrays.binarySearch(keysUs, startUs + lo * 1000).let { if (it < 0) -it - 1 else it }
+        var best: Long? = null; var bestScore = Long.MAX_VALUE
+        while (at < keysUs.size) { val r = (keysUs[at] - startUs) / 1000 + 250; at++
+            if (r > hi) break; if (r < lo) continue
+            // what the new piece decodes before it (ms), and a little for being far from the middle
+            val score = (r + 50) % gopMs + kotlin.math.abs(r - mid) / 20
+            if (score < bestScore) { bestScore = score; best = r } }
+        return best
+    }
+
     /** [relMs]: which moment of the piece; the middle when not given. */
     suspend fun at(src: String, piece: File, p: Plan, startMs: Long, lenMs: Long, relMs: Long? = null): Seen {
         val rel = relMs ?: if (lenMs >= 20_000) lenMs / 2 / 10_000 * 10_000 else 0L

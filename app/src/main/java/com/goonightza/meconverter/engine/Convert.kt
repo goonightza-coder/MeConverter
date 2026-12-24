@@ -142,6 +142,8 @@ object Convert {
     @Volatile private var lastKeySize: List<Int> = emptyList()
     /** When each of its frames is shown (µs, file order, same pass): the pieces are checked against them (3.26). */
     @Volatile private var lastTimes = LongArray(0)
+    /** Where the original's keyframes are (µs, same pass): pieces are looked at there (3.31). */
+    @Volatile private var lastKeys = LongArray(0)
 
     /**
      * 3.16: does FFmpeg's cut land on the same keyframe Android's reading put each piece on? A file trimmed by a gallery
@@ -165,7 +167,7 @@ object Convert {
     /** The original had frames past its end (trimmed by an app): the whole new file is measured, never skipped (3.18). */
     @Volatile private var lastOdd = false
     internal fun pieces(ctx: Context, info: Info): Pair<List<Long>, List<Int>> {
-        lastBytes = emptyList(); lastOdd = false; lastTimes = LongArray(0)
+        lastBytes = emptyList(); lastOdd = false; lastTimes = LongArray(0); lastKeys = LongArray(0)
         if (info.durMs <= pieceMaxMs) return listOf(0L) to emptyList()
         // videos of 12 minutes and more: pieces of 2 minutes (each piece costs about half a second to start the chip;
         // shorter videos keep 1-minute pieces so they still have enough pieces for 2 or 3 at once)
@@ -184,12 +186,13 @@ object Convert {
             // (without making it again) can keep the cut-off frames (OnePlus 10T, 2.5/2.6: 108 s extra at the end).
             val b = arrayListOf(0L); val counts = arrayListOf(0); var syncN = 0; var beyond = 0; var maxT = 0L
             val bytes = arrayListOf(0L); val keySize = arrayListOf(-1); var tm = LongArray(((info.durMs / 1000.0 * info.fps).toInt() + 1000).coerceIn(1000, 4_000_000)); var tn = 0
+            var ks = LongArray(256); var kn = 0
             while (ex.sampleTime >= 0) {
                 val st = ex.sampleTime
                 val sync = ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
                 if (st >= d) { beyond++; maxT = maxOf(maxT, st) }
                 else {
-                    if (sync) { syncN++
+                    if (sync) { syncN++; if (kn == ks.size) ks = ks.copyOf(kn * 2); ks[kn++] = st
                         if (b.size < n && st >= d * b.size / n - 1000 && st > b.last() + 2_000_000 && st < d - 2_000_000) { b.add(st); counts.add(0); bytes.add(0L); keySize.add(ex.sampleSize.toInt()) } }
                     if (tn == tm.size) tm = tm.copyOf(tn * 2); tm[tn++] = st
                     counts[counts.size - 1]++; bytes[bytes.size - 1] += ex.sampleSize.coerceAtLeast(0)
@@ -200,7 +203,7 @@ object Convert {
             lastOdd = beyond > 0
             if (beyond > 0) { Diag.count("source.beyond_end"); Diag.note("source.beyond_end", "$beyond frames up to ${maxT / 1000} ms past the end (${d / 1000} ms) left out") }
             Diag.note("source.keyframes", "$syncN keyframes in ${d / 1_000_000} s (every ~${String.format(Locale.US, "%.1f", d / 1e6 / syncN.coerceAtLeast(1))} s)")
-            lastBytes = bytes.toList(); lastKeySize = keySize.toList(); lastTimes = tm.copyOf(tn)
+            lastBytes = bytes.toList(); lastKeySize = keySize.toList(); lastTimes = tm.copyOf(tn); lastKeys = ks.copyOf(kn)
             return b.toList() to counts.toList()
         } catch (e: Throwable) { CrashLog.record(e, "pieces"); return listOf(0L) to emptyList() } finally { ex.release() }
     }
@@ -432,6 +435,9 @@ object Convert {
         val b = if (onePass) listOf(0L) else b0; val counts = if (onePass) emptyList() else c0
         val cutOut = if (src.isEmpty()) 0L else Clock.shown(src).let { (k, us) -> if (k > 1 && us < info.durMs * 1000 - 200_000) us else 0L }
         val frameTimes = if (job == null) lastTimes else LongArray(0)
+        // 3.31: a look reads the original from its keyframe before that moment, so it is made right after one (OnePlus 10T,
+        // 3.30: 1.76 s a look, the original's keyframe lay just after the moment, so 5 s of it were decoded each time)
+        val keyTimes = if (job == null) lastKeys else LongArray(0); val gopMs = (Fast.gopS() * 1000).toLong()
         val firstOf = IntArray(counts.size + 1).also { a -> counts.forEachIndexed { i, c -> a[i + 1] = a[i] + c } }
         if (job == null && lastOdd) { Diag.count("vmaf.forced_odd_source") }
         if (onePass) ai.add(if (Prefs.bool("onePass_" + item.uri.hashCode(), false)) t("บีบใหม่แบบรอบเดียวให้ภาพตรงต้นฉบับ", "Made again in one pass to match the original")
@@ -450,6 +456,7 @@ object Convert {
         val t0 = System.currentTimeMillis()
         val n = b.size; val durUs = info.durMs * 1000
         fun len(i: Int) = (b.getOrNull(i + 1) ?: durUs) - b[i]
+        fun lookRel(i: Int): Long? = Look.pickRel(len(i) / 1000, b[i], keyTimes, gopMs)?.also { Diag.count("look.at_key") }
         var out = File(tmp, "out.mp4")
         val r: Boolean = coroutineScope {
             // the sound is made by the CPU at the same time as the picture by the encoder chip
@@ -538,7 +545,7 @@ object Convert {
                     var v = 99.0; var sure = true
                     val fine = if (testFault.remove(i, "bad")) { v = 5.0; false } else try { run {
                         // a long film in one piece: a picture every two minutes
-                        val l = len(i) / 1000; val rels = if (n > 1 || l < 240_000) listOf(null) else (0 until (l / 120_000).toInt().coerceAtMost(60)).map { k -> (k * 120_000L + 60_000L) as Long? }
+                        val l = len(i) / 1000; val rels = if (n > 1 || l < 240_000) listOf(lookRel(i)) else (0 until (l / 120_000).toInt().coerceAtMost(60)).map { k -> (k * 120_000L + 60_000L) as Long? }
                         var ok = true; for (rel in rels) { val x = Look.at(src, File(dir, pieceName(i)), pp(i), b[i] / 1000, l, rel); v = minOf(v, x.v); if (!x.sure) sure = false
                             if (x.colour < 99) { toneN.incrementAndGet(); if (x.colour < 20) toneBad.incrementAndGet() }
                             if (!x.ok) { ok = false; Diag.note("look.why", "part ${i + 1}: ${"%.1f".format(Locale.US, x.v)} dB, ${x.why} | ${Diag.noteOf("look.why")}".take(400)); break } }
@@ -855,7 +862,7 @@ object Convert {
                             if (k !in first && lookMs.get() >= lookMost) { Diag.count("look.left_out"); continue }
                             if (!looked.add(k) && k != testOddPiece) continue; Diag.count("look.before_join"); val tl = System.currentTimeMillis(); var sure = true
                             val fine = if (testOddPiece == k) { testOddPiece = null; false } else
-                                try { Look.at(src, File(dir, pieceName(k)), pp(k), b[k] / 1000, len(k) / 1000).let { x -> sure = x.sure; x.ok } } catch (e: CancellationException) { throw e } catch (_: Throwable) { sure = false; true }
+                                try { Look.at(src, File(dir, pieceName(k)), pp(k), b[k] / 1000, len(k) / 1000, lookRel(k)).let { x -> sure = x.sure; x.ok } } catch (e: CancellationException) { throw e } catch (_: Throwable) { sure = false; true }
                             (System.currentTimeMillis() - tl).let { extraMs.addAndGet(it); lookMs.addAndGet(it) }
                             if (fine) { if (sure) seenOk.add(k) } else { Diag.count("odd.faulty"); faulty(k, "size") }
                         }

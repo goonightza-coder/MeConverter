@@ -615,6 +615,17 @@ class SmokeTest {
             val badC = listOf("front", "back", "off").sumOf { Prefs.int("care_bad_$it", 0) }
             check("a check that is wrong is not believed twice", same(o, u) && Diag.get("look.distrusted") == d0 + 1 && Diag.get("piece.redo_now") - r0 <= 2 && badC == 0 && Prefs.bool("warn_$id", false) && !Originals.wanted(Db.get(id)!!.copy(vmaf = 95.0, over = Over(dest = com.goonightza.meconverter.engine.Dest.REPLACE_TRASH).enc())), "made again ${Diag.get("piece.redo_now") - r0} · ${Diag.noteOf("look.distrusted")} · counted against the phone $badC · AI ${com.goonightza.meconverter.engine.Ai.of(id)}")
         } catch (e: Throwable) { check("a check that is wrong", false, e.toString()) } finally { Convert.testLookWrong = false }
+        // 3.31: pieces of 20 s and more are looked at just after a keyframe of the original, and all of them are right
+        try { clean(); val k0 = Diag.get("look.at_key"); val f0 = Diag.get("look.faulty"); Convert.pieceLenMs = 25_000; Convert.pieceMaxMs = 30_000
+            val (id, u, o) = made("m6_keys.mp4", "md.mp4"); Convert.pieceLenMs = 6_000; Convert.pieceMaxMs = 8_000
+            val n = Convert.pieces(ctx, Probe.read(ctx, u)).first.size
+            check("looks just after keyframes: every piece seen right, none made again", same(o, u) && Diag.get("look.at_key") > k0 && Diag.get("look.faulty") == f0 && Diag.noteOf("look.seen").startsWith("$n of $n") && !Prefs.bool("warn_$id", true), "at keys ${Diag.get("look.at_key") - k0} · ${Diag.noteOf("look.seen")} · ${Diag.noteOf("look.why")}")
+        } catch (e: Throwable) { check("looks just after keyframes", false, e.toString()) } finally { Convert.pieceLenMs = 6_000; Convert.pieceMaxMs = 8_000 }
+        // 3.31: an analysis waits no longer than its limit, even when opening the file hangs (3.30 on the OnePlus 10T: 41 s)
+        try { val info = Probe.read(ctx, add("a.mp4", "stall_a.mp4")); com.goonightza.meconverter.engine.Analyze.testSyncStallMs = 30_000; val t0 = System.currentTimeMillis()
+            val f = runBlocking { com.goonightza.meconverter.engine.Analyze.quick(ctx, info) }; val took = System.currentTimeMillis() - t0
+            check("analysis keeps to its time limit when opening the file hangs", took < 12_000 && Diag.get("analyze.sync_timeout") > 0, "$took ms · ${f.kind}")
+        } catch (e: Throwable) { check("analysis time limit", false, e.toString()) } finally { com.goonightza.meconverter.engine.Analyze.testSyncStallMs = 0 }
         // the button: a score that cannot be right is not shown, and it can be stopped
         try { clean(); val (id, u, o) = made("m6_button.mp4"); val d = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).async { Quality.startMeasuring(id) }; runBlocking { d.await() }; var w = 0; while (w++ < 200 && Jobs.qaId != id) Thread.sleep(20); val ran = Jobs.qaId == id; Thread.sleep(500); Quality.stopMeasuring(); w = 0; while (w++ < 100 && Jobs.qaId != 0L) Thread.sleep(50)
             check("measuring stops when asked", ran && Jobs.qaId == 0L && Db.get(id)!!.vmaf == o.vmaf && !Quality.cannot(id), "running $ran · vmaf ${Db.get(id)!!.vmaf}")
@@ -735,6 +746,15 @@ class SmokeTest {
             check("runs: made again, the video starts from the smallest run that was good enough", ad?.kbps == 364, "$ad")
             val ng = R.advice(listOf(run3(400, 88.0, 80.0, 81.0, 82.0), run3(520, 88.2, 80.0, 81.0, 82.5)), 720, 93)
             check("runs: more bits without gain are taken back", ng?.kbps == 400 && ng.noGain, "$ng")
+            // 3.31: the OnePlus 10T's two runs of the second film (24/12): 3.28 measured five pieces, 3.30 three of them
+            run { fun r(kb: Int, m: Double, sp: Map<Long, Double>) = com.goonightza.meconverter.engine.Runs.Run(kb, kb * 1_160_000L, 720, 93, m, sp.values.min(), sp)
+                val a = r(411, 91.9, mapOf(0L to 97.1, 359_490L to 92.4, 718_980L to 89.9, 3_714_730L to 90.7, 4_074_220L to 89.4)); val b = r(442, 94.1, mapOf(0L to 98.0, 359_490L to 92.5, 718_980L to 91.8))
+                val ad = R.advice(listOf(a, b), 720, 93)
+                check("runs: compared where both were measured (the smaller run had reached the target)", ad?.kbps == 411 && R.advice(listOf(a), 720, 93)!!.kbps > 411, "$ad") }
+            // 3.31: a look is made just after a keyframe of the original (its reader starts there), near the middle
+            run { val L = com.goonightza.meconverter.engine.Look; val keys = LongArray(1452) { it * 5_005_000L }; val start = keys[11]
+                val r = L.pickRel(120_000, start, keys, 10_000); val k = r?.let { start + (it - 250) * 1000 }
+                check("looks: just after a keyframe of the original, near the middle", r != null && r in 50_000..70_000 && k != null && keys.contains(k) && (r + 50) % 10_000 < 1_000 && L.pickRel(15_000, start, keys, 10_000) == null && L.pickRel(120_000, start, LongArray(0), 10_000) == null, "$r") }
             val up = R.advice(listOf(run3(300, 86.0, 80.0, 81.0, 82.0)), 720, 93); check("runs: below the target asks for more, another size is not mixed in", up != null && up.kbps in 301..360 && R.advice(l, 480, 93) == null, "$up")
             val k0 = Prefs.long("k3_action_720", 1000); val n0 = Prefs.int("k3n_action_720", 0)
             Prefs.putLong("k3_action_720", 200); Prefs.putInt("k3n_action_720", 9)
