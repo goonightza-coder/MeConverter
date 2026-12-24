@@ -1,0 +1,7 @@
+Performing Streamed Install
+Success
+Performing Streamed Install
+Success
+Added: com.goonightza.meconverter
+MANAGE_MEDIA: allow
+/tmp/owned_o.mp4: 1 file pushed, 0 skipped. 33.8 MB/s (1649779 bytes in 0.047s)
