@@ -618,8 +618,7 @@ class SmokeTest {
         // (the clip is a little over 50 s: pieces of 26 s make two, of 24 and 26 s)
         // 3.31: pieces of 20 s and more are looked at just after a keyframe of the original, and all of them are right
         try { clean(); val k0 = Diag.get("look.at_key"); val f0 = Diag.get("look.faulty"); Convert.pieceLenMs = 26_000; Convert.pieceMaxMs = 30_000
-            val (id, u, o) = made("m6_keys.mp4", "md.mp4"); Convert.pieceLenMs = 6_000; Convert.pieceMaxMs = 8_000
-            val n = Convert.pieces(ctx, Probe.read(ctx, u)).first.size
+            val (id, u, o) = made("m6_keys.mp4", "md.mp4"); val n = Convert.pieces(ctx, Probe.read(ctx, u)).first.size; Convert.pieceLenMs = 6_000; Convert.pieceMaxMs = 8_000
             check("looks just after keyframes: every piece seen right, none made again", same(o, u) && Diag.get("look.at_key") > k0 && Diag.get("look.faulty") == f0 && Diag.noteOf("look.seen").startsWith("$n of $n") && !Prefs.bool("warn_$id", true), "same ${same(o, u)} · faulty ${Diag.get("look.faulty") - f0} · warn ${Prefs.bool("warn_$id", true)} · ${o.status} ${o.reason} · at keys ${Diag.get("look.at_key") - k0} · ${Diag.noteOf("look.seen")} · ${Diag.noteOf("look.why")}")
         } catch (e: Throwable) { check("looks just after keyframes", false, e.toString()) } finally { Convert.pieceLenMs = 6_000; Convert.pieceMaxMs = 8_000 }
         // 3.31: an analysis waits no longer than its limit, even when opening the file hangs (3.30 on the OnePlus 10T: 41 s)
