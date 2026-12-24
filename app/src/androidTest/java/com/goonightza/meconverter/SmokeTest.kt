@@ -133,7 +133,10 @@ class SmokeTest {
     /** Which activity is on top (for screen steps). */
     private fun top(): String = try { InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("dumpsys activity activities")
         .let { pfd -> android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).bufferedReader().readText() }.lines().firstOrNull { it.contains("mResumedActivity") || it.contains("topResumedActivity") }?.trim() ?: "?" } catch (e: Throwable) { "? $e" }
-    private fun front() { try { rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED) } catch (e: Throwable) { log("front: $e") }; rule.waitForIdle(); Thread.sleep(500) }
+    private fun front() {
+        // Android's share sheet can still lie over the app (one "back" came before it was ready)
+        var g = 0; while (g++ < 6 && top().let { "intentresolver" in it || "Chooser" in it || "Resolver" in it }) { sh("input keyevent 4"); Thread.sleep(1500) }
+        try { rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED) } catch (e: Throwable) { log("front: $e") }; rule.waitForIdle(); Thread.sleep(500) }
 
     /** Quality of every waiting file, measured now (what the service does next to the converters). */
     /** The button in History, pressed for every finished file without a score. */
