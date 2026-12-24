@@ -928,6 +928,9 @@ class SmokeTest {
             tap("new_video.mp4"); var aw = 0
             while (aw < 40 && rule.onAllNodesWithText("Convert this video").fetchSemanticsNodes().isEmpty()) { rule.waitForIdle(); Thread.sleep(500); aw++ }
             shot("05d_analysis")
+            if (aw >= 40) { log("analysis stands still: ${Diag.report(ctx, "").lines().filter { "analy" in it }.joinToString(" ")}")
+                Thread.getAllStackTraces().filter { (_, s) -> s.any { "meconverter" in it.className && "SmokeTest" !in it.className } }.forEach { (t, s) -> log("  ${t.name} ${t.state}: " + s.take(14).joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }) }
+                rule.mainClock.advanceTimeBy(500); androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications(); rule.waitForIdle(); Thread.sleep(1000); log("after the clock was moved: ${rule.onAllNodesWithText("Convert this video").fetchSemanticsNodes().size}") }
             check("analysis: button in sight without scrolling", rule.onAllNodesWithText("Convert this video").fetchSemanticsNodes().firstOrNull()?.let { n -> n.boundsInRoot.height > 10 && n.boundsInRoot.bottom <= n.root!!.semanticsOwner.rootSemanticsNode.boundsInRoot.bottom } == true)
             val before = Prefs.quality; rule.onAllNodesWithContentDescription("Higher quality").onLast().performClick(); rule.waitForIdle(); Thread.sleep(400)
             check("analysis: quality number goes up by one, for this file only", rule.onAllNodesWithText("${before + 1}").fetchSemanticsNodes().isNotEmpty() && Prefs.quality == before)

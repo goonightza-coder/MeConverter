@@ -1489,7 +1489,7 @@ object Convert {
                 val dir = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
                 doc = DocumentsContract.createDocument(cr, dir, "video/mp4", name) ?: throw IllegalStateException("createDocument")
                 saving(id, doc)
-                cr.openOutputStream(doc)?.use { o -> f.inputStream().use { it.copyTo(o, 1 shl 20) } } ?: throw IllegalStateException("open")
+                copyInto(cr, doc, f)
                 if (testSaveFail) { testSaveFail = false; throw IllegalStateException("copy stopped (test)") }
                 return doc
             } catch (e: Throwable) { CrashLog.record(e, "save.custom"); Diag.count("save.custom.fail")
@@ -1502,6 +1502,11 @@ object Convert {
             if (rel == mine) throw e; Diag.count("save.replace_fallback"); insert(ctx, f, info, name, mine, id) }
     }
 
+    /** 3.33: written down to the storage before this returns: the original can go seconds later, and a phone that switched off
+     *  just then would have had neither. */
+    private fun copyInto(cr: android.content.ContentResolver, u: Uri, f: File) { cr.openFileDescriptor(u, "w")?.use { p -> java.io.FileOutputStream(p.fileDescriptor).use { o -> f.inputStream().use { it.copyTo(o, 1 shl 20) }; o.flush()
+        try { p.fileDescriptor.sync() } catch (_: Throwable) { Diag.count("save.no_sync") } } } ?: throw IllegalStateException("open") }
+
     internal fun insert(ctx: Context, f: File, info: Info, name: String, rel: String, id: Long = 0L): Uri {
         val cr = ctx.contentResolver
         val cv = ContentValues().apply {
@@ -1513,7 +1518,7 @@ object Convert {
         val u = cr.insert(col, cv) ?: throw IllegalStateException("insert")
         saving(id, u)
         try {
-            cr.openOutputStream(u)?.use { o -> f.inputStream().use { it.copyTo(o, 1 shl 20) } } ?: throw IllegalStateException("open")
+            copyInto(cr, u, f)
             cr.update(u, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
         } catch (e: Throwable) { try { cr.delete(u, null, null) } catch (_: Throwable) {}; throw e }
         return u

@@ -68,7 +68,8 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
         try {
             val i = withContext(Dispatchers.IO) { Probe.read(ctx, uri) }; info = i
             feat = withContext(Dispatchers.Default) { Analyze.quick(ctx, i) { prog = it } }
-        } catch (e: Throwable) { if (e is kotlinx.coroutines.CancellationException) throw e; CrashLog.record(e, "analysis"); err = t("วิเคราะห์ไฟล์นี้ไม่ได้", "Couldn't analyse this file") }
+        } catch (e: Throwable) { if (e is kotlinx.coroutines.CancellationException && !kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]!!.isActive) throw e   // (this screen was left; a limit inside that ran out is said)
+            CrashLog.record(e, "analysis"); err = t("วิเคราะห์ไฟล์นี้ไม่ได้", "Couldn't analyse this file") }
     }
     val i = info; val f = feat
     // what happens when done, for this file (starts from Settings)

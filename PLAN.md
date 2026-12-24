@@ -553,3 +553,29 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
   went on when converting started; Android's frame reader that keeps giving nothing is learned (FFmpeg first).
 - Heat is simulated in the tests (hot, very hot), as are a kill and resume, full storage and a reader that gives nothing.
 - Before release: all five machines passed (hot, very hot, kill and resume, a reader giving nothing, measuring stopped by the queue).
+
+## 3.33
+- 3.32 on the OnePlus 10T: 818 s, heat 0→2, 467.4 MB, but 4 of 61 pieces seen: 3.32 had moved the looks from 250 to 1250 ms after a
+  keyframe, where reading from a second before no longer comes over that keyframe. That film's pictures are right only
+  after a keyframe was read over. Back at 250 ms; before a piece is called faulty the original is read once more from
+  12 s before. The emulator test now has films with a keyframe every 5 s and gives wrong pictures in the same way: 3.32's
+  place is read wrong there, 3.33's right at the first reading.
+- Every line of the app and its build was read again (the user asked for all of it), then changed in one go.
+- Originals (the user will convert at night and have them replaced): the new file is looked for right before every removal,
+  also from Before/after, History and Manage space; every piece made again late is looked at again; an original with
+  subtitles or a second sound track stays; a copy is flushed to the storage before its original goes; black bars are
+  cut only after every keyframe of the film was looked at.
+- Whole nights: Android asks once, before the queue starts, whether the app may change the videos in it (createWriteRequest);
+  then originals go with the screen off (until now they all waited for the app to be opened). Android 15's 6 hours for
+  one kind of background work: changed over to the other kind after 5.5 (tested with a limit of 25 s). The wake lock is renewed.
+  A queue the phone cut short goes on within a quarter of an hour (a job every 15 minutes while it is active). A file that
+  stands still for 30 minutes is left. Short of room: a smaller file goes first. Rests between files are a seventh of the
+  time worked (was up to a minute after every file). A battery from 43 °C counts as hot, from 46 °C as very hot.
+- Learning: a kind or size not learned yet starts from what others needed (was 1.0 against 0.18 on this phone); the first
+  three short files of a kind are measured (then one in eight), one that comes out far too low is made once more.
+- Analysis: FFmpeg reads first, all points in one start, and measures motion, noise and detail (Android's readers gave
+  nothing for two files in three, so everything was "general"). Calm videos keep their frames; only a screen that stands
+  still in 98.5 % of a part's frames gets 10 a second.
+- Faults that switched something off for ever get another chance after 3, 12, 27, 48 days.
+- Found in the tests, before release: a time limit on FFmpeg ended as "read interrupted" and broke the analysis off.
+- Not tested on the phone yet: all of it; above all replacing originals with the screen off on OxygenOS, and a whole night.
