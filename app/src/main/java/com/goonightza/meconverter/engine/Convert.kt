@@ -273,7 +273,7 @@ object Convert {
     /** Cuts piece i out of the original without decoding (it starts on a keyframe): exactly its own frames. */
     internal suspend fun cut(src: String, startUs: Long, frames: Int, fps: Float, seg: File): File? {
         if (seg.exists()) return seg
-        val part = File(seg.parentFile, seg.name + ".part")
+        val part = File(seg.parentFile, seg.name + ".${System.nanoTime()}.part")
         // a quarter frame past the keyframe: the seek lands on it even if time stamps round a little differently
         val at = startUs + (250_000 / fps.coerceAtLeast(1f)).toLong()
         val r = Ff.run(listOf("-hide_banner", "-nostdin", "-y", "-ss", sec(at), "-i", src, "-map", "0:v:0", "-c", "copy", "-an", "-sn", "-dn",
@@ -582,7 +582,8 @@ object Convert {
                 val c = (failed[i] ?: 0) + 1; failed[i] = c
                 if (c > (if (j.done.isEmpty()) 1 else 2)) return false
                 CrashLog.record(e, "encode.again"); Care.did("stuck"); if (n > 1) { careful.set(true); good.set(0) }
-                cuts.remove(i)?.cancel(); listOf("seg_%03d.mp4", "seg_%03d_t.mp4").forEach { File(dir, it.format(Locale.US, i)).delete() }
+                // (deleted before it is forgotten: the other lane could take the old one just before it went)
+                val old = cuts[i]; old?.cancel(); listOf("seg_%03d.mp4", "seg_%03d_t.mp4").forEach { File(dir, it.format(Locale.US, i)).delete() }; if (old != null) cuts.remove(i, old)
                 delay(1500L * c); return true
             }
             val inFileOn = n >= 4 && plan.target == 0L && plan.hdr == "" && srcReadable
@@ -651,6 +652,8 @@ object Convert {
                 if (i in timeCut) cut(src, b[i], framesIn(src, b[i], b[i] + len(i)), info.fps, File(dir, "seg_%03d_t.mp4".format(Locale.US, i)))
                 else cut(src, b[i], counts[i], info.fps, File(dir, "seg_%03d.mp4".format(Locale.US, i))) } }
             // the next piece is cut (file copy, CPU) while the chip encodes this one
+            /** 3.29: the piece's part of the original, there for sure (cut again when the file went away in between). */
+            suspend fun cutFile(i: Int): File? { repeat(3) { val d = cutAsync(i); val f = d.await() ?: return null; if (f.exists()) return f; cuts.remove(i, d); Diag.count("cut.gone_again") }; return null }
             fun prefetch(i: Int) { if (n > 1) (0 until n).firstOrNull { it > i && it !in j.done && !cuts.containsKey(it) }?.let { cutAsync(it) } }
             /**
              * One piece, its length checked as soon as it is made. Too long or short because its part of the original already
@@ -660,7 +663,7 @@ object Convert {
             suspend fun encodeChecked(i: Int, part: File, kb: Int, onF: (Float) -> Unit) {
                 while (true) {
                     val viaCut = n > 1 || i in timeCut
-                    val input = if (!viaCut) uri else Uri.fromFile(cutAsync(i).await() ?: throw IllegalStateException("cut failed"))
+                    val input = if (!viaCut) uri else Uri.fromFile(cutFile(i) ?: throw IllegalStateException("cut failed"))
                     prefetch(i)
                     val tp = System.currentTimeMillis()
                     if (testFault.remove(i, "stuck")) throw IllegalStateException("stood still (test)")

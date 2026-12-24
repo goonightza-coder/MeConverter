@@ -862,10 +862,14 @@ class SmokeTest {
         try { val k = rule.onAllNodesWithText("Keep").onLast(); k.performScrollTo(); rule.waitForIdle(); shot("09b_settings_chips")
             val r = k.fetchSemanticsNode().boundsInRoot; check("resolution chips not squeezed", r.width > r.height, "${r.width} x ${r.height}") } catch (e: Throwable) { check("resolution chips", false, e.toString()) }
         // 3.29: replacing originals while the sound is left out of every file: asked once, and nothing changes without a yes
-        try { Prefs.set("muteAll", true); rule.waitForIdle(); tap("The original"); tap("Replace the original · delete for good"); shot("09c_settings_sound"); tap("Cancel")
+        fun flip() { val n = rule.onAllNodesWithContentDescription("Leave the sound out of every file").onLast(); try { n.performScrollTo() } catch (_: Throwable) {}; n.performClick(); rule.waitForIdle(); Thread.sleep(600) }
+        fun say(text: String) { rule.onAllNodesWithText(text).onLast().performClick(); rule.waitForIdle(); Thread.sleep(600) }
+        // a dialog is a window of its own: the whole screen is photographed
+        fun whole(n: String) { try { File(out, "$n.png").outputStream().use { InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it) } } catch (e: Throwable) { log("shot $n failed: $e") } }
+        try { Prefs.set("muteAll", true); rule.waitForIdle(); tap("The original"); tap("Replace the original · delete for good"); whole("09c_settings_sound"); say("Cancel")
             val kept = !Prefs.autoTrash && !Prefs.muteGone; Prefs.set("muteAll", false); com.goonightza.meconverter.engine.Dest.setPrefs(2); rule.waitForIdle()
-            tap("Leave the sound out of every file"); shot("09d_settings_sound"); tap("Keep the originals"); val k2 = Prefs.muteAll && !Prefs.muteGone
-            tap("Leave the sound out of every file"); tap("Leave the sound out of every file"); tap("Yes · no sound"); shot("09e_settings_sound")
+            flip(); whole("09d_settings_sound"); say("Keep the originals"); val k2 = Prefs.muteAll && !Prefs.muteGone
+            flip(); flip(); say("Yes · no sound"); shot("09e_settings_sound")
             check("settings: losing the sound of originals is asked for", kept && k2 && Prefs.muteAll && Prefs.muteGone, "$kept $k2 ${Prefs.muteAll} ${Prefs.muteGone}")
         } catch (e: Throwable) { check("settings: sound question", false, e.toString()) } finally { com.goonightza.meconverter.engine.Dest.setPrefs(0); Prefs.set("muteAll", false) }
         tap("Diagnostics"); Thread.sleep(1500); shot("10_diag")
