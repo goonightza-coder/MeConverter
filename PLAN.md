@@ -528,3 +528,4 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
   Android 15 (the phone's). Each machine also loads and starts every class of the app in a run of its own (SmokeTest#classes).
 - Looks: at most about 4 minutes for a 2-hour film (3.29: 7).
 - Not changed: how videos are made, measured and checked.
+- Before release: all five machines passed on one build (Android 14 x4, Android 15 x1), every class loaded on each.
