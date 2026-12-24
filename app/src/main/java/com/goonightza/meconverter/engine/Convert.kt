@@ -862,7 +862,7 @@ object Convert {
             timeCutAny = timeCut.isNotEmpty()
             piecesClean = n > 1 && (0 until n).all { pieceNal[it]?.clean == true }
             structFound = pieceNal.values.count { !it.clean }
-            if (remade > 0) ai.add(t("ซ่อมชิ้นเสีย $remade ชิ้น", "Repaired $remade faulty parts") + " (" + t("นาทีที่ ", "minute ") +
+            if (remade > 0 && !doubt.get()) ai.add(t("ซ่อมชิ้นเสีย $remade ชิ้น", "Repaired $remade faulty parts") + " (" + t("นาทีที่ ", "minute ") +
                 remadeAt.take(4).joinToString(", ") { "${b[it] / 60_000_000}" } + ")")
             busy?.let { (sig, x) -> if (needs.isNotEmpty()) Scene.learn(sig, needs.entries.mapNotNull { (k, v) -> x.getOrNull(k)?.let { it to v } }) }
             // two at once on this phone: broken parts counted; far more than one in twenty = one at a time from now on

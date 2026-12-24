@@ -97,10 +97,11 @@ object Align {
     /** The picture hardly moves (it is there, when exactly cannot be told); nothing like it within reach. */
     object Still : Found
     object Nowhere : Found
+    private val names = java.util.concurrent.atomic.AtomicInteger(0)
     private const val W = 64; private const val H = 36; private const val RATE = 60
 
     private suspend fun grab(f: String, ms: Long, len: Long, pre: String, rate: Int): Array<IntArray>? {
-        val out = File(appCtx.cacheDir, "align.mov"); out.delete()
+        val out = File(appCtx.cacheDir, "align_${names.incrementAndGet()}.mov"); out.delete()   // two can run at the same time
         try {
             val r = Ff.run(listOf("-hide_banner", "-nostdin", "-nostats", "-y", "-threads", "2", "-ss", String.format(Locale.US, "%.3f", ms / 1000.0), "-t", String.format(Locale.US, "%.3f", len / 1000.0), "-i", f,
                 "-an", "-sn", "-dn", "-vf", pre + "scale=$W:$H:flags=area,format=gray,fps=$rate:start_time=0", "-c:v", "rawvideo", "-f", "mov", out.path), "align")
@@ -145,7 +146,7 @@ object Align {
 object Sound {
     class Look(val places: Int, val wrong: Int, val ms: Long, val text: String)
     private suspend fun loud(f: String, ms: Long): DoubleArray? {
-        val out = File(appCtx.cacheDir, "sound.mov"); out.delete()
+        val out = File(appCtx.cacheDir, "sound_${System.nanoTime()}.mov"); out.delete()
         try {
             val r = Ff.run(listOf("-hide_banner", "-nostdin", "-nostats", "-y", "-ss", String.format(Locale.US, "%.3f", ms / 1000.0), "-t", "6", "-i", f, "-vn", "-sn", "-dn", "-map", "0:a:0",
                 "-af", "aresample=8000:async=1:first_pts=0,aformat=sample_fmts=s16:channel_layouts=mono", "-c:a", "pcm_s16le", "-f", "mov", out.path), "sound")
