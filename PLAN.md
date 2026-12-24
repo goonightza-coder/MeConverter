@@ -515,3 +515,6 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
   unreadable originals are kept; one rule (Originals.why) for the app's own removing, Manage space and History, which says why;
   right before a removal the new file must still be there with its full size; files without sound only after a yes (muteGone).
 - How pieces are encoded did not change, except that later pieces are not measured any more (two of five).
+- Found in the tests: after a piece failed, the other lane could take its old cut file just before it was deleted, and every retry
+  then found no file (safe mode saved the file, slower). The cut is made again when its file is gone.
+- Not tested on the phone yet: the time all 61 looks take, and Android's own removing with Media management on OxygenOS.
