@@ -12,6 +12,7 @@ import com.goonightza.meconverter.core.Db
 import com.goonightza.meconverter.core.Diag
 import com.goonightza.meconverter.core.Item
 import com.goonightza.meconverter.core.Prefs
+import com.goonightza.meconverter.core.t
 import java.io.File
 
 /**
@@ -70,11 +71,31 @@ object Originals {
     } catch (_: SecurityException) { false } catch (_: Throwable) { false }
 
     /**
-     * After a file is done and its quality measured: should its original go to the trash now? Not while the quality is
-     * still being measured (it needs the original), and never when the measured quality is clearly below the target.
+     * 3.29: may this file's original go? "" = yes, else why not: "low" (measured clearly below the target), "sound" (not as
+     * in the original), "hdr" / "path" (its pictures cannot be compared), "doubt" (the check could not be trusted) or "pics"
+     * (not every part was looked at). One rule for the app's own deleting, Manage space and what History says.
      */
-    fun wanted(it: Item) = Over.dec(it.over).dest() >= Dest.REPLACE_TRASH && it.mediaId > 0 && it.origTrashed == 0 && it.status == "done" && it.vmaf != -1.0 &&
-        !(it.vmaf > 0 && it.vmaf < Over.dec(it.over).q() - 8) && !com.goonightza.meconverter.core.Prefs.bool("warn_${it.id}", false)
+    fun why(it: Item): String = when {
+        it.vmaf > 0 && it.vmaf < Over.dec(it.over).q() - 8 -> "low"
+        com.goonightza.meconverter.core.Prefs.bool("warn_${it.id}", false) -> com.goonightza.meconverter.core.Prefs.string("why_${it.id}", "").ifEmpty { "pics" }
+        // made before 3.28 (nothing written down): those were measured after converting
+        !com.goonightza.meconverter.core.Prefs.has("warn_${it.id}") && it.vmaf <= 0 -> "pics"
+        else -> "" }
+    /** The same in words. */
+    fun whyText(it: Item): String = when (why(it)) { "" -> ""
+        "low" -> t("คุณภาพบางช่วงต่ำ", "quality low in places"); "sound" -> t("เสียงไม่ตรงต้นฉบับ", "sound differs from the original")
+        "hdr" -> t("HDR ตรวจภาพไม่ได้", "HDR cannot be compared"); "path" -> t("อ่านต้นฉบับเพื่อตรวจไม่ได้", "original not readable for the check")
+        "doubt" -> t("ผลตรวจไม่น่าเชื่อ", "check not trustworthy"); else -> t("ตรวจภาพไม่ครบ", "not every part was checked") }
+
+    /** After a file is done: does its original go now? Only when it was asked for and everything was seen to be right. */
+    fun wanted(it: Item) = Over.dec(it.over).dest() >= Dest.REPLACE_TRASH && it.mediaId > 0 && it.origTrashed == 0 && it.status == "done" && it.vmaf != -1.0 && why(it).isEmpty()
+
+    /** 3.29: the new file is still on the phone, whole (it may have been deleted or changed since it was made). */
+    fun newThere(ctx: Context, it: Item): Boolean = try { val u = Uri.parse(it.outUri)
+        it.outUri.isNotEmpty() && !(u.authority == MediaStore.AUTHORITY && isTrashed(ctx, u)) &&
+            (ctx.contentResolver.openFileDescriptor(u, "r")?.use { fd -> fd.statSize > 0 && (it.outSize <= 0 || fd.statSize == it.outSize) } ?: false) } catch (_: Throwable) { false }
+    /** Originals about to go: one whose new file is not there any more stays. Asked right before every removal. */
+    fun sure(ctx: Context, l: List<Item>): List<Item> = l.filter { i -> newThere(ctx, i).also { ok -> if (!ok) { Db.save((Db.get(i.id) ?: i).copy(origTrashed = 0)); Diag.count("original.kept_no_new") } } }
 
     /** 2 = to the trash, 3 = delete for good and let the new file take its place (setting). */
     fun mark(it: Item) { if (wanted(it)) Db.save(it.copy(origTrashed = if (Over.dec(it.over).dest() == Dest.REPLACE_DELETE) 3 else 2)) }
@@ -144,13 +165,13 @@ object Originals {
         if (Build.VERSION.SDK_INT < 30) return
         // delete for good (replace setting). Files this app may delete itself go now; for other apps' files Android needs
         // its request started from the open app (no dialog with Media management), like the trash.
-        val del = Db.replacePending()
+        val del = sure(ctx, Db.replacePending())
         if (del.isNotEmpty()) {
             for (it in del) try { if (ctx.contentResolver.delete(Uri.parse(it.uri), null, null) > 0) Diag.count("delete.direct") } catch (_: SecurityException) { Diag.count("delete.needs_app") } catch (e: Throwable) { CrashLog.record(e, "delete.direct") }
             refresh(ctx)
         }
         if (!canSilent(ctx)) return
-        val list = Db.trashPending(); if (list.isEmpty()) return
+        val list = sure(ctx, Db.trashPending()); if (list.isEmpty()) return
         val uris = list.map { Uri.parse(it.uri) }
         try {
             for (u in uris) try { ctx.contentResolver.update(u, ContentValues().apply { put(MediaStore.MediaColumns.IS_TRASHED, 1) }, null, null) } catch (_: SecurityException) {}

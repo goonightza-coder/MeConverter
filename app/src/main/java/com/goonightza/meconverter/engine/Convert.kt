@@ -376,7 +376,7 @@ object Convert {
         var joinMs = -1L; var joinFound = 0
         val structMs = java.util.concurrent.atomic.AtomicLong(0); val structRuns = java.util.concurrent.atomic.AtomicInteger(0); var structFound = 0
         // every piece read clean and joined as it is: the joined file need not be read again (29 s for 2 h in 3.14)
-        var allSeen = false; var colourOff = false; var soundOff = false; var extraSay = ""; var measuredEnd: Map<Int, Pair<Double, Double>> = emptyMap(); var piecesClean = false; var late = 0L; var lead2 = 0L
+        var allSeen = false; var whyKept = "pics"; var colourOff = false; var soundOff = false; var extraSay = ""; var measuredEnd: Map<Int, Pair<Double, Double>> = emptyMap(); var piecesClean = false; var late = 0L; var lead2 = 0L
         // how busy each piece is ("src"/"mot" to its values; Scene), and the pieces already compared with the original in full
         var busy: Pair<String, List<Double>>? = null
         val seenOk: MutableSet<Int> = ConcurrentHashMap.newKeySet()
@@ -503,7 +503,7 @@ object Convert {
             val canLook = src.isNotEmpty() && plan.hdr == ""
             val careful = java.util.concurrent.atomic.AtomicBoolean(safe); val good = java.util.concurrent.atomic.AtomicInteger(0)
             val redo = java.util.concurrent.ConcurrentLinkedQueue<Int>(); val redone = ConcurrentHashMap<Int, Int>()
-            val extraMs = java.util.concurrent.atomic.AtomicLong(0); val extraMost = testExtraMs ?: (15_000L + info.durMs / 60); val sizeMs = java.util.concurrent.atomic.AtomicLong(0)
+            val extraMs = java.util.concurrent.atomic.AtomicLong(0); val extraMost = testExtraMs ?: (15_000L + info.durMs / 60); val sizeMs = java.util.concurrent.atomic.AtomicLong(0); val lookMost = 60_000L + info.durMs / 20
             val looked: MutableSet<Int> = ConcurrentHashMap.newKeySet(); val lookJobs = java.util.concurrent.ConcurrentLinkedQueue<kotlinx.coroutines.Job>()
             val badSpans = ConcurrentHashMap<Int, LongRange>(); val state = ConcurrentHashMap<Int, String>(); val stateTwo = ConcurrentHashMap<Int, Boolean>()
             val badLog: MutableList<String> = java.util.Collections.synchronizedList(ArrayList()); val failed = ConcurrentHashMap<Int, Int>()
@@ -529,19 +529,20 @@ object Convert {
                 // made at the same moment: the trouble may have hit those too
                 Odd.together(setOf(i), spans + badSpans).filter { it in j.done }.forEach { lookAt(it, "together") }
             }
-            // 3.28: every piece, one at a time, one picture. All that is done beside the converting (these looks and the pieces
-            // measured for the size) has two minutes for a film of two hours; past that only suspicious pieces are looked at
-            lookAt = { i, why -> if (canLook && !doubt.get() && i !in suspect && (why != "each" || extraMs.get() < extraMost) && looked.add(i)) { Diag.count("look.$why")
+            // 3.28: every piece, one at a time, one picture. 3.29: all of them, always (on the OnePlus 10T a look took 1.7 s, not
+            // 0.9, and 22 of 61 pieces were left out, so the original could not go); measuring for the size gets what is left
+            // of two minutes for a film of two hours. Only looks many times slower than that are given up
+            lookAt = { i, why -> if (canLook && !doubt.get() && i !in suspect && (why != "each" || lookMs.get() < lookMost) && looked.add(i)) { Diag.count("look.$why")
                 lookJobs.add(launch(Dispatchers.IO) { lookSlot.withPermit {
                     val t0 = System.currentTimeMillis()
-                    var v = 99.0
+                    var v = 99.0; var sure = true
                     val fine = if (testFault.remove(i, "bad")) { v = 5.0; false } else try { run {
                         // a long film in one piece: a picture every two minutes
                         val l = len(i) / 1000; val rels = if (n > 1 || l < 240_000) listOf(null) else (0 until (l / 120_000).toInt().coerceAtMost(60)).map { k -> (k * 120_000L + 60_000L) as Long? }
-                        var ok = true; for (rel in rels) { val x = Look.at(src, File(dir, pieceName(i)), pp(i), b[i] / 1000, l, rel); v = minOf(v, x.v)
+                        var ok = true; for (rel in rels) { val x = Look.at(src, File(dir, pieceName(i)), pp(i), b[i] / 1000, l, rel); v = minOf(v, x.v); if (!x.sure) sure = false
                             if (x.colour < 99) { toneN.incrementAndGet(); if (x.colour < 20) toneBad.incrementAndGet() }
                             if (!x.ok) { ok = false; Diag.note("look.why", "part ${i + 1}: ${"%.1f".format(Locale.US, x.v)} dB, ${x.why} | ${Diag.noteOf("look.why")}".take(400)); break } }
-                        ok && !testLookWrong } } catch (e: CancellationException) { throw e } catch (_: Throwable) { true }
+                        ok && !testLookWrong } } catch (e: CancellationException) { throw e } catch (_: Throwable) { sure = false; true }
                     (System.currentTimeMillis() - t0).let { Diag.time("look.piece", it); extraMs.addAndGet(it); lookMs.addAndGet(it) }
                     val seen = looksDone.incrementAndGet(); val before = lookV.put(i, v)
                     if (!fine) { Diag.count("look.faulty"); val bad = looksBad.incrementAndGet()
@@ -549,7 +550,7 @@ object Convert {
                         if (why == "again" && before != null && kotlin.math.abs(before - v) < 1.5) { distrust("part ${i + 1} made again reads the same (${String.format(Locale.US, "%.1f", v)} dB)"); return@withPermit }
                         if (seen >= 5 && bad * 2 > seen) { distrust("most looks say faulty"); return@withPermit }
                         lookFlagged.add(i); faulty(i, why) }
-                    else { seenOk.add(i); if ((why == "again" || why == "careful") && good.incrementAndGet() >= 2 && !safe) careful.set(false) } } }) } }
+                    else { if (sure) seenOk.add(i) else Diag.count("look.unsure"); if ((why == "again" || why == "careful") && good.incrementAndGet() >= 2 && !safe) careful.set(false) } } }) } }
             /** A piece is done and counted: does anything speak for a look at it? Is it worth going on at all? */
             fun afterDone(i: Int) {
                 val sp = spans[i] ?: return; state[i] = Care.bucket(sp); stateTwo[i] = live.keys.any { it != i } || spans.any { (k, o) -> k != i && o.first < sp.last && sp.first < o.last }
@@ -640,8 +641,8 @@ object Convert {
                 cuts.remove(i); checkPiece(i, fin)
                 val segs = listOf(File(dir, "seg_%03d.mp4".format(Locale.US, i)), File(dir, "seg_%03d_t.mp4".format(Locale.US, i)))
                 val ref = File(dir, "ref_%03d.mp4".format(Locale.US, i))
-                // 3.28: three early ones set the size, one or two later ones are for learning; half the time for extras at most
-                if (inFileOn && i % 3 == 0 && i < n - 1 && (asks.size < 3 || (i >= n / 2 && asks.size < 5)) && sizeMs.get() < extraMost / 2 && pf.getOrNull(i) == null && inFileJob?.isActive != true && !hot().also { if (it) Diag.count("infile.skipped_hot") } && !slowNow.get().also { if (it) Diag.count("infile.skipped_slow") })
+                // three early ones set the size (3.29: no later ones, the time goes to a look at every piece); a third of the time at most
+                if (inFileOn && i % 3 == 0 && i < n - 1 && asks.size < 3 && sizeMs.get() < extraMost / 2 && pf.getOrNull(i) == null && inFileJob?.isActive != true && !hot().also { if (it) Diag.count("infile.skipped_hot") } && !slowNow.get().also { if (it) Diag.count("infile.skipped_slow") })
                     segs.firstOrNull { it.exists() }?.let { if (it.renameTo(ref)) { measure(i, ref, fin) } }
                 segs.forEach { it.delete() }
             }
@@ -848,12 +849,12 @@ object Convert {
                         val odd = Odd.sizes(pstat.mapValues { it.value.first to it.value.second }) + listOfNotNull(testOddPiece)
                         val first = odd + Odd.together(badNow, spans) + remadeAt.toList()
                         for (k in (if (doubt.get()) emptySet<Int>() else first + (0 until n).filter { it !in seenOk }).filter { it !in badNow && (it !in looked || it == testOddPiece) && it < n }.distinct().sortedBy { it !in first }) {
-                            if (k !in first && extraMs.get() >= extraMost) { Diag.count("look.left_out"); continue }
-                            if (!looked.add(k) && k != testOddPiece) continue; Diag.count("look.before_join"); val tl = System.currentTimeMillis()
+                            if (k !in first && lookMs.get() >= lookMost) { Diag.count("look.left_out"); continue }
+                            if (!looked.add(k) && k != testOddPiece) continue; Diag.count("look.before_join"); val tl = System.currentTimeMillis(); var sure = true
                             val fine = if (testOddPiece == k) { testOddPiece = null; false } else
-                                try { Look.at(src, File(dir, pieceName(k)), pp(k), b[k] / 1000, len(k) / 1000).ok } catch (e: CancellationException) { throw e } catch (_: Throwable) { true }
-                            extraMs.addAndGet(System.currentTimeMillis() - tl)
-                            if (fine) seenOk.add(k) else { Diag.count("odd.faulty"); faulty(k, "size") }
+                                try { Look.at(src, File(dir, pieceName(k)), pp(k), b[k] / 1000, len(k) / 1000).let { x -> sure = x.sure; x.ok } } catch (e: CancellationException) { throw e } catch (_: Throwable) { sure = false; true }
+                            (System.currentTimeMillis() - tl).let { extraMs.addAndGet(it); lookMs.addAndGet(it) }
+                            if (fine) { if (sure) seenOk.add(k) } else { Diag.count("odd.faulty"); faulty(k, "size") }
                         }
                     }
                     val psLow = suspect.filter { (pieceNal[it]?.midAu ?: 0) > 0 }.toSet()
@@ -877,7 +878,10 @@ object Convert {
                     if (!encodeAll()) { aud.cancel(); return@coroutineScope false }
                 }
             }
-            allSeen = !canLook || (!doubt.get() && (0 until n).all { it in seenOk })
+            // (3.29: pictures that cannot be compared, HDR or no path to the original, are not "seen": such an original is kept)
+            val unseen = (0 until n).count { it !in seenOk }; allSeen = canLook && !doubt.get() && unseen == 0
+            whyKept = when { allSeen -> ""; plan.hdr != "" -> "hdr"; !canLook -> "path"; doubt.get() -> "doubt"; else -> "pics" }
+            Diag.note("look.seen", "${n - unseen} of $n parts seen right" + if (whyKept.isEmpty()) "" else " · $whyKept")
             if (toneN.get() >= minOf(3, n) && toneBad.get() * 10 >= toneN.get() * 6) { colourOff = true; Diag.count("colour.off"); Diag.note("colour", "${toneBad.get()} of ${toneN.get()} pictures"); Care.did("colour"); aud.cancel(); return@coroutineScope false }
             extraSay = String.format(Locale.US, "pictures %.0f s, sizes %.0f s", lookMs.get() / 1000.0, sizeMs.get() / 1000.0); measuredEnd = measured.toMap()
             piecesClean = n > 1 && (0 until n).all { pieceNal[it]?.clean == true }
@@ -1019,6 +1023,7 @@ object Convert {
         Prefs.putBool("unm_${item.id}", false)
         Prefs.putString("made_${item.id}", if (plan.crop != null || plan.fps != null) (plan.crop?.let { "${it.w}:${it.h}:${it.x}:${it.y}" } ?: ":::") + ":" + (plan.fps ?: "") else "")
         // every piece was seen to be right: only then may the app remove the original by itself (when that is asked for)
+        Prefs.putString("why_${item.id}", if (soundOff) "sound" else whyKept)
         Prefs.putBool("warn_${item.id}", !allSeen || soundOff)
         Diag.count(if (allSeen) "done.all_seen" else "done.not_all_seen")
         val frames = info.durMs / 1000.0 * (plan.fps ?: info.fps)

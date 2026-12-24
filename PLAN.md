@@ -506,3 +506,12 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
   film 0.2). Every "broken" now writes its reason in the report.
 - Not tested on the phone yet: speed, heat and size against 3.25 (second film: 610.2 s, 467.9 MB; first film: 638.9 s, 514.1 MB).
   Agreed: slower or hotter than 3.25 = the converter goes back to the 3.25 way.
+
+## 3.29
+- 3.28 on the OnePlus 10T, second film: 552.7 s (3.25: 610.2), heat 0→1 (0→2), 476.1 MB (467.9), nothing afterwards. Passed.
+  Left over: 22 of 61 pieces not looked at (a look took 1.7 s, not 0.9), so its original could not be removed.
+- The user wants originals to go, and chooses in the app how (trash or for good). Every way an original can go was gone through:
+  every piece is looked at (measuring for the size: three pieces); "nothing could be compared" is no longer "seen right"; HDR and
+  unreadable originals are kept; one rule (Originals.why) for the app's own removing, Manage space and History, which says why;
+  right before a removal the new file must still be there with its full size; files without sound only after a yes (muteGone).
+- How pieces are encoded did not change, except that later pieces are not measured any more (two of five).

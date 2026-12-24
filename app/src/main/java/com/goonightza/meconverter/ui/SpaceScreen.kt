@@ -17,6 +17,7 @@ import com.goonightza.meconverter.core.Item
 import com.goonightza.meconverter.core.appScope
 import com.goonightza.meconverter.core.launchSafe
 import com.goonightza.meconverter.core.mb
+import com.goonightza.meconverter.core.Prefs
 import com.goonightza.meconverter.core.t
 import com.goonightza.meconverter.engine.Dest
 import com.goonightza.meconverter.engine.Jobs
@@ -30,7 +31,7 @@ import kotlinx.coroutines.withContext
 fun lowQuality(i: Item) = i.vmaf > 0 && i.vmaf < Over.dec(i.over).q() - 8
 
 /** Space that can still be had back: originals of finished files, originals in the trash, files of an earlier run. */
-class Space(val keep: List<Item> = emptyList(), val trash: List<Item> = emptyList(), val older: List<Item> = emptyList()) {
+class Space(val keep: List<Item> = emptyList(), val held: List<Item> = emptyList(), val trash: List<Item> = emptyList(), val older: List<Item> = emptyList()) {
     val total get() = keep.sumOf { it.size } + trash.sumOf { it.size } + older.sumOf { it.outSize }
     companion object {
         /** Off the main thread. */
@@ -38,9 +39,11 @@ class Space(val keep: List<Item> = emptyList(), val trash: List<Item> = emptyLis
             if (Build.VERSION.SDK_INT < 30) return Space()   // no trash or delete requests before Android 11
             val here = Library.all.map { it.id }.toSet()
             val h = Db.history()
-            return Space(
-                // every check passed, quality not low, sound kept in the new file, and the original is still on the phone
-                h.filter { i -> i.mediaId > 0 && i.origTrashed == 0 && i.vmaf != -1.0 && !lowQuality(i) && !Over.dec(i.over).o.mute && !i.fp.startsWith("old:") && (here.isEmpty() || i.mediaId in here) },
+            // 3.29: only files whose every part was seen to be right and that are still there; one without sound only when the
+            // user said yes to that. The others are counted, with the reason in History
+            val (ok, held) = h.filter { i -> i.mediaId > 0 && i.origTrashed == 0 && i.vmaf != -1.0 && !i.fp.startsWith("old:") && (here.isEmpty() || i.mediaId in here) }
+                .partition { i -> Originals.why(i).isEmpty() && (!Over.dec(i.over).o.mute || (Prefs.muteAll && Prefs.muteGone)) && Originals.newThere(ctx, i) }
+            return Space(ok, held,
                 // (one Android has emptied by now, after its 30 days, no longer takes space)
                 h.filter { it.origTrashed == 1 && it.mediaId > 0 && !(System.currentTimeMillis() - it.ts > 31L * 86_400_000 && Originals.isGone(ctx, Uri.parse(it.uri))) },
                 Db.superseded().filter { o -> try { ctx.contentResolver.openFileDescriptor(Uri.parse(o.outUri), "r")?.use { true } ?: false }
@@ -79,9 +82,11 @@ fun SpaceScreen(act: Act, onBack: () -> Unit) {
             if (sp.keep.isNotEmpty()) Card(pad = 16.dp) {
                 Txt(t("ต้นฉบับที่บีบแล้ว ${sp.keep.size} ไฟล์ · ${mb(sp.keep.sumOf { it.size })}", "${sp.keep.size} originals already converted · ${mb(sp.keep.sumOf { it.size })}"), 15, w = FontWeight.SemiBold)
                 Txt(t("ไฟล์ใหม่ผ่านการตรวจแล้ว · ย้ายไปถังขยะกู้คืนได้ใน 30 วัน (พื้นที่ยังไม่คืนจนกว่าจะล้างถังขยะ)", "Their new files passed the checks · in the trash they can be restored for 30 days (the space comes back when the trash is emptied)"), 12, MUT)
+                sp.keep.count { Over.dec(it.over).o.mute }.let { m -> if (m > 0) Txt(t("⚠ $m ไฟล์ตัดเสียงออกแล้ว ต้นฉบับเป็นที่เดียวที่มีเสียง", "⚠ $m have no sound any more; the original is the only place it is"), 12, WARNINK) }
                 Primary(t("ย้ายต้นฉบับไปถังขยะ", "Move originals to the trash"), Ic.trash) { val l = sp.keep
                     act.trash(l.map { Uri.parse(it.uri) }) { ok -> if (ok) appScope.launchSafe("home.trash") { l.forEach { Db.save((Db.get(it.id) ?: it).copy(origTrashed = 1)) }; Jobs.tick++ } } }
             }
+            if (sp.held.isNotEmpty()) Txt(t("อีก ${sp.held.size} ไฟล์เก็บต้นฉบับไว้ เพราะตรวจไม่ครบหรือไม่มีเสียง · เปิดดูแล้วลบเองได้ในประวัติ", "${sp.held.size} more originals are kept: not fully checked, or no sound in the new file · have a look and delete them from History"), 12, MUT)
             if (sp.trash.isNotEmpty()) Card(pad = 16.dp) {
                 Txt(t("ต้นฉบับในถังขยะ ${sp.trash.size} ไฟล์ · ${mb(sp.trash.sumOf { it.size })}", "${sp.trash.size} originals in the trash · ${mb(sp.trash.sumOf { it.size })}"), 15, w = FontWeight.SemiBold)
                 Txt(t("ยังกินพื้นที่จนกว่า Android จะลบเองใน 30 วัน", "Still takes space until Android empties it after 30 days"), 12, MUT)

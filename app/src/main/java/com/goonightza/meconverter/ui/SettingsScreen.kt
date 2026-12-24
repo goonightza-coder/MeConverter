@@ -44,6 +44,7 @@ fun SettingsScreen(act: Act) {
     val ctx = LocalContext.current
     var media by remember { mutableStateOf(com.goonightza.meconverter.engine.Originals.canSilent(ctx)) }
     var free by remember { mutableStateOf(batteryFree(ctx)) }
+    var askSound by remember { mutableStateOf(false) }
     var askReplace by remember { mutableStateOf(false) }
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(owner) {
@@ -68,7 +69,13 @@ fun SettingsScreen(act: Act) {
                 Divider1()
                 SwitchRow(t("แปลง HDR เป็นภาพปกติ", "Turn HDR into normal video"), "", Prefs.hdrSdr) { Prefs.set("hdrSdr", it) }
                 Divider1()
-                SwitchRow(t("ตัดเสียงออกทุกไฟล์", "Leave the sound out of every file"), if (Prefs.muteAll) t("ต้นฉบับของไฟล์เหล่านี้จะไม่ถูกลบเอง", "Their originals are never deleted by themselves") else "", Prefs.muteAll) { Prefs.set("muteAll", it); rescan() }
+                SwitchRow(t("ตัดเสียงออกทุกไฟล์", "Leave the sound out of every file"), if (!Prefs.muteAll || !Prefs.autoTrash) "" else if (Prefs.muteGone) t("ต้นฉบับถูกแทนที่ด้วย เสียงจะหายถาวร", "Originals are replaced too: their sound is gone for good") else t("ต้นฉบับของไฟล์เหล่านี้จะไม่ถูกลบเอง", "Their originals are never deleted by themselves"), Prefs.muteAll) {
+                    Prefs.set("muteAll", it); Prefs.set("muteGone", false); rescan(); if (it && Prefs.autoTrash) askSound = true }
+                if (askSound) androidx.compose.material3.AlertDialog(onDismissRequest = { askSound = false }, containerColor = CARD,
+                    title = { Txt(t("แทนที่ต้นฉบับทั้งที่ตัดเสียง?", "Replace originals without sound?"), 17, w = FontWeight.SemiBold) },
+                    text = { Txt(t("ตอนนี้ตั้งให้แทนที่ต้นฉบับ ถ้ายืนยัน เสียงของทุกวิดีโอที่บีบจะหายถาวร", "Originals are set to be replaced. If you say yes, the sound of every video converted is gone for good"), 14, SUB) },
+                    confirmButton = { Ghost(t("ยืนยัน · ไม่เอาเสียง", "Yes · no sound"), color = WARNINK) { askSound = false; Prefs.set("muteGone", true) } },
+                    dismissButton = { Ghost(t("เก็บต้นฉบับไว้", "Keep the originals")) { askSound = false } })
             }
 
             Group(t("เมื่อบีบเสร็จ", "When a file is done"))
@@ -76,14 +83,16 @@ fun SettingsScreen(act: Act) {
                 GoRow(t("ต้นฉบับ", "The original"), when (Dest.fromPrefs()) { Dest.FOLDER -> t("เก็บทั้งคู่ · ", "Keep both · ") + Prefs.treeName; Dest.REPLACE_TRASH -> t("แทนที่ · ต้นฉบับไปถังขยะ", "Replace · original to the trash")
                     Dest.REPLACE_DELETE -> t("แทนที่ · ลบต้นฉบับถาวร", "Replace · original deleted for good"); else -> t("เก็บไว้ทั้งคู่", "Both are kept") }, arrow = if (destOpen) Ic.up else Ic.down) { destOpen = !destOpen }
                 if (destOpen) {
-                    DestPicker(Dest.fromPrefs(), muted = false, onFolder = { act.pickFolder() }) { d, _ ->
-                        when (d) {
+                    DestPicker(Dest.fromPrefs(), muted = Prefs.muteAll, all = true, onFolder = { act.pickFolder() }) { d, soundless ->
+                        // the question about the sound has said "for good" already: not asked twice
+                        if (soundless) { Dest.setPrefs(d); Prefs.set("muteGone", true); com.goonightza.meconverter.core.Diag.count("replace.turned_on_mute"); if (!media && Build.VERSION.SDK_INT >= 31) act.manageMedia() }
+                        else when (d) {
                             Dest.REPLACE_DELETE -> if (Dest.fromPrefs() != d) askReplace = true
                             Dest.FOLDER -> { Dest.setPrefs(d); if (Prefs.tree.isEmpty()) act.pickFolder() }
                             Dest.REPLACE_TRASH -> { Dest.setPrefs(d); if (!media && Build.VERSION.SDK_INT >= 31) act.manageMedia() }
                             else -> Dest.setPrefs(d)
                         } }
-                    Txt(t("ต้นฉบับถูกแตะเฉพาะไฟล์ที่ผ่านการตรวจครบแล้ว", "Originals are touched only after every check passed"), 12, MUT)
+                    Txt(t("ไฟล์ที่ตรวจไม่ผ่านหรือตรวจไม่ครบ จะเก็บต้นฉบับไว้เสมอ เหตุผลอยู่ในประวัติ", "The original is always kept when a check failed or could not be done; History says why"), 12, MUT)
                 }
                 if (askReplace) androidx.compose.material3.AlertDialog(onDismissRequest = { askReplace = false }, containerColor = CARD,
                     title = { Txt(t("ลบต้นฉบับถาวร?", "Delete originals for good?"), 17, w = FontWeight.SemiBold) },

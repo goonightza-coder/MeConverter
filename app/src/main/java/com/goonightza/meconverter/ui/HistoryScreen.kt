@@ -46,7 +46,7 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /** What became of an original, in a word or two. */
-private fun origText(i: Item) = when (i.origTrashed) { 0 -> if (i.mediaId > 0) t("ต้นฉบับยังอยู่", "original kept") else ""
+private fun origText(i: Item) = when (i.origTrashed) { 0 -> if (i.mediaId <= 0) "" else if (i.status == "done" && com.goonightza.meconverter.engine.Dest.fromPrefs() >= com.goonightza.meconverter.engine.Dest.REPLACE_TRASH) com.goonightza.meconverter.engine.Originals.whyText(i).let { if (it.isEmpty()) t("ต้นฉบับยังอยู่", "original kept") else t("เก็บต้นฉบับไว้ · ", "original kept · ") + it } else t("ต้นฉบับยังอยู่", "original kept")
     1 -> if (com.goonightza.meconverter.engine.Over.dec(i.over).dest() >= com.goonightza.meconverter.engine.Dest.REPLACE_TRASH) t("แทนที่แล้ว (กู้ได้)", "replaced (restorable)") else t("ต้นฉบับในถังขยะ", "original in the trash")
     2, 3 -> t("รอย้ายต้นฉบับ", "original waiting to go"); 4 -> t("แทนที่แล้ว", "replaced"); else -> t("ลบต้นฉบับแล้ว", "original deleted") }
 /** The average quality measured (3.23 on); files from before only have their weakest spot. */
@@ -279,7 +279,7 @@ fun CompareScreen(id: Long, act: Act, onBack: () -> Unit) {
                             Opt(t("ถังขยะ · กู้ได้ 30 วัน", "Trash · 30 days"), !good, Modifier.weight(1f)) { good = false }
                             Opt(t("ลบถาวร · กู้ไม่ได้", "For good · no undo"), good, Modifier.weight(1f)) { good = true } }
                         if (muted) Txt(t("⚠ ไฟล์ใหม่ไม่มีเสียง ต้นฉบับเป็นที่เดียวที่มีเสียง", "⚠ The new file has no sound; the original is the only place it is"), 13, WARNINK)
-                        if (lowQuality(it) || it.reason.startsWith("⚠")) Txt(t("⚠ ไฟล์ใหม่มีช่วงที่คุณภาพต่ำกว่าเป้ามาก ควรดูก่อน", "⚠ The new file has places well below the target; have a look first"), 13, WARNINK)
+                        Orig.whyText(it).let { w -> if (w.isNotEmpty()) Txt(t("⚠ $w · ควรดูไฟล์ใหม่ก่อน", "⚠ $w · have a look at the new file first"), 13, WARNINK) }
                     }
                 }
                 val label = when { pick == 0 || checking -> t("เสร็จ", "Done")

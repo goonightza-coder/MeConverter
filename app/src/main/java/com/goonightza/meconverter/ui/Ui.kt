@@ -231,7 +231,7 @@ private val thumbs = LruCache<String, ImageBitmap>(80)
  * What happens when a file is done (Settings, and per file on the analysis screen). [muted]: picture-only, so the two
  * "replace" choices are off (the original is the only copy of the sound).
  */
-@Composable fun DestPicker(sel: Int, muted: Boolean, onFolder: () -> Unit, onPick: (Int, Boolean) -> Unit) {
+@Composable fun DestPicker(sel: Int, muted: Boolean, all: Boolean = false, onFolder: () -> Unit, onPick: (Int, Boolean) -> Unit) {
     val D = com.goonightza.meconverter.engine.Dest
     // without sound the original is the only copy of it: replacing it is allowed after a plain warning (3.10)
     var askMute by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(-1) }
@@ -247,8 +247,8 @@ private val thumbs = LruCache<String, ImageBitmap>(80)
     RadioRow(t("แทนที่ต้นฉบับ · ลบถาวร", "Replace the original · delete for good"), t("ไฟล์ใหม่อยู่ที่เดิม ชื่อเดิม · ได้พื้นที่คืนทันที · กู้คืนไม่ได้", "New file in the same place, same name · space back at once · no undo") + noSound, sel == D.REPLACE_DELETE, danger = true) { pick(D.REPLACE_DELETE) }
     if (askMute >= 0) androidx.compose.material3.AlertDialog(onDismissRequest = { askMute = -1 }, containerColor = CARD,
         title = { Txt(t("แทนที่ต้นฉบับทั้งที่ตัดเสียง?", "Replace the original without sound?"), 17, w = FontWeight.SemiBold) },
-        text = { Txt(t("ไฟล์ใหม่ไม่มีเสียง ต้นฉบับจะถูก" + (if (askMute == D.REPLACE_DELETE) "ลบถาวร" else "ย้ายไปถังขยะ (กู้คืนได้ 30 วัน)") + " เมื่อไฟล์ใหม่ผ่านการตรวจแล้ว · เสียงของวิดีโอนี้จะหายถาวร" + (if (askMute == D.REPLACE_DELETE) " กู้คืนไม่ได้" else " หลังล้างถังขยะ"),
-            "The new file has no sound. The original is " + (if (askMute == D.REPLACE_DELETE) "deleted for good" else "moved to the trash (restorable for 30 days)") + " once the new file passed every check · this video's sound will be gone" + (if (askMute == D.REPLACE_DELETE) " for good" else " once the trash is emptied")), 14, SUB) },
+        text = { Txt(t("ไฟล์ใหม่ไม่มีเสียง ต้นฉบับจะถูก" + (if (askMute == D.REPLACE_DELETE) "ลบถาวร" else "ย้ายไปถังขยะ (กู้คืนได้ 30 วัน)") + " เมื่อไฟล์ใหม่ผ่านการตรวจแล้ว · " + (if (all) "คุณตั้งให้ตัดเสียงทุกไฟล์ เสียงของทุกวิดีโอที่บีบจะหายถาวร" else "เสียงของวิดีโอนี้จะหายถาวร") + (if (askMute == D.REPLACE_DELETE) " กู้คืนไม่ได้" else " หลังล้างถังขยะ"),
+            "The new file has no sound. The original is " + (if (askMute == D.REPLACE_DELETE) "deleted for good" else "moved to the trash (restorable for 30 days)") + " once the new file passed every check · " + (if (all) "the sound is left out of every file, so the sound of every video converted will be gone" else "this video's sound will be gone") + (if (askMute == D.REPLACE_DELETE) " for good" else " once the trash is emptied")), 14, SUB) },
         confirmButton = { Ghost(t("ยืนยัน · ไม่เอาเสียง", "Yes · no sound"), color = WARNINK) { val d = askMute; askMute = -1; onPick(d, true) } },
         dismissButton = { Ghost(t("ยกเลิก", "Cancel")) { askMute = -1 } })
 }

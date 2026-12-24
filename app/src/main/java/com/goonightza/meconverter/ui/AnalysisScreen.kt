@@ -77,7 +77,7 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
     var q by remember { mutableIntStateOf(Prefs.quality) }
     // largest resolution for this file (starts from Settings), and a replace without sound confirmed for this file
     var rs by remember { mutableIntStateOf(Prefs.maxShort) }
-    var muteOk by remember { mutableStateOf(false) }
+    var muteOk by remember { mutableStateOf(Prefs.muteAll && Prefs.muteGone) }
     var askDel by remember { mutableStateOf(false) }
     // without sound a replace counts only once confirmed for this file
     val destNow = if ((opts.mute || (Prefs.muteAll && !opts.keepSound)) && !muteOk) minOf(dest, Dest.FOLDER) else dest

@@ -119,6 +119,8 @@ object Prefs {
     var replaceOrig by mutableStateOf(false); private set
     /** Leave the sound out of every new file (picture only). Off by default. */
     var muteAll by mutableStateOf(false); private set
+    /** 3.29: the user said yes to originals going although their new files have no sound (only with [muteAll]). */
+    var muteGone by mutableStateOf(false); private set
     /** New videos are queued by themselves as soon as Android lists them (off by default). */
     var autoNew by mutableStateOf(false); private set
     fun init(ctx: Context) {
@@ -128,7 +130,7 @@ object Prefs {
         place = sp.getString("place", "folder")!!; tree = sp.getString("tree", "")!!; treeName = sp.getString("treeName", "")!!
         quality = sp.getInt("quality", 92); maxShort = sp.getInt("maxShort", 1080); hdrSdr = sp.getBoolean("hdrSdr", false); shareMax = sp.getLong("shareMax", 0L)
         opusOk = sp.getBoolean("opusOk", true); paused = sp.getBoolean("paused", false); autoTrash = sp.getBoolean("autoTrash", false)
-        muteAll = sp.getBoolean("muteAll", false); replaceOrig = sp.getBoolean("replaceOrig", false); autoNew = sp.getBoolean("autoNew", false)
+        muteAll = sp.getBoolean("muteAll", false); replaceOrig = sp.getBoolean("replaceOrig", false); muteGone = sp.getBoolean("muteGone", false); autoNew = sp.getBoolean("autoNew", false)
     }
     fun set(key: String, v: Any) {
         when (key) {
@@ -136,12 +138,13 @@ object Prefs {
             "place" -> place = v as String; "tree" -> tree = v as String; "treeName" -> treeName = v as String
             "quality" -> quality = v as Int; "maxShort" -> maxShort = v as Int; "hdrSdr" -> hdrSdr = v as Boolean; "shareMax" -> shareMax = v as Long
             "opusOk" -> opusOk = v as Boolean; "paused" -> paused = v as Boolean; "autoTrash" -> autoTrash = v as Boolean
-            "muteAll" -> muteAll = v as Boolean; "replaceOrig" -> replaceOrig = v as Boolean; "autoNew" -> autoNew = v as Boolean
+            "muteAll" -> muteAll = v as Boolean; "replaceOrig" -> replaceOrig = v as Boolean; "muteGone" -> muteGone = v as Boolean; "autoNew" -> autoNew = v as Boolean
         }
         sp.edit().apply { when (v) { is String -> putString(key, v); is Int -> putInt(key, v); is Boolean -> putBoolean(key, v); is Long -> putLong(key, v) } }.apply()
     }
     fun long(key: String, def: Long = 0L) = sp.getLong(key, def)
     fun putLong(key: String, v: Long) = sp.edit().putLong(key, v).apply()
+    fun has(key: String) = sp.contains(key)
     fun bool(key: String, def: Boolean) = sp.getBoolean(key, def)
     fun putBool(key: String, v: Boolean) = sp.edit().putBoolean(key, v).apply()
     fun int(key: String, def: Int) = sp.getInt(key, def)
@@ -211,7 +214,7 @@ object Diag {
         sb.appendLine("${Build.MANUFACTURER} ${Build.MODEL} · ${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else Build.HARDWARE} · cores ${Runtime.getRuntime().availableProcessors()}")
         sb.appendLine("RAM free ${mi.availMem / 1048576} / ${mi.totalMem / 1048576} MB · storage free ${st.availableBytes / 1073741824} GB")
         sb.appendLine("app files ${dirMb(ctx.filesDir)} MB · cache ${dirMb(ctx.cacheDir)} MB")
-        sb.appendLine("settings: lang=${Prefs.lang} quality=${Prefs.quality} maxShort=${Prefs.maxShort} hdrSdr=${Prefs.hdrSdr} shareMax=${Prefs.shareMax} chargingOnly=${Prefs.chargingOnly} batLow=${Prefs.batLow} place=${Prefs.place} opusOk=${Prefs.opusOk} paused=${Prefs.paused} autoTrash=${Prefs.autoTrash} replaceOrig=${Prefs.replaceOrig} muteAll=${Prefs.muteAll} autoNew=${Prefs.autoNew}")
+        sb.appendLine("settings: lang=${Prefs.lang} quality=${Prefs.quality} maxShort=${Prefs.maxShort} hdrSdr=${Prefs.hdrSdr} shareMax=${Prefs.shareMax} chargingOnly=${Prefs.chargingOnly} batLow=${Prefs.batLow} place=${Prefs.place} opusOk=${Prefs.opusOk} paused=${Prefs.paused} autoTrash=${Prefs.autoTrash} replaceOrig=${Prefs.replaceOrig} muteGone=${Prefs.muteGone} muteAll=${Prefs.muteAll} autoNew=${Prefs.autoNew}")
         sb.appendLine(extra)
         sb.appendLine(); sb.appendLine("counters")
         sp.all.filterKeys { it.startsWith("c.") }.toSortedMap().forEach { (k, v) -> sb.appendLine("  ${k.drop(2)} $v") }
@@ -290,6 +293,8 @@ class App : Application() {
             // 3.28: nothing is checked after converting any more. What earlier versions left waiting is dropped, and what they
             // said wrongly about films whose originals read oddly (scores of 11 to 40, warnings) is taken back once
             if (!Prefs.bool("fix328", false)) { Prefs.putBool("fix328", true); try { undoChecks() } catch (_: Throwable) {} }
+            // 3.29: notes of the checks 3.28 took out would only confuse a report
+            if (!Prefs.bool("fix329", false)) { Prefs.putBool("fix329", true); listOf("repair", "repair.after", "pic.found", "check.files", "align", "vmaf.files").forEach { Diag.note(it, "") } }
             if (!Prefs.bool("fix325", false)) { Prefs.putBool("fix325", true); try { seedRuns() } catch (_: Throwable) {} }
         }
         Diag.count("app.start")

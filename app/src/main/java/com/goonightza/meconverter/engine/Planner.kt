@@ -25,8 +25,8 @@ data class Over(val o: Opts = Opts(), val share: Boolean = false, val target: Lo
     fun enc() = "v2;${o.enc()};${if (share) 1 else 0};$target;$dest;$q;$r"
     /** Quality target (VMAF) for this file: chosen on the analysis screen (3.9), else Settings. */
     fun q(): Int = if (q in 85..99) q else Prefs.quality
-    /** What happens when done for this file: settings unless chosen here; never a replace for a picture-only file. */
-    fun dest(): Int = if (dest >= 0) dest else Dest.fromPrefs().let { if (o.mute && it >= Dest.REPLACE_TRASH) Dest.MC else it }
+    /** What happens when done for this file: settings unless chosen here; a replace for a picture-only file only when the user said yes to losing the sound. */
+    fun dest(): Int = if (dest >= 0) dest else Dest.fromPrefs().let { if (o.mute && it >= Dest.REPLACE_TRASH && !(Prefs.muteAll && Prefs.muteGone)) Dest.MC else it }
     /** Largest resolution (short side) for this file: chosen on the analysis screen (3.10), else Settings. */
     fun r(): Int = if (r > 0) r else Prefs.maxShort
     companion object {
@@ -50,6 +50,7 @@ object Dest {
     }
     /** Stores a choice as the setting. */
     fun setPrefs(d: Int) { val P = com.goonightza.meconverter.core.Prefs
+        if (d < REPLACE_TRASH) P.set("muteGone", false)
         P.set("autoTrash", d >= REPLACE_TRASH); P.set("replaceOrig", d == REPLACE_DELETE)
         P.set("place", when (d) { FOLDER -> "custom"; REPLACE_TRASH, REPLACE_DELETE -> "replace"; else -> "folder" }) }
 }

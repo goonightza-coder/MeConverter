@@ -433,8 +433,8 @@ class SmokeTest {
             val keepDest = com.goonightza.meconverter.engine.Dest.fromPrefs()
             com.goonightza.meconverter.engine.Dest.setPrefs(com.goonightza.meconverter.engine.Dest.REPLACE_TRASH)
             val o3 = com.goonightza.meconverter.engine.Over(com.goonightza.meconverter.engine.Opts(mute = true))
-            val d3 = o3.dest(); com.goonightza.meconverter.engine.Dest.setPrefs(keepDest)
-            check("when-done choice kept per file; Settings' replace keeps a picture-only file's original", o1.dest() == 3 && o2.dest() == 3 && d3 == 0, "${o1.dest()} · muted chosen ${o2.dest()} · muted by Settings $d3")
+            val d3 = o3.dest(); val ma = Prefs.muteAll; Prefs.set("muteAll", true); Prefs.set("muteGone", true); val d4 = o3.dest(); Prefs.set("muteAll", false); val d5 = o3.dest(); Prefs.set("muteAll", ma); com.goonightza.meconverter.engine.Dest.setPrefs(keepDest)
+            check("when-done choice kept per file; Settings' replace keeps a picture-only file's original", o1.dest() == 3 && o2.dest() == 3 && d3 == 0 && d4 == 2 && d5 == 0 && !Prefs.muteGone, "$d4 $d5 ${o1.dest()} · muted chosen ${o2.dest()} · muted by Settings $d3")
             // quality target per file (3.9): stored with the entry, old entries fall back to Settings, and it changes the plan
             val q1 = com.goonightza.meconverter.engine.Over.dec(com.goonightza.meconverter.engine.Over(q = 95).enc())
             val q0 = com.goonightza.meconverter.engine.Over.dec("v2;1101100;0;0;-1")
@@ -566,7 +566,7 @@ class SmokeTest {
         val C0 = com.goonightza.meconverter.engine.Care
         // every piece is looked at once while converting, and what is really broken is made again before joining; nothing after
         try { clean(); val l0 = Diag.get("look.each"); val r0 = Diag.get("piece.redo_now"); val (id, u, o) = made("m6_each.mp4"); val n = Convert.pieces(ctx, Probe.read(ctx, u)).first.size
-            check("every piece is looked at while converting, none made again", same(o, u) && Diag.get("look.each") - l0 + Diag.get("look.before_join") * 0 >= n - 1 && Diag.get("piece.redo_now") == r0 && !Prefs.bool("warn_$id", true) && Db.qaCount() == 0, "looks ${Diag.get("look.each") - l0} of $n parts · ${Diag.noteOf("extras")} · before joining ${Diag.get("look.before_join")}")
+            check("every piece is looked at while converting, none made again", same(o, u) && Diag.noteOf("look.seen").startsWith("$n of $n") && Diag.get("piece.redo_now") == r0 && !Prefs.bool("warn_$id", true) && Db.qaCount() == 0, "looks ${Diag.get("look.each") - l0} of $n parts · ${Diag.noteOf("extras")} · before joining ${Diag.get("look.before_join")}")
             Convert.testFault.clear(); Convert.testFault[2] = "bad"; val (id2, u2, o2) = made("m6_bad.mp4")
             check("a broken piece is made again before joining", same(o2, u2) && Diag.get("piece.redo_now") + Diag.get("piece.bad") > r0 && !Prefs.bool("warn_$id2", true), "made again ${Diag.get("piece.redo_now") - r0} · ${Diag.noteOf("care.broken")} · AI ${com.goonightza.meconverter.engine.Ai.of(id2)}")
         } catch (e: Throwable) { check("every piece is looked at", false, e.toString()) } finally { Convert.testFault.clear() }
@@ -861,6 +861,13 @@ class SmokeTest {
         // the resolution chips wrap instead of squeezing the last one ("Keep" must lie flat)
         try { val k = rule.onAllNodesWithText("Keep").onLast(); k.performScrollTo(); rule.waitForIdle(); shot("09b_settings_chips")
             val r = k.fetchSemanticsNode().boundsInRoot; check("resolution chips not squeezed", r.width > r.height, "${r.width} x ${r.height}") } catch (e: Throwable) { check("resolution chips", false, e.toString()) }
+        // 3.29: replacing originals while the sound is left out of every file: asked once, and nothing changes without a yes
+        try { Prefs.set("muteAll", true); rule.waitForIdle(); tap("The original"); tap("Replace the original · delete for good"); shot("09c_settings_sound"); tap("Cancel")
+            val kept = !Prefs.autoTrash && !Prefs.muteGone; Prefs.set("muteAll", false); com.goonightza.meconverter.engine.Dest.setPrefs(2); rule.waitForIdle()
+            tap("Leave the sound out of every file"); shot("09d_settings_sound"); tap("Keep the originals"); val k2 = Prefs.muteAll && !Prefs.muteGone
+            tap("Leave the sound out of every file"); tap("Leave the sound out of every file"); tap("Yes · no sound"); shot("09e_settings_sound")
+            check("settings: losing the sound of originals is asked for", kept && k2 && Prefs.muteAll && Prefs.muteGone, "$kept $k2 ${Prefs.muteAll} ${Prefs.muteGone}")
+        } catch (e: Throwable) { check("settings: sound question", false, e.toString()) } finally { com.goonightza.meconverter.engine.Dest.setPrefs(0); Prefs.set("muteAll", false) }
         tap("Diagnostics"); Thread.sleep(1500); shot("10_diag")
         // the same screens in Thai (how the text fits)
         try { rule.onAllNodesWithContentDescription("Back").onLast().performClick(); rule.waitForIdle(); Thread.sleep(500)
@@ -908,6 +915,21 @@ class SmokeTest {
             check("original deleted for good", Originals.isTrashed(ctx, Uri.parse(src.uri)) && Db.get(rid)?.origTrashed == 4, "state ${Db.get(rid)?.origTrashed} · ${Diag.noteOf("replace")}")
             check("new file took the original's name", after?.name == "test_r.mp4" && after.relPath == "Movies/MCTest/", "${after?.relPath}${after?.name}")
         }
+        // 3.29: what keeps an original although it is set to go for good, one by one, and last what lets it go
+        try { val (id, u) = fresh("r.mp4", "r_keep.mp4"); val o = runBlocking { Convert.run(ctx, Db.get(id)!!) }; store(id, o); val mute = Over(o = com.goonightza.meconverter.engine.Opts(mute = true)).enc()
+            Db.save(Db.get(id)!!.copy(over = mute)); val good = Db.get(id)!!
+            fun go(it: Item): Int { Db.save(it); Originals.mark(Db.get(id)!!); Originals.trySilent(ctx); return Db.get(id)!!.origTrashed }
+            fun here() = !Originals.isTrashed(ctx, u)
+            Prefs.set("muteAll", true); Prefs.set("muteGone", false); val a = go(good); val ha = here()
+            Prefs.set("muteGone", true); Prefs.putBool("warn_$id", true); Prefs.putString("why_$id", "pics"); val b = go(good); val hb = here(); val say = Originals.whyText(Db.get(id)!!); val sp = com.goonightza.meconverter.ui.Space.read(ctx)
+            check("not every part checked: original stays, the reason is told, not offered in Manage space", b == 0 && hb && say.isNotEmpty() && sp.keep.none { it.id == id }, "$b $hb '$say' held ${sp.held.size}")
+            Prefs.putBool("warn_$id", false); val c = go(good.copy(vmaf = 60.0)); val hc = here()
+            val gone = add("e.mp4", "gone_mc.mp4"); ctx.contentResolver.delete(gone, null, null); val d = go(good.copy(outUri = gone.toString(), origTrashed = 3)); val hd = here()
+            val e = go(good.copy(outSize = good.outSize + 1, origTrashed = 3)); val he = here()
+            check("original stays: sound not agreed, quality low, new file gone, new file changed", a == 0 && ha && c == 0 && hc && d == 0 && hd && e == 0 && he, "$a $ha · $c $hc · $d $hd · $e $he · ${Diag.get("original.kept_no_new")}")
+            go(good); var w = 0; while (w++ < 20 && Db.get(id)?.origTrashed != 4) { Thread.sleep(500); Originals.refresh(ctx) }
+            check("everything right and the sound agreed: the original goes", o.status == "done" && !here() && Db.get(id)?.origTrashed == 4 && Originals.newThere(ctx, Db.get(id)!!), "state ${Db.get(id)?.origTrashed} · seen ${Diag.noteOf("look.seen")}")
+        } catch (e: Throwable) { check("what keeps an original", false, e.toString()) } finally { Prefs.set("muteAll", false); Prefs.set("muteGone", false) }
         Prefs.set("replaceOrig", false); Prefs.set("autoTrash", false)
         // 3.23, "replace" from the compare screen: the new file moves to the original's folder and takes its name; where
         // Android does not allow videos (Download) it only takes the name
