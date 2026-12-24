@@ -40,6 +40,7 @@ import com.goonightza.meconverter.engine.Over
 import androidx.compose.runtime.mutableIntStateOf
 import com.goonightza.meconverter.engine.Dest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
@@ -58,21 +59,24 @@ fun AnalysisScreen(uri: Uri, act: Act, onBack: () -> Unit) {
     var opts by remember { mutableStateOf(Opts()) }
     var target by remember { mutableLongStateOf(0L) }
     var before by remember { mutableStateOf<com.goonightza.meconverter.core.Item?>(null) }
-    LaunchedEffect(uri) { before = withContext(Dispatchers.IO) { try {
-        val r = Probe.read(ctx, uri).let { i -> (if (i.mediaId > 0) Db.byMedia(i.mediaId) else null) ?: Db.byUri(uri.toString()) }
-        r?.fp?.takeIf { it.isNotEmpty() && !it.startsWith("old:") }?.let { Db.doneFor(it) }?.takeIf { it.status == "done" }
-    } catch (_: Throwable) { null } } }
     // a video converted before is converted again only from here, on purpose: the earlier run stops counting as done
     fun again() { before?.let { b -> Db.forget(b.fp) } }
-    LaunchedEffect(uri) {
-        try {
-            // (3.33: what the screen shows is only ever written on the screen's own thread; now and then in the tests the screen
-            // stayed at "looking, 100 %" although the analysis had ended)
-            val main = Dispatchers.Main.immediate; val hand = android.os.Handler(android.os.Looper.getMainLooper())
-            val i = withContext(Dispatchers.IO) { Probe.read(ctx, uri) }; withContext(main) { info = i }
-            val r = withContext(Dispatchers.Default) { Analyze.quick(ctx, i) { p -> hand.post { prog = p } } }; withContext(main) { feat = r }
-        } catch (e: Throwable) { if (e is kotlinx.coroutines.CancellationException && !kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]!!.isActive) throw e   // (this screen was left; a limit inside that ran out is said)
-            CrashLog.record(e, "analysis"); withContext(Dispatchers.Main.immediate) { err = t("วิเคราะห์ไฟล์นี้ไม่ได้", "Couldn't analyse this file") } }
+    // 3.33: the work runs on its own and hands each result to the screen's thread. It ran inside the screen's own coroutine, and in
+    // the tests that was now and then not woken when the work ended: the screen stayed at "looking, 100 %"
+    DisposableEffect(uri) {
+        val hand = android.os.Handler(android.os.Looper.getMainLooper()); var here = true
+        fun show(set: () -> Unit) { hand.post { if (here) set() } }
+        val work = appScope.launch(Dispatchers.Default) {
+            try {
+                val i = Probe.read(ctx, uri); show { info = i }
+                val had = try { ((if (i.mediaId > 0) Db.byMedia(i.mediaId) else null) ?: Db.byUri(uri.toString()))?.fp?.takeIf { it.isNotEmpty() && !it.startsWith("old:") }?.let { Db.doneFor(it) }?.takeIf { it.status == "done" } } catch (_: Throwable) { null }
+                show { before = had }
+                val r = Analyze.quick(ctx, i) { p -> show { prog = p } }; show { feat = r }
+            } catch (e: Throwable) {
+                if (e is kotlinx.coroutines.CancellationException && coroutineContext[kotlinx.coroutines.Job]?.isActive != true) throw e   // the screen was left
+                CrashLog.record(e, "analysis"); show { err = t("วิเคราะห์ไฟล์นี้ไม่ได้", "Couldn't analyse this file") } }
+        }
+        onDispose { here = false; work.cancel() }
     }
     val i = info; val f = feat
     // what happens when done, for this file (starts from Settings)
