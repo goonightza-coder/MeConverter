@@ -218,7 +218,7 @@ class SmokeTest {
     private fun convertSection() {
         // noisy 60 fps clip: 30 fps, GPU noise filter
         val (b, _) = convert("b.mp4", "done")
-        if (b.status == "done") { val oi = Probe.read(ctx, Uri.parse(b.outUri)); check("60 fps -> 30 fps", oi.fps in 25f..35f, "${oi.fps}") }
+        if (b.status == "done") { val oi = Probe.read(ctx, Uri.parse(b.outUri)); File(oi.path).copyTo(File(out, "b_made.mp4"), true); check("60 fps -> 30 fps", oi.fps in 25f..35f, "${oi.fps}") }
         // already small: skipped from its numbers alone, no frames opened
         val e0 = Diag.get("skip.early")
         convert("e.mp4", "skipped")
