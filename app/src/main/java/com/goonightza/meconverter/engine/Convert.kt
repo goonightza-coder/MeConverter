@@ -591,7 +591,7 @@ object Convert {
                         val clean = if (rep != null && rep.strippable) File(piece.parentFile, "m_" + piece.name).takeIf { Nal.strip(piece, it, "ps_strip_piece") } else null
                         val sc0 = try { Quality.score(ref.path, (clean ?: piece).path, pp(i), len(i) / 1000, emptyList()) } finally { clean?.delete() }
                         // nothing like its original: a broken piece (made again before the join), not a reason to change the bits
-                        val sc = if (sc0 != null && sc0.low < 30) { anyLow = true
+                        val sc = if (sc0 != null && sc0.low < 30) {
                             Quality.score(ref.path, piece.path, pp(i), len(i) / 1000, emptyList()).also { s2 -> Diag.count(if (s2 != null && s2.low >= 30) "infile.remeasured_ok" else "infile.remeasured_low") } ?: sc0
                         } else sc0
                         // 3.28: a low score alone is not a broken piece: only when its picture is not in the original there
