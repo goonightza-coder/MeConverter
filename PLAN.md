@@ -552,3 +552,4 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
   a copied original's size was not counted for space; a half-copied file could stay in a chosen folder; measuring a file
   went on when converting started; Android's frame reader that keeps giving nothing is learned (FFmpeg first).
 - Heat is simulated in the tests (hot, very hot), as are a kill and resume, full storage and a reader that gives nothing.
+- Before release: all five machines passed (hot, very hot, kill and resume, a reader giving nothing, measuring stopped by the queue).
