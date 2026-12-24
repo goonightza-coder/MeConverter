@@ -138,7 +138,14 @@ object Align {
         val best = e.indices.minByOrNull { e[it] } ?: return null; val eb = e[best].coerceAtLeast(0.05)
         val r = At(Math.round((best - zero) * 1000.0 / rate), eb, e[zero], e.max())
         // a still picture fits everywhere; nothing like it anywhere fits nowhere
-        if (eb > 400) return Nowhere
+        if (eb > 400) {
+            // 3.28: a shaky 60 fps film made at 30 fps shows every other picture, so no shift fits all of them although each
+            // one is there (a good clip was called broken): every picture looked for by itself, half of them found = it is there
+            var found = 0
+            for (i in 0 until m) { val y = a[i]; if (s.any { x -> var sum = 0L; for (q in x.indices) { val d = x[q] - y[q]; sum += d * d }; sum < 400L * x.size }) found++ }
+            if (found * 2 >= m) { com.goonightza.meconverter.core.Diag.count("align.one_by_one"); return Still }
+            return Nowhere
+        }
         if (r.worst < eb * 1.6) return Still
         return if (abs(best - zero) <= 1) At(0, eb, r.here, r.worst) else if (r.here < eb * 1.15) Still else r
     }

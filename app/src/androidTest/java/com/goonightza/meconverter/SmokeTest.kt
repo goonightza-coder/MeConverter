@@ -196,7 +196,13 @@ class SmokeTest {
     @Test fun full() {
         basics()
         log("sections: ${only ?: "all"}")
-        if (want("convert")) { convertSection(); check("no good short clip was called broken", Diag.get("piece.bad") == 0 && Diag.get("look.faulty") == 0, "looks ${Diag.get("look.each")} · faulty ${Diag.get("look.faulty")} · ${Diag.noteOf("piece.bad")}") }
+        if (want("convert")) { convertSection(); 
+            // the look: a different film and a green picture are nowhere in the original, a shaky 60 fps film made at 30 fps is there
+            run { val Al = com.goonightza.meconverter.engine.Align; val b = Probe.read(ctx, add("b.mp4", "look_b.mp4")).path; val a = Probe.read(ctx, add("a.mp4", "look_a.mp4")).path; val g = File(ctx.cacheDir, "look_green.mkv")
+                val res = runBlocking { com.goonightza.meconverter.engine.Ff.run(listOf("-hide_banner", "-nostdin", "-y", "-i", a, "-t", "3", "-an", "-vf", "scale=160:-2,drawbox=c=0x00FF00:t=fill", "-c:v", "rawvideo", "-f", "matroska", g.path), "test")
+                    listOf(Al.look(b, a, null, 1_000), Al.look(a, g.path, null, 1_000), Al.look(a, b, null, 1_000), Al.look(a, a, null, 1_000)) }
+                check("a broken picture is called broken, a good one is not", res[0] === Al.Nowhere && res[1] === Al.Nowhere && res[2] === Al.Nowhere && res[3] !== Al.Nowhere && res[3] != null, res.joinToString { it?.javaClass?.simpleName ?: "null" }); g.delete() }
+            check("no good short clip was called broken", Diag.get("piece.bad") == 0 && Diag.get("look.faulty") == 0, "looks ${Diag.get("look.each")} · faulty ${Diag.get("look.faulty")} · ${Diag.noteOf("piece.bad")}") }
         if (want("pieces")) piecesSection()
         if (want("care")) careSection()
         if (want("quality")) qualitySection()

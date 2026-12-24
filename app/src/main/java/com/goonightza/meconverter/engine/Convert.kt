@@ -519,7 +519,7 @@ object Convert {
                 redo.clear(); suspect.removeAll(lookFlagged); badSpans.keys.removeAll(lookFlagged); if (!safe) careful.set(false)
                 // what was counted against the phone is taken back
                 lookFlagged.forEach { i -> val b0 = state[i] ?: "front"; if (stateTwo[i] == true) Care.count(b0, false, 0, -1) else if (Care.oneNow()) Care.count(b0, true, 0, -1) }
-                badLog.clear(); ai.add(t("ผลตรวจระหว่างบีบไม่น่าเชื่อ จึงหยุดบีบซ้ำ · ตรวจอีกครั้งหลังเสร็จ", "The checks while converting could not be trusted, so nothing more was made again · checked once more afterwards")) }
+                badLog.clear(); ai.add(t("ผลตรวจระหว่างบีบไม่น่าเชื่อ จึงหยุดบีบซ้ำ และเก็บต้นฉบับไว้ให้", "The checks while converting could not be trusted, so nothing more was made again, and the original is kept")) }
             fun faulty(i: Int, how: String) {
                 if (!suspect.add(i)) return
                 spans[i]?.let { badSpans[i] = it }; careful.set(true); good.set(0)
