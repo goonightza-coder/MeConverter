@@ -333,8 +333,9 @@ class SmokeTest {
             log("kill test attempt $attempt: work gone after the kill · done before the kill $jb · completed ${d3.isCompleted} cancelled ${d3.isCancelled} · ${w / 10.0} s")
         }
         check("unfinished work kept after a kill", j3 != null && j3.done.isNotEmpty() && j3.done.all { File(j3.dir, "piece_%03d.mp4".format(Locale.US, it)).exists() }, "done ${j3?.done} at ${((j3?.pct ?: 0f) * 100).toInt()}%")
-        val before = Diag.get("resume.piece_skipped")
+        val before = Diag.get("resume.piece_skipped"); val kr0 = Diag.get("resume.keys_read")
         val o3 = runBlocking { Convert.run(ctx, Db.get(id3)!!) }; store(id3, o3)
+        check("resumed: the original's keyframes and frame times read again for the pieces still to make", Diag.get("resume.keys_read") > kr0  , "read ${Diag.get("resume.keys_read") - kr0}")
         check("resumed without redoing finished pieces", o3.status == "done" && Diag.get("resume.piece_skipped") > before, "${o3.status} ${o3.reason} skipped ${Diag.get("resume.piece_skipped") - before}")
         if (o3.status == "done") { val oi = Probe.read(ctx, Uri.parse(o3.outUri)); val si = Probe.read(ctx, u3)
             check("resumed file has the full length", kotlin.math.abs(oi.durMs - si.durMs) <= 700, "${oi.durMs} vs ${si.durMs}")
@@ -605,8 +606,9 @@ class SmokeTest {
         val C = com.goonightza.meconverter.engine.Care; val F = com.goonightza.meconverter.engine.Fast
         fun watched(name: String, asset: String): Triple<Long, Uri, Outcome> { val (id, u) = fresh(asset, name); val d = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).async { Convert.run(ctx, Db.get(id)!!) }
             while (!d.isCompleted) { C.moved(); Thread.sleep(200) }; val o = runBlocking { d.await() }; store(id, o); lastMade = "${o.status} ${o.reason}"; return Triple(id, u, o) }
-        for (drop in listOf(0L, 167L)) try { clean(); F.testDropMs = drop; K.testHoldMs = 167; val r0 = Diag.get("piece.redo_now"); val f0 = Diag.get("look.faulty"); val c0 = Diag.get("clock.moved"); Diag.note("prove", ""); val lk0 = Diag.get("look.moved") + Diag.get("look.careful"); val t0 = System.currentTimeMillis()
+        for (drop in listOf(0L, 167L)) try { clean(); F.testDropMs = drop; K.testHoldMs = 167; val ra0 = Diag.get("look.read_again"); val r0 = Diag.get("piece.redo_now"); val f0 = Diag.get("look.faulty"); val c0 = Diag.get("clock.moved"); Diag.note("prove", ""); val lk0 = Diag.get("look.moved") + Diag.get("look.careful"); val t0 = System.currentTimeMillis()
             val (id, u, o) = watched("m6_held$drop.mp4", "mv.mp4"); val took = System.currentTimeMillis() - t0; F.testDropMs = 0; val of = offs(u, Uri.parse(o.outUri)); val m = runBlocking { Quality.measureNow(id) }; val now = Db.get(id)!!; K.testHoldMs = 0
+            check("held-back original: the right way of reading is learned (read twice at most twice)", Diag.get("look.read_again") - ra0 <= 2, "read again ${Diag.get("look.read_again") - ra0}")
             check("held-back original (chip drops $drop ms): in step, nothing good made again", o.status == "done" && Diag.get("clock.moved") > c0 && Diag.get("look.moved") + Diag.get("look.careful") > lk0 && Diag.get("look.faulty") == f0 && Diag.get("piece.redo_now") == r0 && of.count { it != null } >= 3 && of.all { it == null || kotlin.math.abs(it) < 25 } && !Prefs.bool("warn_$id", true),
                 "$of · looks ${Diag.get("look.moved") + Diag.get("look.careful") - lk0}, faulty ${Diag.get("look.faulty") - f0}, made again ${Diag.get("piece.redo_now") - r0} · ${Diag.noteOf("clock")} · ${Diag.noteOf("prove")} · ${Diag.noteOf("time.piece")} · the button: $m vmaf ${now.vmaf} ${Diag.noteOf("measure")} ${if (m) "" else Diag.noteOf("measure.cannot")} · $took ms · AI ${com.goonightza.meconverter.engine.Ai.of(id)}")
         } catch (e: Throwable) { check("held-back original (chip drops $drop ms)", false, "$e · $lastMade · ${Diag.noteOf("prove")}") } finally { F.testDropMs = 0; K.testHoldMs = 0 }
@@ -621,6 +623,22 @@ class SmokeTest {
             val (id, u, o) = made("m6_keys.mp4", "md.mp4"); val n = Convert.pieces(ctx, Probe.read(ctx, u)).first.size; Convert.pieceLenMs = 6_000; Convert.pieceMaxMs = 8_000
             check("looks just after keyframes: every piece seen right, none made again", same(o, u) && Diag.get("look.at_key") > k0 && Diag.get("look.faulty") == f0 && Diag.noteOf("look.seen").startsWith("$n of $n") && !Prefs.bool("warn_$id", true), "same ${same(o, u)} · faulty ${Diag.get("look.faulty") - f0} · warn ${Prefs.bool("warn_$id", true)} · ${o.status} ${o.reason} · at keys ${Diag.get("look.at_key") - k0} · ${Diag.noteOf("look.seen")} · ${Diag.noteOf("look.why")}")
         } catch (e: Throwable) { check("looks just after keyframes", false, e.toString()) } finally { Convert.pieceLenMs = 6_000; Convert.pieceMaxMs = 8_000 }
+        // 3.32: two at once, and the phone getting hot: the queue's checks before every piece, one piece at a time for as long
+        // as it is hot, and the looks resting while it is very hot (every piece still seen)
+        run { val g0 = Convert.gate
+            try { clean(); var calls = 0; Convert.gate = { calls++; g0(it) }
+                val (_, u, o) = made("m6_gate.mp4", "md.mp4"); Convert.gate = g0; val n = Convert.pieces(ctx, Probe.read(ctx, u)).first.size
+                check("two at once: the checks before every piece", same(o, u) && calls >= n, "$calls checks for $n parts · ${Diag.get("lanes.used_2")}")
+                val p0 = Diag.get("lanes.paused_hot"); val t0 = Diag.get("lanes.two_while_hot"); Convert.testHeat = 2; val (id2, u2, o2) = made("m6_hot.mp4", "md.mp4"); Convert.testHeat = null
+                check("hot all through: one piece at a time to the end, the file right", same(o2, u2) && Diag.get("lanes.paused_hot") > p0 && Diag.get("lanes.two_while_hot") == t0 && !Prefs.bool("warn_$id2", true), "paused ${Diag.get("lanes.paused_hot") - p0} · two while hot ${Diag.get("lanes.two_while_hot") - t0} · ${Diag.noteOf("look.seen")}")
+                val r0 = Diag.get("look.rested"); Convert.testHeat = 3; Thread { Thread.sleep(12000); Convert.testHeat = null }.start(); val (id3, u3, o3) = made("m6_vhot.mp4", "md.mp4")
+                check("very hot: the looks rest until it cools, every piece still seen", same(o3, u3) && Diag.get("look.rested") > r0 && !Prefs.bool("warn_$id3", true), "rested ${Diag.get("look.rested") - r0} · ${Diag.noteOf("look.seen")}")
+            } catch (e: Throwable) { check("two at once and the heat", false, e.toString()) } finally { Convert.gate = g0; Convert.testHeat = null } }
+        // 3.32: a phone whose frame reader gives nothing: FFmpeg reads first once that is learned
+        try { val info = Probe.read(ctx, add("a.mp4", "ff_first_a.mp4")); val a0 = Prefs.int("anaFf", 0); val n0 = Prefs.int("anaN", 0); val c0 = Diag.get("analyze.ff_first"); val v0 = Diag.get("analyze.via_ffmpeg")
+            Prefs.putInt("anaFf", 4); Prefs.putInt("anaN", 1); val t0 = System.currentTimeMillis(); val f = runBlocking { com.goonightza.meconverter.engine.Analyze.quick(ctx, info) }; val took = System.currentTimeMillis() - t0
+            check("analysis: FFmpeg first where Android's reader gave nothing", Diag.get("analyze.ff_first") == c0 + 1 && Diag.get("analyze.via_ffmpeg") > v0, "$took ms · ${f.kind} · motion ${f.motion}"); Prefs.putInt("anaFf", a0); Prefs.putInt("anaN", n0)
+        } catch (e: Throwable) { check("analysis: FFmpeg first", false, e.toString()) }
         // 3.31: an analysis waits no longer than its limit, even when opening the file hangs (3.30 on the OnePlus 10T: 41 s)
         try { val info = Probe.read(ctx, add("a.mp4", "stall_a.mp4")); com.goonightza.meconverter.engine.Analyze.testSyncStallMs = 30_000; val t0 = System.currentTimeMillis()
             val f = runBlocking { com.goonightza.meconverter.engine.Analyze.quick(ctx, info) }; val took = System.currentTimeMillis() - t0
@@ -816,6 +834,15 @@ class SmokeTest {
         check("share sheet opened by the app", sheets > 0)
         if (sheets > 0) { InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("input keyevent 4").close(); Thread.sleep(1500) }
         front(); log("on top after: ${top()}")
+        // 3.32: very hot: the queue rests, then carries on by itself
+        try { val (hid, hu) = fresh("c.mp4", "svc_hot.mp4"); Db.delete(hid); val done0 = Db.done().firstOrNull { it.outUri.isNotEmpty() }
+            done0?.let { Quality.startMeasuring(it.id) }; var mw = 0; while (done0 != null && mw++ < 50 && Jobs.qaId == 0L) Thread.sleep(100); val measuring = Jobs.qaId != 0L
+            val h0 = Diag.get("queue.wait_hot"); val ms0 = Diag.get("measure.stopped_by_queue"); Convert.testHeat = 3; Library.enqueueUri(ctx, hu, ""); rule.runOnUiThread { ConvertService.start(ctx) }
+            var w3 = 0; while (w3 < 300 && Jobs.waiting != "hot") { Thread.sleep(100); w3++ }; val rested = Jobs.waiting == "hot"; Thread.sleep(3000); val stillWaiting = Db.byUri(hu.toString())?.status != "done"
+            Convert.testHeat = null; w3 = 0; while (w3 < 120 && Db.byUri(hu.toString())?.status != "done") { Thread.sleep(1000); w3++ }
+            check("very hot: the queue rests, then carries on by itself", rested && stillWaiting && Diag.get("queue.wait_hot") > h0 && Db.byUri(hu.toString())?.status == "done", "rested $rested · ${Db.byUri(hu.toString())?.status}")
+            check("measuring stops when converting starts", !measuring || (Diag.get("measure.stopped_by_queue") > ms0 && Jobs.qaId == 0L), "measuring $measuring · ${Diag.get("measure.stopped_by_queue") - ms0}")
+            w3 = 0; while (w3 < 60 && Jobs.running) { Thread.sleep(1000); w3++ } } catch (e: Throwable) { check("very hot: the queue rests", false, e.toString()) } finally { Convert.testHeat = null }
         // storage almost full: waits, then carries on by itself when there is room again
         try { val (sid, su2) = fresh("c.mp4", "svc_space.mp4"); Db.delete(sid); Convert.testFree = 1000; Library.enqueueUri(ctx, su2, "v2;1101100;0;0;-1"); rule.runOnUiThread { ConvertService.start(ctx) }
             var w2 = 0; val seen = ArrayList<String>(); val s0 = Diag.get("queue.wait_space")

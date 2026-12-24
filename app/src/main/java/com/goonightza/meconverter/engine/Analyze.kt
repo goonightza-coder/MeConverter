@@ -194,8 +194,15 @@ object Analyze {
         // two readers at once (each decodes on its own), plus the detail frame on a third
         val half = (times.size + 1) / 2
         val bg = com.goonightza.meconverter.core.appScope
-        val s1 = bg.launch(Dispatchers.IO) { samples(times.take(half)) }
-        val s2 = bg.launch(Dispatchers.IO) { samples(times.drop(half)) }
+        // 3.32: on a phone whose frame reader keeps giving nothing (OnePlus 10T: FFmpeg read 2 of 3 analyses, after waiting
+        // 2.5 s each), FFmpeg reads first; Android's reader is given another chance every fifth time
+        val P = com.goonightza.meconverter.core.Prefs
+        val canFf = !frag && info.path.isNotEmpty() && File(info.path).canRead()
+        val nth = P.int("anaN", 0); P.putInt("anaN", nth + 1)
+        val ffFirst = canFf && P.int("anaFf", 0) >= 2 && nth % 5 != 0
+        if (ffFirst) Diag.count("analyze.ff_first")
+        val s1 = if (ffFirst) null else bg.launch(Dispatchers.IO) { samples(times.take(half)) }
+        val s2 = if (ffFirst) null else bg.launch(Dispatchers.IO) { samples(times.drop(half)) }
         val full = bg.async(Dispatchers.IO) {
             if (frag) return@async null
             val mr = MediaMetadataRetriever()
@@ -213,16 +220,19 @@ object Analyze {
             } catch (_: Throwable) { null } finally { try { mr.release() } catch (_: Throwable) {} }
         }
         // Android's frame reader normally has its frames in 1–2 s; if it has (almost) nothing after 2.5 s, FFmpeg reads instead
-        if (frag) Diag.count("analyze.fragmented") else withTimeoutOrNull(2_500L - (System.currentTimeMillis() - t0)) { s1.join(); s2.join() }
+        if (frag) Diag.count("analyze.fragmented") else if (!ffFirst) withTimeoutOrNull(2_500L - (System.currentTimeMillis() - t0)) { s1?.join(); s2?.join() }
         var viaFf = false
         if (got.size < minOf(2, times.size) && info.path.isNotEmpty() && File(info.path).canRead()) {
             val more = java.util.Collections.synchronizedList(ArrayList<Sample>())
             withTimeoutOrNull(budget - (System.currentTimeMillis() - t0) - 300) { ffSamples(info, times, sw, sh, more) }
             if (more.size > got.size) { viaFf = true; stopF.set(true); Diag.count("analyze.via_ffmpeg"); synchronized(got) { got.clear(); got.addAll(more) } }
         }
-        if (!viaFf) withTimeoutOrNull((budget - (System.currentTimeMillis() - t0)).coerceAtLeast(0)) { s1.join(); s2.join() }
+        if (!viaFf) withTimeoutOrNull((budget - (System.currentTimeMillis() - t0)).coerceAtLeast(0)) { s1?.join(); s2?.join() }
         stopF.set(true)
         val all = synchronized(got) { got.toList() }.sortedBy { it.t }
+        // what this phone's readers did: FFmpeg needed (or failed while it went first) / Android's reader gave the frames
+        if (canFf) { val k = P.int("anaFf", 0)
+            P.putInt("anaFf", when { ffFirst && !viaFf -> 0; !ffFirst && viaFf -> (k + 1).coerceAtMost(5); !ffFirst && all.size >= 2 -> (k - 1).coerceAtLeast(0); else -> k }) }
         Diag.time("analyze.samples", System.currentTimeMillis() - t0)
         // the detail frame: waited for only within the limit (else planned without it)
         // (when Android's reader was too slow for the samples, it is not waited for here either)

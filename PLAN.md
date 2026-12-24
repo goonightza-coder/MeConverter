@@ -541,3 +541,14 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - Found in the tests: a wrong check was taken back by working out again what had been counted, which could differ, so it
   stayed counted against the phone (which can make it work one piece at a time for nothing). Now taken back exactly.
 - Not tested on the phone yet: how much cheaper a look is there, and the heat of a whole film.
+
+## 3.32
+- 3.31 on the OnePlus 10T: 729.5 s, heat 0→2, 469.8 MB, quality 93.7 (target 93), 61 of 61 seen, no crash. Most pieces
+  were made with the screen on and the app in the background; the phone got hot and the app went one piece at a time.
+- A full pass over the converter, the queue and the file handling (the user asked for one list, not one more each time):
+  two at once checked heat (very hot), storage and battery only when a file started; one piece at a time when hot lasted
+  5 minutes at most; looks, measuring and the next file's analysis went on while the phone rested; looks read the original
+  twice where it holds pictures back (now learned per file); a resumed file lost the frame-time check and the light looks;
+  a copied original's size was not counted for space; a half-copied file could stay in a chosen folder; measuring a file
+  went on when converting started; Android's frame reader that keeps giving nothing is learned (FFmpeg first).
+- Heat is simulated in the tests (hot, very hot), as are a kill and resume, full storage and a reader that gives nothing.

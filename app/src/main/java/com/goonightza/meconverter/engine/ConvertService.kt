@@ -150,7 +150,7 @@ class ConvertService : Service() {
     }
 
     private fun charging() = (getSystemService(BATTERY_SERVICE) as BatteryManager).isCharging
-    private fun thermal(): Int = try { (getSystemService(POWER_SERVICE) as PowerManager).currentThermalStatus } catch (_: Throwable) { 0 }
+    private fun thermal(): Int = Convert.heatNow()
 
     /** One file on one converter. */
     private suspend fun one(slot: Int, item: Item, together: () -> Boolean) {
@@ -186,6 +186,8 @@ class ConvertService : Service() {
 
     /** The next waiting file's quick analysis, done now on the CPU while the encoder chip is busy. */
     private fun prepareNext() {
+        // 3.32: not while the phone is hot (it is done at the start of the next file instead, a few seconds)
+        if (thermal() >= PowerManager.THERMAL_STATUS_MODERATE) { Diag.count("ahead.skipped_hot"); return }
         val nx = Db.nextQueued() ?: return
         if (Convert.ahead.containsKey(nx.id) || Db.job(nx.id) != null) return
         Convert.ahead[nx.id] = appScope.async(Dispatchers.Default) {
@@ -196,6 +198,8 @@ class ConvertService : Service() {
     }
 
     private suspend fun loop() {
+        // 3.32: measuring a file's quality (History) stops when converting starts: both on the CPU made the phone hot
+        if (Jobs.qaId != 0L) { Quality.stopMeasuring(); Diag.count("measure.stopped_by_queue") }
         Jobs.running = true; Jobs.doneThisRun = 0; Jobs.savedThisRun = 0; Jobs.totalThisRun = Db.queued().size
         // still true after the app was killed mid-run (phone maker's battery saver): the app then carries on by itself when opened
         Prefs.putBool("queueActive", true)
