@@ -338,7 +338,7 @@ class SmokeTest {
             val oo = runBlocking { Convert.run(ctx, Db.get(ido)!!) }; store(ido, oo); Convert.testOddPiece = null; Learn.lanesOverride = 1
             val fr = if (oo.status == "done") frames(Probe.read(ctx, Uri.parse(oo.outUri)).path).substringBefore(' ') else "?"
             check("odd piece made again before joining, every frame kept", oo.status == "done" && Diag.get("odd.faulty") == f0 + 1 && fr == frames(Probe.read(ctx, uo).path).substringBefore(' '), "${oo.status} ${oo.reason} · looked ${Diag.get("odd.looked")} · frames $fr") }
-        val oddMade = Diag.get("piece.bad")
+        val oddMade = Diag.get("piece.bad"); log("pieces called broken so far: $oddMade · ${Diag.noteOf("piece.bad")}")
         // a part of the original that is itself too long (frames an editing app cut off, 2.6 on the OnePlus 10T): cut again
         // by time and made again with the same settings, and the encoder is not blamed
         val ct0 = Diag.get("piece.cut_by_time"); val way0 = Diag.get("encode.next_way")
@@ -565,9 +565,9 @@ class SmokeTest {
             check("a broken piece is made again before joining", same(o2, u2) && Diag.get("piece.redo_now") + Diag.get("piece.bad") > r0 && !Prefs.bool("warn_$id2", true), "made again ${Diag.get("piece.redo_now") - r0} · ${Diag.noteOf("care.broken")} · AI ${com.goonightza.meconverter.engine.Ai.of(id2)}")
         } catch (e: Throwable) { check("every piece is looked at", false, e.toString()) } finally { Convert.testFault.clear() }
         // learned from the pieces measured while converting, not from anything afterwards
-        try { clean(); val g0 = Diag.get("learn.updates") + Diag.get("learn.same_video"); val k0 = Diag.get("runs.kept"); val (id, _, o) = fresh("md.mp4", "m6_learn.mp4").let { (i, u) -> Convert.pieceLenMs = 2_500; Convert.pieceMaxMs = 4_000; val o = runBlocking { Convert.run(ctx, Db.get(i)!!) }; store(i, o); Convert.pieceLenMs = 6_000; Convert.pieceMaxMs = 8_000; Triple(i, u, o) }
-            check("sizes are learned while converting", o.status == "done" && (Diag.get("infile.measured") < 3 || (Diag.get("learn.updates") + Diag.get("learn.same_video") > g0 && Diag.get("runs.kept") > k0 && o.vmaf > 0)), "${Diag.noteOf("infile").take(300)} · ${Diag.noteOf("runs")} · vmaf ${o.vmaf} · ${Diag.noteOf("extras")}")
-        } catch (e: Throwable) { check("sizes are learned while converting", false, e.toString()) }
+        try { clean(); Convert.testExtraMs = 300_000; val m0 = Diag.get("infile.measured"); val g0 = Diag.get("learn.updates") + Diag.get("learn.same_video"); val k0 = Diag.get("runs.kept"); val (id, _, o) = fresh("md.mp4", "m6_learn.mp4").let { (i, u) -> Convert.pieceLenMs = 2_500; Convert.pieceMaxMs = 4_000; val o = runBlocking { Convert.run(ctx, Db.get(i)!!) }; store(i, o); Convert.pieceLenMs = 6_000; Convert.pieceMaxMs = 8_000; Triple(i, u, o) }
+            check("sizes are learned while converting", o.status == "done" && Diag.get("infile.measured") - m0 >= 3 && Diag.get("learn.updates") + Diag.get("learn.same_video") > g0 && Diag.get("runs.kept") > k0 && o.vmaf > 0, "measured ${Diag.get("infile.measured") - m0} · ${Diag.noteOf("infile").take(300)} · ${Diag.noteOf("runs")} · vmaf ${o.vmaf} · ${Diag.noteOf("extras")}")
+        } catch (e: Throwable) { check("sizes are learned while converting", false, e.toString()) } finally { Convert.testExtraMs = null }
         // sound off: found and put right before saving
         try { clean(); val x0 = Diag.get("sound.fixed"); Convert.testSoundMs = 400; val (id, u, o) = made("m6_sound.mp4"); val sd = sound(u, Uri.parse(o.outUri))
             check("sound off: made again before saving", o.status == "done" && sd != null && sd.wrong == 0 && Diag.get("sound.fixed") == x0 + 1, "${Diag.noteOf("sound")} · AI ${com.goonightza.meconverter.engine.Ai.of(id)}")

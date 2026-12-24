@@ -236,6 +236,8 @@ object Convert {
     @Volatile var testOddPiece: Int? = null
     /** Emulator test only: the encoded piece looks wrong once (the encoder is blamed). */
     @Volatile var testBadPiece: Int? = null
+    /** Emulator test only: another limit for the looks and measurings beside converting (the emulator is many times slower). */
+    @Volatile var testExtraMs: Long? = null
     /** Emulator test only: the piece and its part of the original look too long once (the original is blamed). */
     @Volatile var testLongSource: Int? = null
 
@@ -501,7 +503,7 @@ object Convert {
             val canLook = src.isNotEmpty() && plan.hdr == ""
             val careful = java.util.concurrent.atomic.AtomicBoolean(safe); val good = java.util.concurrent.atomic.AtomicInteger(0)
             val redo = java.util.concurrent.ConcurrentLinkedQueue<Int>(); val redone = ConcurrentHashMap<Int, Int>()
-            val extraMs = java.util.concurrent.atomic.AtomicLong(0); val extraMost = 15_000L + info.durMs / 60; val sizeMs = java.util.concurrent.atomic.AtomicLong(0)
+            val extraMs = java.util.concurrent.atomic.AtomicLong(0); val extraMost = testExtraMs ?: (15_000L + info.durMs / 60); val sizeMs = java.util.concurrent.atomic.AtomicLong(0)
             val looked: MutableSet<Int> = ConcurrentHashMap.newKeySet(); val lookJobs = java.util.concurrent.ConcurrentLinkedQueue<kotlinx.coroutines.Job>()
             val badSpans = ConcurrentHashMap<Int, LongRange>(); val state = ConcurrentHashMap<Int, String>(); val stateTwo = ConcurrentHashMap<Int, Boolean>()
             val badLog: MutableList<String> = java.util.Collections.synchronizedList(ArrayList()); val failed = ConcurrentHashMap<Int, Int>()
@@ -861,7 +863,7 @@ object Convert {
                     val bp = (suspect + green + errs).filter { it < n }.toSortedSet()
                     if (bp.isEmpty()) { if (viaMedia3) { Prefs.putBool("tunedOk", false); Diag.count("learn.tuned_off_green") }; break }
                     Diag.count("piece.bad", bp.size); remade += bp.size; remadeAt.addAll(bp)
-                    Diag.note("piece.bad", "parts ${bp.joinToString(",") { "${it + 1}" }} · ${if (way.tuned) "own" else "Media3"} settings · try ${fixes + 1} · $lastFault")
+                    Diag.note("piece.bad", "parts ${bp.joinToString(",") { "${it + 1}" }} · ${if (way.tuned) "own" else "Media3"} settings · try ${fixes + 1} · ${badLog.joinToString(", ")} ${bp.mapNotNull { k -> lookV[k]?.let { "%.1f dB".format(Locale.US, it) } }.joinToString(" ")} $lastFault | ${Diag.noteOf("piece.bad")}".take(600))
                     suspect.clear(); bp.forEach { pieceChecks.remove(it); seenOk.remove(it); measured.remove(it); looked.remove(it); pstat.remove(it); spans.remove(it) }
                     if (fixes >= 2) {
                         if (!way.tuned) { Diag.count("check.failed"); aud.cancel(); return@coroutineScope false }
