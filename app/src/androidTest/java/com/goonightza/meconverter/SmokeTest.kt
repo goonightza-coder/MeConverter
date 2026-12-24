@@ -196,7 +196,7 @@ class SmokeTest {
     @Test fun full() {
         basics()
         log("sections: ${only ?: "all"}")
-        if (want("convert")) convertSection()
+        if (want("convert")) { convertSection(); check("no good short clip was called broken", Diag.get("piece.bad") == 0 && Diag.get("look.faulty") == 0, "looks ${Diag.get("look.each")} · faulty ${Diag.get("look.faulty")} · ${Diag.noteOf("piece.bad")}") }
         if (want("pieces")) piecesSection()
         if (want("care")) careSection()
         if (want("quality")) qualitySection()
