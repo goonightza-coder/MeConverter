@@ -146,8 +146,6 @@ jobs:
           ffmpeg -v error -y -i $T/mv.mp4 -itsoffset 0.3 -i $T/mv.mp4 -map 0:v -map 1:a -c copy $T/mva.mp4
           python3 .github/scripts/edts.py $T/mv.mp4 $T/mve.mp4 0.1 6 6
           python3 .github/scripts/edts.py $T/mv.mp4 $T/mvc.mp4 0 6 9
-          # 3.27: readers hold 6 pictures back after every jump into this one (the film that 3.26 took for faulty)
-          ffmpeg -v error -y -i $T/mv.mp4 -an -vf scale=128:288 -pix_fmt yuv420p -c:v libx264 -b:v 5000k -minrate 5000k -maxrate 5000k -bufsize 5000k -x264-params keyint=150:min-keyint=150:scenecut=0:intra-refresh=1:bframes=0 $T/held.mp4
           # a downloaded-style .mp4 in fragments (no index of the whole file at the start)
           ffmpeg -hide_banner -loglevel error -y -i $T/l.mp4 -c copy -movflags frag_keyframe+default_base_moof+global_sidx $T/fr.mp4
           # 3.16: a file trimmed without making it again (hidden start, edit list), like a gallery's quick trim

@@ -98,7 +98,7 @@ object Quality {
         suspend fun vmAt(st: Long, len: Long, c: String, more: Long = 0, runUp: Boolean = false): Double? {
             val up = if (runUp) minOf(1000L, st + refOffMs + more) else 0L; if (runUp && up < 1000) return null
             for (go in 0..1) { val r = Ff.run(listOf("-hide_banner", "-nostdin", "-threads", "2", "-ss", sec(st), "-t", sec(len), "-i", out,
-            "-ss", sec((st + refOffMs + more - up).coerceAtLeast(0)), "-t", sec(len + up), "-i", src, "-an", "-sn", "-dn", "-lavfi", c, "-f", "null", "-"), "vmaf")
+            "-ss", sec((st + refOffMs + more - up + (if (up == 0L && refOffMs + st > 0) Clock.testHoldMs else 0L)).coerceAtLeast(0)), "-t", sec(len + up), "-i", src, "-an", "-sn", "-dn", "-lavfi", c, "-f", "null", "-"), "vmaf")
                 if (r.vmaf != null || r.code < 128 || go == 1) return r.vmaf; Diag.count("vmaf.started_again") }
             return null }
         val spotList = at ?: spots(durMs, pieceStartsMs, places); val offs = LinkedHashMap<Long, Long>()

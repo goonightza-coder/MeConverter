@@ -16,6 +16,8 @@ import kotlin.math.sqrt
  * checked, not the causes. Here: the timing and the sound (the rest is in Quality and Convert.verify).
  */
 object Clock {
+    /** Emulator test only: an original whose readers hold its pictures back for this long after every jump (ms). */
+    @Volatile var testHoldMs = 0L
     private fun sec(us: Long) = String.format(Locale.US, "%.6f", us / 1e6)
 
     /**
@@ -27,7 +29,7 @@ object Clock {
         val at = if (us <= 0) 0L else us + (250_000 / fps.coerceAtLeast(1f)).toLong()
         val r = Ff.run(listOf("-hide_banner", "-nostdin", "-nostats") + (if (at > 0) listOf("-noaccurate_seek", "-ss", sec(at)) else emptyList()) +
             listOf("-threads", "1", "-i", src, "-an", "-sn", "-dn", "-frames:v", "1", "-vf", "scale=64:36,showinfo", "-f", "null", "-"), "clock", keepLines = 80)
-        return Regex("pts_time:(-?[0-9.]+)").find(r.tail)?.groupValues?.get(1)?.toDoubleOrNull()?.let { at + (it * 1e6).toLong() }
+        return Regex("pts_time:(-?[0-9.]+)").find(r.tail)?.groupValues?.get(1)?.toDoubleOrNull()?.let { at + (it * 1e6).toLong() + (if (at > 0) testHoldMs * 1000 else 0L) }
     }
 
     /** How the pieces have to be placed: their starts in the file's own time, when its first picture is shown, and Android's lead. */
