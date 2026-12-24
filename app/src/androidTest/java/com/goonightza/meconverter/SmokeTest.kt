@@ -969,9 +969,19 @@ class SmokeTest {
             tap("Sound: new"); check("compare: sound switches", rule.onAllNodesWithText("Sound: original").fetchSemanticsNodes().isNotEmpty())
             rule.onAllNodesWithContentDescription("Next frame").onLast().performClick(); rule.waitForIdle(); Thread.sleep(800); shot("08c_full_step")
             check("frame step", Diag.get("compare.step") > st0)
+            // 3.33: another app comes up while both play: both stop
+            rule.onAllNodesWithContentDescription("Play").onLast().performClick(); rule.mainClock.advanceTimeBy(500); Thread.sleep(700); val un0 = Diag.get("compare.stopped_unseen"); rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED); Thread.sleep(1500)
+            val un1 = Diag.get("compare.stopped_unseen"); front(); check("compare: stops when the screen goes off or another app comes up", un1 == un0 + 1, "$un0 $un1"); shot("08e_back_again")
             rule.onAllNodesWithContentDescription("Close").onLast().performClick(); rule.waitForIdle(); Thread.sleep(800)
             tap("Keep both"); tap("Done")
             check("compare: keep both changes nothing", !Originals.isTrashed(ctx, svc[0]) && Db.byUri(svc[0].toString())?.origTrashed == 0) } catch (e: Throwable) { check("compare screen", false, e.toString()) }
+        // 3.33: the new file deleted elsewhere: its original is the only copy, and stays whatever is tapped
+        try { val r3 = Db.byUri(svc[2].toString())!!; val was = r3.origTrashed; check("(the third file's original is back)", was == 0, "$was"); ctx.contentResolver.delete(Uri.parse(r3.outUri), null, null); val c0 = Diag.get("compare.no_new_file"); tap("History")
+            runCatching { rule.onAllNodes(androidx.compose.ui.test.hasScrollAction()).onFirst().performScrollToNode(androidx.compose.ui.test.hasText("svc_q3.mp4", substring = true)) }
+            rule.onAllNodesWithText("svc_q3.mp4", substring = true).onLast().performClick(); rule.waitForIdle(); Thread.sleep(2000)
+            tap("Delete the original"); tap("Move original to the trash"); Thread.sleep(1500); shot("08f_no_new_file")
+            check("compare: the new file is gone, so the original stays", Diag.get("compare.no_new_file") == c0 + 1 && !Originals.isTrashed(ctx, svc[2]) && Db.byUri(svc[2].toString())?.origTrashed == 0, "${Diag.get("compare.no_new_file") - c0}")
+            rule.onAllNodesWithContentDescription("Back").onLast().performClick(); rule.waitForIdle(); Thread.sleep(500) } catch (e: Throwable) { check("compare: the new file is gone", false, e.toString()) }
         tap("Settings"); shot("09_settings")
         // the resolution chips wrap instead of squeezing the last one ("Keep" must lie flat)
         try { val k = rule.onAllNodesWithText("Keep").onLast(); k.performScrollTo(); rule.waitForIdle(); shot("09b_settings_chips")
@@ -1014,7 +1024,60 @@ class SmokeTest {
             check("other app's original trashed once the app is open", Originals.isTrashed(ctx, owned), "after ${tw3}s · batch ok ${Diag.get("trash.batch_ok")}")
             Prefs.set("autoTrash", false)
         }
+        try { nightSection() } catch (e: Throwable) { check("a night of converting", false, "$e at ${e.stackTrace.firstOrNull { "SmokeTest" in it.className }?.lineNumber}") }
         log("diag:\n" + Diag.report(ctx, "test").lines().filter { it.startsWith("  ") || it.contains("crash") }.joinToString("\n"))
+    }
+
+    private fun other(name: String): Uri? = ctx.contentResolver.query(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL), arrayOf(MediaStore.MediaColumns._ID),
+        "${MediaStore.MediaColumns.DISPLAY_NAME}=?", arrayOf(name), null)?.use { c -> if (c.moveToFirst()) android.content.ContentUris.withAppendedId(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL), c.getLong(0)) else null }
+    /** Taps a button of a window that is not this app's (Android's own question). */
+    private fun tapOther(vararg labels: String): Boolean { val ua = InstrumentationRegistry.getInstrumentation().uiAutomation
+        fun find(n: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? { if (n == null) return null
+            if (n.text?.toString()?.trim()?.lowercase() in labels.map { it.lowercase() }) return n; for (i in 0 until n.childCount) find(n.getChild(i))?.let { return it }; return null }
+        repeat(20) { var n = find(ua.rootInActiveWindow); if (n != null) { while (n != null && !n.isClickable) n = n.parent; if (n?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true) return true }; Thread.sleep(500) }
+        return false }
+    private fun waitFor(s: Int, what: () -> Boolean): Boolean { var w = 0; while (w++ < s * 5) { if (what()) return true; Thread.sleep(200) }; return what() }
+
+    /** 3.33: what a night of converting needs: originals of other apps replaced with the app not on the screen, more than one kind's
+     *  time of background work, a queue that goes on after the app was closed, a file that stands still, a phone short of room. */
+    private fun nightSection() {
+        front(); waitFor(60) { !Jobs.running }; val S = ConvertService
+        val u2 = other("owned_2.mp4"); val u3 = other("owned_3.mp4"); check("night: other app's videos found", u2 != null && u3 != null); if (u2 == null || u3 == null) return
+        // Android asks once, for all of them
+        Library.enqueueUri(ctx, u2, Over(dest = com.goonightza.meconverter.engine.Dest.REPLACE_DELETE).enc()); Library.enqueueUri(ctx, u3, Over(dest = com.goonightza.meconverter.engine.Dest.REPLACE_TRASH).enc())
+        val before = Originals.mayTouch(ctx, u2); val pi = Originals.allowRequest(ctx); check("night: there is something to ask", pi != null && !before)
+        if (pi != null) { rule.activityRule.scenario.onActivity { it.startIntentSenderForResult(pi.intentSender, 77, null, 0, 0, 0) }; Thread.sleep(1500)
+            try { InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()?.let { b -> File(out, "30_allow.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } } } catch (_: Throwable) {}
+            val t = if (waitFor(1) { Originals.mayTouch(ctx, u2) }) "no question" else "${tapOther("Allow", "Modify", "OK")}"; waitFor(10) { Originals.mayTouch(ctx, u3) }
+            check("night: allowed with one tap", Originals.mayTouch(ctx, u2) && Originals.mayTouch(ctx, u3) && Originals.allowRequest(ctx) == null, "tapped $t") }
+        // with something long after them, the app away from the screen, and Android's time for the first kind running out on the way
+        val (lid, lu) = fresh("md.mp4", "night_long.mp4"); Db.delete(lid); val lim = Build.VERSION.SDK_INT >= 35
+        if (lim) { sh("device_config put activity_manager media_processing_fgs_timeout_duration 25000"); log("limits: " + sh("device_config get activity_manager media_processing_fgs_timeout_duration").trim()) }
+        val k0 = Diag.get("fgs.other_kind"); val o0 = Diag.get("fgs.timeout"); S.fgsMost = 12_000; Convert.testPieceDelayMs = 25_000
+        Library.enqueueUri(ctx, lu, "v2;1101100;0;0;0", prio = -5)
+        rule.runOnUiThread { ConvertService.start(ctx) }; Thread.sleep(500); sh("input keyevent 3")
+        val js = ctx.getSystemService(android.app.job.JobScheduler::class.java); waitFor(10) { js.getPendingJob(7303) != null }; val watched = js.getPendingJob(7303) != null
+        waitFor(240) { Db.byUri(u2.toString())?.status in listOf("done", "failed") && Db.byUri(u3.toString())?.status in listOf("done", "failed") }; Thread.sleep(1500); val r2 = Db.byUri(u2.toString())!!; val r3 = Db.byUri(u3.toString())!!; val hidden = !Jobs.visible
+        check("night: other app's originals replaced with the app not on the screen", hidden && r2.status == "done" && r3.status == "done" && r2.origTrashed == 4 && Originals.isGone(ctx, u2) && r3.origTrashed == 1 && Originals.isTrashed(ctx, u3) && Originals.newThere(ctx, r2) && Originals.newThere(ctx, r3),
+            "hidden $hidden · ${r2.status} ${r2.origTrashed} gone ${Originals.isGone(ctx, u2)} · ${r3.status} ${r3.origTrashed} trashed ${Originals.isTrashed(ctx, u3)} · ${Originals.whyText(r2)} · direct ${Diag.get("delete.direct")}/${Diag.get("trash.direct")} · refused ${Diag.get("delete.needs_app")}/${Diag.get("trash.needs_app")}")
+        var kinds = ""; if (lim) { waitFor(60) { Diag.get("fgs.other_kind") > k0 }; Thread.sleep(500); kinds = sh("dumpsys activity services ${ctx.packageName}").lines().firstOrNull { "isForeground" in it }?.trim() ?: "?" }
+        waitFor(300) { Db.byUri(lu.toString())?.status in listOf("done", "failed") }; Convert.testPieceDelayMs = 0; val rl = Db.byUri(lu.toString())
+        check("night: goes on past Android's time for one kind of background work", rl?.status == "done" && (!lim || (Diag.get("fgs.other_kind") > k0 && Diag.get("fgs.timeout") == o0)), "${rl?.status} ${rl?.reason} · other kind ${Diag.get("fgs.other_kind") - k0} · timeouts ${Diag.get("fgs.timeout") - o0} · $kinds")
+        waitFor(60) { !Jobs.running }; S.fgsMost = 19_800_000L; if (lim) sh("device_config delete activity_manager media_processing_fgs_timeout_duration")
+        check("night: watched while the queue runs, not after", watched && js.getPendingJob(7303) == null, "$watched ${js.getPendingJob(7303) != null}")
+        // closed in the middle by the phone: goes on without being opened
+        val (gid, gu) = fresh("c.mp4", "night_goon.mp4"); Db.delete(gid); Library.enqueueUri(ctx, gu, "v2;1101100;0;0;0"); Prefs.putBool("queueActive", true); val w0 = Diag.get("queue.went_on"); runBlocking { com.goonightza.meconverter.engine.NewVideos.goOn(ctx) }
+        waitFor(120) { Db.byUri(gu.toString())?.status in listOf("done", "failed") }; check("night: a queue cut short goes on by itself", Diag.get("queue.went_on") == w0 + 1 && Db.byUri(gu.toString())?.status == "done", "${Db.byUri(gu.toString())?.status} ${Db.byUri(gu.toString())?.reason}"); waitFor(60) { !Jobs.running }
+        // one file stands still: left, and the next one is made
+        val (aid, au) = fresh("q1.mp4", "night_stuck.mp4"); Db.delete(aid); val (bid, bu) = fresh("q2.mp4", "night_next.mp4"); Db.delete(bid); Library.enqueueUri(ctx, au, "v2;1101100;0;0;0", prio = 50); Library.enqueueUri(ctx, bu, "v2;1101100;0;0;0", prio = 1)
+        S.stuckMost = 15_000; Convert.testPieceDelayMs = 90_000; rule.runOnUiThread { ConvertService.start(ctx) }; waitFor(150) { Db.byUri(au.toString())?.status == "failed" }; Convert.testPieceDelayMs = 0; val sa = Db.byUri(au.toString()); waitFor(150) { Db.byUri(bu.toString())?.status in listOf("done", "failed") }; S.stuckMost = 1_800_000L
+        check("night: a file that stands still is left, the next one is made", sa?.status == "failed" && Db.byUri(bu.toString())?.status == "done" && File(Probe.read(ctx, au).path).exists(), "${sa?.status} ${sa?.reason} · ${Db.byUri(bu.toString())?.status}"); waitFor(60) { !Jobs.running }
+        // short of room: the one that fits goes first, the big one waits for room and is made then
+        val (cid, cu) = fresh("b.mp4", "night_big.mp4"); Db.delete(cid); val (did, du) = fresh("q3.mp4", "night_small.mp4"); Db.delete(did); Library.enqueueUri(ctx, cu, "v2;1101100;0;0;0", prio = 50); Library.enqueueUri(ctx, du, "v2;1101100;0;0;0", prio = 1)
+        val sm0 = Diag.get("space.smaller_first"); val big = Db.byUri(cu.toString())!!; val small = Db.byUri(du.toString())!!; Convert.testFree = 200_000_000L + (small.size - small.estSave) * 3 + 60_000; rule.runOnUiThread { ConvertService.start(ctx) }
+        waitFor(180) { Db.byUri(du.toString())?.status in listOf("done", "failed") }; val stB = Db.byUri(cu.toString())?.status; val stS = Db.byUri(du.toString())?.status; Convert.testFree = null; waitFor(200) { Db.byUri(cu.toString())?.status in listOf("done", "failed") }
+        check("night: short of room, the file that fits goes first", stS == "done" && stB in listOf("queued", "running") && Diag.get("space.smaller_first") == sm0 + 1 && Db.byUri(cu.toString())?.status == "done", "small $stS while big $stB · ${Diag.get("space.smaller_first") - sm0} · then ${Db.byUri(cu.toString())?.status} ${Db.byUri(cu.toString())?.reason} · est ${big.size - big.estSave} ${small.size - small.estSave}")
+        waitFor(60) { !Jobs.running }
     }
 
     /** Replace the original: delete for good, new file takes its place and name. */
