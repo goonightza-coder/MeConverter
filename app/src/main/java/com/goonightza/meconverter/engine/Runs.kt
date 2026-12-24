@@ -39,6 +39,8 @@ object Runs {
     fun add(fp: String, r: Run) { if (fp.isEmpty() || r.kbps <= 0) return
         Prefs.putString(key(fp), (of(fp) + r).takeLast(KEEP).joinToString("|") { it.enc() }); Diag.count("runs.kept") }
 
+    fun forget(fp: String) { if (fp.isNotEmpty()) Prefs.putString(key(fp), "") }
+
     /** Places (ms) that read the same with clearly more bits, and not because they are perfect already. */
     fun stuck(l: List<Run>, short: Int): Set<Long> {
         val rs = l.filter { it.short == short }; val out = HashSet<Long>()

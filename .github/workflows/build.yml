@@ -92,11 +92,31 @@ jobs:
             && git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" ci-log || true
 
   # Emulator test (free for a public repo): only when the commit message has [test], or from Run workflow.
-  device-test:
-    # [test] = everything; [test:pieces,service] = quick check + only those sections of the full test (during a fix)
+  # 3.28: which sections run on which machine. Everything = three machines side by side (it took 45 minutes and more on one).
+  plan-test:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[test')
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    outputs: { parts: "${{ steps.p.outputs.parts }}" }
+    steps:
+      - id: p
+        env: { MSG: "${{ github.event.head_commit.message }}" }
+        run: |
+          ONLY=$(printf '%s' "$MSG" | grep -o '\[test:[a-z,|]*\]' | head -1 | sed 's/\[test://; s/\]//')
+          python3 - "$ONLY" >> $GITHUB_OUTPUT <<'PY'
+          import json, sys
+          parts = sys.argv[1].split('|') if sys.argv[1] else ['convert,pieces,quality', 'care', 'match', 'replace,service']
+          print('parts=' + json.dumps([{'n': i + 1, 'only': p} for i, p in enumerate(parts)]))
+          PY
+
+  device-test:
+    # [test] = everything; [test:pieces|service] = quick check + only those sections, | = on its own machine
+    needs: plan-test
+    strategy:
+      fail-fast: false
+      matrix: { part: "${{ fromJson(needs.plan-test.outputs.parts) }}" }
+    name: device-test-${{ matrix.part.n }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -211,7 +231,7 @@ jobs:
       - name: Run on emulator
         uses: reactivecircus/android-emulator-runner@v2
         env:
-          MSG: ${{ github.event.head_commit.message }}
+          ONLY: ${{ matrix.part.only }}
         with:
           api-level: 34
           target: google_apis
@@ -226,8 +246,8 @@ jobs:
         if: always()
         run: |
           cat smoke-out/smoke/report.txt 2>/dev/null | tail -60 || true
-          cd smoke-out && git init -q && git checkout -q -b smoke && git add -A && git -c user.email=ci@meconverter -c user.name=ci commit -qm "smoke ${{ github.sha }}" \
-            && git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" smoke || true; cd ..
+          cd smoke-out && git init -q && git checkout -q -b smoke-${{ matrix.part.n }} && git add -A && git -c user.email=ci@meconverter -c user.name=ci commit -qm "smoke ${{ github.sha }}" \
+            && git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" smoke-${{ matrix.part.n }} || true; cd ..
           grep -q "OK (1 test)" smoke-out/quick.txt || { echo "::error::quick test failed"; exit 1; }
           grep -q "OK (1 test)" smoke-out/full.txt || { echo "::error::full test failed"; exit 1; }
 

@@ -66,10 +66,9 @@ fun HistoryScreen(act: Act) {
     var refresh by remember { mutableIntStateOf(0) }
     // totals of everything ever converted: they stay when entries are taken out of History
     var savedAll by remember { mutableLongStateOf(0L) }; var countAll by remember { mutableIntStateOf(0) }
-    var qaLeft by remember { mutableIntStateOf(0) }   // still in the queue: being checked (3.22)
     // read in the background, handed to the screen on the main thread (3.18: written from the background while the list
     // was being drawn, it crashed with "Index 3, size 3" after two entries were deleted)
-    LaunchedEffect(tick, refresh) { qaLeft = withContext(Dispatchers.IO) { Db.qaCount() }
+    LaunchedEffect(tick, refresh) {
         val r = withContext(Dispatchers.IO) { Triple(Db.finished(), Db.savedBytes(), Db.count("done")) }
         all = r.first; savedAll = r.second; countAll = r.third }
     val done = all.filter { it.status == "done" }
@@ -93,7 +92,6 @@ fun HistoryScreen(act: Act) {
                     val q = done.mapNotNull { avgOf(it) }
                     Txt(t("เล็กลงแล้ว · $countAll ไฟล์", "smaller · $countAll files") + (if (q.isNotEmpty()) t(" · คุณภาพเฉลี่ย ", " · quality ") + "${Math.round(q.average())}" else ""), 13, MUT, modifier = Modifier.padding(bottom = 6.dp))
                 }
-                if (qaLeft > 0) Txt(t("อีก $qaLeft ไฟล์กำลังตรวจคุณภาพ · ดูในหน้าคิวงาน", "$qaLeft more are being checked · see Queue"), 12, AC, modifier = Modifier.clickable { act.go(Scr.Queue) }.padding(vertical = 6.dp))
             } }
             val skipped = all.filter { it.status == "skipped" || it.status == "dup" }; val failed = all.filter { it.status == "failed" }
             val shown = when (tab) { 1 -> done; 2 -> skipped; 3 -> failed; else -> all }
@@ -252,6 +250,12 @@ fun CompareScreen(id: Long, act: Act, onBack: () -> Unit) {
                 Stat(if (avg != null) t("คุณภาพ · ต่ำสุด ", "Quality · lowest ") + "${Math.round(it.vmaf)}" else t("คุณภาพ (VMAF)", "Quality (VMAF)"),
                     when { avg != null -> String.format(Locale.US, "%.1f", avg); it.vmaf > 0 -> String.format(Locale.US, "%.1f", it.vmaf); checking -> t("กำลังตรวจ…", "Checking…"); else -> "–" }, Modifier.weight(1f))
             }
+            // 3.28: measured only when asked for
+            if (it.status == "done" && it.origTrashed == 0 && here) { val on = Jobs.qaId == it.id
+                if (on) Ghost(t("กำลังวัด ${(Jobs.qaPct * 100).toInt()}% · แตะเพื่อหยุด", "Measuring ${(Jobs.qaPct * 100).toInt()}% · tap to stop"), modifier = Modifier.fillMaxWidth()) { com.goonightza.meconverter.engine.Quality.stopMeasuring() }
+                else if (com.goonightza.meconverter.engine.Quality.cannot(it.id)) Txt(t("วัดคุณภาพไม่ได้: ต้นฉบับไฟล์นี้อ่านค่าได้ไม่แน่นอน", "Cannot be measured: this original does not read reliably"), 12, MUT)
+                else Ghost(t("วัดคุณภาพ", "Measure quality"), modifier = Modifier.fillMaxWidth()) {
+                    if (Jobs.running) act.toast(t("รอบีบเสร็จก่อน", "After the converting")) else com.goonightza.meconverter.engine.Quality.startMeasuring(it.id) } }
             Txt("${res(it.srcW, it.srcH) ?: "?"} → ${res(it.outW, it.outH) ?: "?"} · ${it.outCodec.ifEmpty { "?" }}" + (if (it.crf > 0) " · ${it.crf} kbps" else ""), 12, MUT)
             val ai = Prefs.string("ai_${it.id}", ""); if (ai.isNotEmpty()) Txt("AI · $ai", 12, ACINK)
             if (it.reason.startsWith("⚠")) Txt(it.reason, 13, WARNINK)

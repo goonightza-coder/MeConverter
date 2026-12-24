@@ -222,7 +222,7 @@ private fun App(incoming: Uri?, goTab: String, consumed: () -> Unit) {
     }
     // scan at start and each time the queue finishes, so Home never offers what is already converted
     // (or has only quality left to measure, which may wait for a cool phone)
-    LaunchedEffect(granted, Jobs.running, Jobs.onlyMeasuring) { if (granted && (!Jobs.running || Jobs.onlyMeasuring)) Library.scan(ctx) }
+    LaunchedEffect(granted, Jobs.running) { if (granted && !Jobs.running) Library.scan(ctx) }
     // "convert and share": when its file is done while the app is open, the share sheet opens by itself
     val shared = remember { HashSet<Long>() }
     LaunchedEffect(Jobs.tick) {
@@ -235,18 +235,14 @@ private fun App(incoming: Uri?, goTab: String, consumed: () -> Unit) {
                 com.goonightza.meconverter.core.Db.save(r.copy(over = com.goonightza.meconverter.engine.Over.dec(r.over).copy(share = false).enc())) } }
             (ctx.getSystemService(android.app.NotificationManager::class.java)).cancel(4); act.share(Uri.parse(ready.outUri)) }
     }
-    // a run the phone killed (not stopped by the user, not paused): carries on by itself; else quality still to be
-    // measured from an earlier run is measured now, in the background
+    // a run the phone killed (not stopped by the user, not paused): carries on by itself
     LaunchedEffect(Unit) {
-        val (left, qa) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            com.goonightza.meconverter.core.Db.queued().size to com.goonightza.meconverter.core.Db.qaCount() }
+        val left = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.goonightza.meconverter.core.Db.queued().size }
         if (Jobs.running) return@LaunchedEffect
         if (Prefs.bool("queueActive", false) && !Jobs.paused && left > 0) {
             com.goonightza.meconverter.core.Diag.count("queue.auto_resume"); act.startQueue()
             toast = t("ทำต่อจากที่ค้างไว้ (ระบบของเครื่องปิดแอประหว่างบีบ)", "Carrying on where it stopped (the phone closed the app mid-run)")
-        // files the user left in a stopped queue: starting the converter would start them too, so only the measuring goes on
-        } else if (qa > 0 && left > 0) com.goonightza.meconverter.engine.MeasureJob.schedule(ctx, 0)
-        else if (qa > 0) ConvertService.start(ctx)
+        }
     }
     LaunchedEffect(incoming, goTab) {
         incoming?.let { u ->

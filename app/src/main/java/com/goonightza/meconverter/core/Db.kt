@@ -71,12 +71,6 @@ object Db : SQLiteOpenHelper(appCtxOrNull(), "mc.db", null, 4) {
         buildList { while (c.moveToNext()) add(Qa(c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getString(3) ?: "", c.getInt(4) == 1)) } }
     /** How far a file's checking has come (its place in the line stays). */
     @Synchronized fun setQaPlan(itemId: Long, plan: String) { writableDatabase.update("qa", ContentValues().apply { put("plan", plan) }, "item_id=?", arrayOf("$itemId")) }
-    /** True while a file's quality (VMAF) is still to be measured; false when only pictures are left to check. */
-    fun qaVmafLeft(): Boolean = qaRows().any { com.goonightza.meconverter.engine.Quality.QaState.dec(it.plan).vm.isEmpty() }
-    /** Files whose quality is still to be measured, in the order they are taken (the Queue screen shows them). */
-    fun qaItems(): List<Item> = q("id IN (SELECT item_id FROM qa)").let { l ->
-        val order = readableDatabase.rawQuery("SELECT item_id FROM qa ORDER BY ts ASC", null).use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }
-        l.sortedBy { order.indexOf(it.id) } }
     /** At app start: files marked "being measured" that are on no list any more (closed at a bad moment before 3.22). */
     @Synchronized fun unstickQa() = writableDatabase.execSQL("UPDATE files SET vmaf=-2 WHERE vmaf=-1 AND status='done' AND id NOT IN (SELECT item_id FROM qa)")
     fun qaCount(): Int = readableDatabase.rawQuery("SELECT COUNT(*) FROM qa", null).use { it.moveToFirst(); it.getInt(0) }

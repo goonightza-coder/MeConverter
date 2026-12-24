@@ -246,6 +246,16 @@ internal fun seedRuns(): Boolean {
     Diag.count("runs.seeded"); return true
 }
 
+internal fun undoChecks() {
+    appCtx.getSystemService(android.app.job.JobScheduler::class.java)?.cancel(7302); appCtx.getSystemService(android.app.NotificationManager::class.java)?.cancel(5)
+    Db.qaRows().forEach { q -> Db.deleteQa(q.itemId); if (q.tmp) java.io.File(q.out).delete() }; Db.unstickQa()
+    // counted against this phone by checks that were wrong (3.26); half-made files of 3.26 were dropped by 3.27
+    com.goonightza.meconverter.engine.Care.reset()
+    for (i in Db.done()) if (Prefs.bool("uneven_${i.id}", false) || Prefs.bool("ask_${i.id}", false)) {
+        Prefs.putString("vavg_${i.id}", ""); Prefs.putString("spots_${i.id}", ""); Prefs.putBool("unm_${i.id}", true); com.goonightza.meconverter.engine.Runs.forget(i.fp)
+        Db.save(i.copy(vmaf = -2.0, reason = if (i.reason.startsWith("⚠")) "" else i.reason)); Diag.count("undo.scores") }
+}
+
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -276,17 +286,10 @@ class App : Application() {
             // unfinished-work folders that no queued video needs any more
             com.goonightza.meconverter.engine.Work.cleanup(this@App)
             Db.unstickQa()
-            com.goonightza.meconverter.engine.MeasureJob.ensure(this@App)
             // 3.25: the last measured run of 3.24, which it forgot to remember, is put into the memory once
-            // 3.26: a file whose score was far too low is looked at again once: out of step, or really broken?
-            // 3.27: what 3.26 did wrongly is undone once: its count of faulty pieces against this phone, the half-made files with
-            // pieces placed by the wrong times (made again from the start), and its unfinished second look at a file
-            if (!Prefs.bool("fix327", false)) { Prefs.putBool("fix327", true); try {
-                if (Prefs.bool("fix326", false)) { com.goonightza.meconverter.engine.Care.reset()
-                    Db.queued().forEach { com.goonightza.meconverter.engine.Work.drop(this@App, it.id) }
-                    Db.qaRows().filter { com.goonightza.meconverter.engine.Quality.QaState.dec(it.plan).x["again"] == "1" }.forEach { q -> Db.deleteQa(q.itemId); Db.get(q.itemId)?.let { Db.save(it.copy(vmaf = 40.0)) } }
-                    com.goonightza.meconverter.engine.Quality.lookAgain(); com.goonightza.meconverter.engine.MeasureJob.ensure(this@App) } } catch (_: Throwable) {} }
-            if (!Prefs.bool("fix326", false)) { Prefs.putBool("fix326", true); try { com.goonightza.meconverter.engine.Quality.lookAgain(); com.goonightza.meconverter.engine.MeasureJob.ensure(this@App) } catch (_: Throwable) {} }
+            // 3.28: nothing is checked after converting any more. What earlier versions left waiting is dropped, and what they
+            // said wrongly about films whose originals read oddly (scores of 11 to 40, warnings) is taken back once
+            if (!Prefs.bool("fix328", false)) { Prefs.putBool("fix328", true); try { undoChecks() } catch (_: Throwable) {} }
             if (!Prefs.bool("fix325", false)) { Prefs.putBool("fix325", true); try { seedRuns() } catch (_: Throwable) {} }
         }
         Diag.count("app.start")

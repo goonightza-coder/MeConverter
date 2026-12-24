@@ -65,16 +65,9 @@ object Jobs {
     /** "Convert now": the user chose not to wait for the charger or a fuller battery (until the queue ends). */
     var override by mutableStateOf(false)
     val slots = listOf(Slot(), Slot())
-    /** Quality measuring in progress (files left). */
-    var measuring by mutableIntStateOf(0)
-    /** The file being measured (0 = none), how far, and what it waits for: "" · "cool" (warm phone) · "busy" (a file being finished). */
+    /** The file whose quality is being measured because the user asked (History), and how far. */
     var qaId by mutableLongStateOf(0L)
     var qaPct by mutableFloatStateOf(0f)
-    var qaWait by mutableStateOf("")
-    /** Pieces whose picture is checked, "38/70" ("" while the quality is measured). */
-    var qaPart by mutableStateOf("")
-    /** Every file is made; only quality measuring is left. */
-    var onlyMeasuring by mutableStateOf(false)
     // the first converter, for screens that show one file
     val name get() = slots[0].name.ifEmpty { slots[1].name }
     val stage get() = slots[0].stage ?: slots[1].stage
@@ -184,7 +177,7 @@ class ConvertService : Service() {
             Learn.recordFile(o.srcPx / (wall / 1000.0).coerceAtLeast(0.05), tog)
         }
         Diag.count("queue.${o.status}")
-        // original to the trash only after every check passed, the new file was saved and read back, and its quality measured
+        // original to the trash only after every check passed, the new file was saved and read back, and every piece of it was seen to be right
         Originals.mark(saved); Originals.trySilent(this)
         if (o.status == "done" && Over.dec(item.over).share) notifyShare(saved)
         Jobs.doneThisRun++; Jobs.tick++
@@ -211,15 +204,8 @@ class ConvertService : Service() {
         Caps.note()
         try {
             coroutineScope {
-                // quality of finished files, next to the converters (CPU, low thread count)
-                var qa: kotlinx.coroutines.Job? = null
-                // next to the converters: quality only. Pictures (every piece): when nothing is left to convert (3.23)
-                fun startQa(pictures: Boolean = false) { if (qa?.isActive != true && (pictures || !Quality.warmNow()) && (if (pictures) Db.qaCount() > 0 else Db.qaVmafLeft())) qa = launch(Dispatchers.IO) { Jobs.measuring = Db.qaCount()
-                    Quality.drain(pictures = pictures) { id -> Jobs.measuring = Db.qaCount(); Db.get(id)?.let { Originals.mark(it) }; Originals.trySilent(this@ConvertService); Jobs.tick++ }
-                    Jobs.measuring = 0 } }
                 val busy = arrayOfNulls<kotlinx.coroutines.Job>(2)
                 while (true) {
-                    startQa()
                     gate(0)
                     val left = Db.queued().count { it.status == "queued" }
                     // one file at a time (3.5, the user's choice): a long video then always gets two pieces at once, which is
@@ -239,22 +225,7 @@ class ConvertService : Service() {
                         prepareNext()
                     }
                     if (busy.none { it?.isActive == true } && Db.nextQueued() == null) {
-                        // last files' quality; a file queued meanwhile starts at once (3.10: it waited for the measuring,
-                        // then the loop ended and the file sat in the queue)
-                        // 3.22: said plainly instead of leaving the last file's text up while it waits for a cool phone
-                        suspend fun waitQa() { if (qa?.isActive != true) return
-                            Jobs.onlyMeasuring = true; var said = ""
-                            while (qa?.isActive == true && Db.nextQueued() == null) {
-                                val s = if (Jobs.waiting.isNotEmpty() || Jobs.paused) "" else measuringText()
-                                if (s.isEmpty()) said = "" else if (s != said) { said = s; notifyText(s, if (Jobs.qaWait.isEmpty()) (Jobs.qaPct * 100).toInt() else -1) }
-                                delay(400) }
-                            Jobs.onlyMeasuring = false }
-                        waitQa()   // the measuring that ran next to the last file
-                        if (Db.nextQueued() == null) { startQa(pictures = true); waitQa() }
-                        if (Db.nextQueued() != null) { Diag.count("queue.joined_late"); continue }
-                        // the phone's one-time keyframe test, only now that nothing waits (never delays a file)
-                        try { Experiment.runIfReady() } catch (e: CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "exp") }
-                        if (Db.nextQueued() != null) { Diag.count("queue.joined_late"); continue }
+                        // 3.28: the last file is made = everything is done. Nothing is measured, checked or tried out afterwards
                         break
                     }
                     delay(400)
@@ -265,8 +236,7 @@ class ConvertService : Service() {
         } catch (e: CancellationException) { Db.requeueRunning(); throw e }
         catch (e: Throwable) { CrashLog.record(e, "queue"); Db.requeueRunning() }
         finally {
-            Jobs.running = false; Jobs.slots.forEach { it.clear() }; Jobs.waiting = ""; Jobs.override = false; Jobs.measuring = 0; Jobs.onlyMeasuring = false; Jobs.tick++
-            MeasureJob.ensure(this)   // stopped with measuring left: Android takes it up later
+            Jobs.running = false; Jobs.slots.forEach { it.clear() }; Jobs.waiting = ""; Jobs.override = false; Jobs.tick++
             Convert.ahead.values.forEach { it.cancel() }; Convert.ahead.clear()
             try { wake?.release() } catch (_: Throwable) {}
             // the loop ends only when nothing is left (or on stop): a paused queue keeps waiting inside gate()
@@ -308,10 +278,6 @@ class ConvertService : Service() {
             Stage.VERIFY -> t("ตรวจไฟล์", "Checking"); Stage.SAVE -> t("บันทึก", "Saving") }
         notifyText("${Jobs.doneThisRun + 1}/${Jobs.totalThisRun.coerceAtLeast(Jobs.doneThisRun + 1)} · $st ${(p * 100).toInt()}% · $name", (p * 100).toInt())
     }
-    private fun measuringText() = t("บีบเสร็จแล้ว · ", "Converted · ") + when (Jobs.qaWait) {
-        "cool" -> t("รอเครื่องเย็นเพื่อตรวจคุณภาพ", "waiting for the phone to cool to check quality")
-        else -> if (Jobs.qaPart.isNotEmpty()) t("ตรวจภาพ ${Jobs.qaPart} ชิ้น", "checking pictures ${Jobs.qaPart}")
-            else t("ตรวจคุณภาพ ${(Jobs.qaPct * 100).toInt()}%", "checking quality ${(Jobs.qaPct * 100).toInt()}%") }
     private fun notifyTrashWaiting() = notifyTrashWaiting(this)
     /** "Convert and share": done → one tap opens Android's share sheet with the new file. */
     private fun notifyShare(it: Item) {

@@ -486,3 +486,18 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - The frame-time check reads only the first two pieces (0.4 s each on the phone).
 - Checks can be cancelled in the Queue (one or all); files stay, and the app then never removes that original by itself.
 - fix327 undoes 3.26 once: counts against the phone, half-made files, its unfinished second look.
+
+## 3.28
+- 3.27 on the OnePlus 10T, second film: in step now (8 of 8 places), but its scores stayed at 11.2 / 88.1 / 40.4 / 93.3,
+  the same as for the file that was 167 ms off: the score was wrong, not the picture. After converting it spent 260 s on
+  checks and 99 s on making two good pieces again; the phone stayed hot. The user: "made is done".
+- Nothing runs after a file is made: no measuring, repairs, second looks, chip tests, background job, check queue.
+  Removed: MeasureJob, Experiment, Repair (kept: Look), QaState, drain/vmafStep/pictureStep, Recheck, CheckService.
+- While converting: one picture of every piece (Look, ~0.9 s each, one core); a piece is made again only when its picture is
+  nowhere in the original there, never for a score. Pieces measured for the size: three early, two later; learning and
+  Runs come from them. Both together: 15 s + 1/60 of the film's length.
+- Before saving: timing (prove), three joins, sound at three places (made again once), length, shape, colours.
+- The app removes an original by itself only when every piece was seen to be right (warn_<id>).
+- Quality is measured by a button in History; an original that reads oddly gives "cannot be measured", not a number.
+- fix328 drops what was waiting and takes back wrong scores, warnings and remembered runs.
+- Tests: four machines side by side ([test:a|b] = a and b on their own).

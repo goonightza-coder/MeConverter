@@ -100,7 +100,6 @@ fun HomeScreen(act: Act) {
                     if ((Jobs.running || Jobs.paused) && Jobs.stage != null) Boxed { GoRow(
                         (if (Jobs.paused) t("พักไว้ ", "Paused ") else t("กำลังบีบ ", "Converting ")) + "${(Jobs.stagePct * 100).toInt()}%",
                         Jobs.name + (if (waiting > 0) t(" · อีก $waiting ไฟล์ในคิว", " · $waiting more waiting") else ""), Ic.bolt) { act.go(Scr.Queue) } }
-                    else if (Jobs.onlyMeasuring) Boxed { GoRow(t("กำลังตรวจคุณภาพ", "Checking quality"), t("ไฟล์ใหม่ดูได้แล้ว", "The new file is ready to watch"), Ic.shield) { act.go(Scr.Queue) } }
                     else if (waiting > 0 && !Jobs.running) Boxed { GoRow(t("คิวหยุดอยู่", "Queue stopped"), t("$waiting ไฟล์รอบีบ", "$waiting files waiting"), Ic.bolt) { act.go(Scr.Queue) } }
                     val back = space.total + Library.dups.sumOf { g -> g.drop(1).sumOf { it.size } }
                     if (back > 0) Boxed { GoRow(t("จัดการพื้นที่", "Manage space"), t("คืนได้อีก ${mb(back)}", "${mb(back)} more can be freed"), Ic.trash) { act.go(Scr.SpaceS) } }

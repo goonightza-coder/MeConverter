@@ -26,7 +26,6 @@ import com.goonightza.meconverter.engine.Jobs
 import com.goonightza.meconverter.engine.Library
 import com.goonightza.meconverter.engine.Over
 import com.goonightza.meconverter.engine.Planner
-import com.goonightza.meconverter.engine.Quality
 import com.goonightza.meconverter.engine.Stage
 import com.goonightza.meconverter.engine.Work
 import kotlinx.coroutines.Dispatchers
@@ -40,14 +39,11 @@ fun QueueScreen(act: Act) {
     val tick = Jobs.tick
     var queued by remember { mutableStateOf<List<Item>>(emptyList()) }
     var work by remember { mutableStateOf<List<com.goonightza.meconverter.core.Job>>(emptyList()) }
-    // made, but still being checked: they go to History when that is done (3.22). Second: how far ("38/70")
-    var qa by remember { mutableStateOf<List<Pair<Item, String>>>(emptyList()) }
     var askClear by remember { mutableStateOf(false) }
     var askCancel by remember { mutableStateOf<Pair<Long, String>?>(null) }
-    LaunchedEffect(tick, Jobs.running, Jobs.paused, Jobs.stage, Jobs.qaId) {
-        val r = withContext(Dispatchers.IO) { val rows = Db.qaRows().associate { it.itemId to Quality.QaState.dec(it.plan) }
-            Triple(Db.queued(), Db.jobs(), Db.qaItems().map { it to (rows[it.id]?.takeIf { s -> s.vm.isNotEmpty() }?.let { s -> "${s.seen.size}/${s.starts.size}" } ?: "") }) }
-        queued = r.first; work = r.second; qa = r.third }
+    LaunchedEffect(tick, Jobs.running, Jobs.paused, Jobs.stage) {
+        val r = withContext(Dispatchers.IO) { Db.queued() to Db.jobs() }
+        queued = r.first; work = r.second }
     // the speed and time left move while a file is made
     var now by remember { mutableLongStateOf(0L) }
     LaunchedEffect(Jobs.running) { while (Jobs.running) { now = System.currentTimeMillis(); kotlinx.coroutines.delay(1000) } }
@@ -121,34 +117,7 @@ fun QueueScreen(act: Act) {
                 PlainIcon(Ic.close, t("เอาออกจากคิว", "Take out of the queue"), MUT) { remove(i) }
             }
         }
-        if (qa.isNotEmpty()) {
-            item { Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 4.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Txt(t("ตรวจคุณภาพ ${qa.size}", "Quality check ${qa.size}"), 14, w = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    Txt(t("ยกเลิกทั้งหมด", "Cancel all"), 13, MUT, modifier = Modifier.clickable(role = Role.Button) { val ids = qa.map { it.first.id }; appScope.launchSafe("check.cancel") { Quality.cancel(ids) } }.padding(horizontal = 8.dp, vertical = 11.dp))
-                }
-                Txt(t("ไฟล์ใหม่ดูได้แล้ว · ปิดแอปได้ จะตรวจต่อเอง", "The new files are ready to watch · the app can be closed, it carries on by itself"), 12, MUT) } }
-            items(qa, key = { "m${it.first.id}" }) { (i, part0) ->
-                val on = Jobs.qaId == i.id; val part = if (on && Jobs.qaPart.isNotEmpty()) Jobs.qaPart else part0
-                val pic = if (part.isEmpty()) "" else t("ตรวจภาพ $part ชิ้น", "pictures $part")
-                Row(Modifier.fillMaxWidth().clickable { act.go(Scr.Compare(i.id)) }.padding(start = 20.dp, end = 12.dp).heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Thumb(if (i.outUri.isNotEmpty()) Uri.parse(i.outUri) else null, Modifier.size(60.dp, 44.dp))
-                    Column(Modifier.weight(1f)) {
-                        Txt(i.name, 14, maxLines = 1)
-                        Txt(listOfNotNull("${mb(i.size)} → ${mb(i.outSize)}", pic.ifEmpty { null }, when {
-                            on && Jobs.qaWait == "cool" -> t("รอเครื่องเย็น", "waiting for the phone to cool")
-                            on && Jobs.qaWait == "busy" -> t("รอไฟล์ที่กำลังบีบเสร็จก่อน", "after the file being finished")
-                            on -> if (pic.isEmpty()) t("กำลังวัดคุณภาพ", "measuring quality") else null
-                            slot != null -> t("ตรวจต่อเมื่อคิวว่าง", "when the queue is done")
-                            else -> t("จะตรวจต่อเอง", "carries on by itself") }).joinToString(" · "), 12, if (on && Jobs.qaWait == "cool") WARNINK else MUT, maxLines = 2)
-                    }
-                    if (on && Jobs.qaWait.isEmpty()) Txt("${(Jobs.qaPct * 100).toInt()}%", 14, AC, FontWeight.Bold)
-                    // 3.27: only the check is given up; the new file and the original stay
-                    PlainIcon(Ic.close, t("ยกเลิกการตรวจไฟล์นี้", "Cancel this check"), MUT) { appScope.launchSafe("check.cancel") { Quality.cancel(listOf(i.id)) }; act.toast(t("ยกเลิกการตรวจแล้ว · ไฟล์อยู่ครบ", "Check cancelled · the files stay")) }
-                }
-            }
-        }
-        if (head == null && qa.isEmpty()) item {
+        if (head == null) item {
             if (Jobs.doneThisRun > 0) Txt(t("เสร็จแล้ว ${Jobs.doneThisRun} ไฟล์ · ดูในหน้าประวัติ", "${Jobs.doneThisRun} done · see History"), 13, AC, modifier = Modifier.clickable { act.go(Scr.History) }.padding(20.dp))
             else Txt(t("คิวว่าง · กลับไปหน้าหลักเพื่อเริ่มบีบ", "Queue is empty · start from Home"), 14, MUT, modifier = Modifier.padding(20.dp))
         }
@@ -186,8 +155,8 @@ fun QueueScreen(act: Act) {
         kotlinx.coroutines.delay(4000) } }
     val (word, does, c) = when {
         level >= 3 -> Triple(t("ร้อนมาก", "Very hot"), t("หยุดพักรอให้เย็น", "resting until it cools"), RED)
-        level == 2 -> Triple(t("ร้อน", "Hot"), t("บีบทีละชิ้น · งานตรวจรอ", "one part at a time · checks wait"), WARN)
-        level == 1 -> Triple(t("อุ่น", "Warm"), t("ลดงานตรวจลง", "fewer checks"), androidx.compose.ui.graphics.Color(0xFFFFD166))
+        level == 2 -> Triple(t("ร้อน", "Hot"), t("บีบทีละชิ้น", "one part at a time"), WARN)
+        level == 1 -> Triple(t("อุ่น", "Warm"), t("บีบเต็มที่", "full speed"), androidx.compose.ui.graphics.Color(0xFFFFD166))
         else -> Triple(t("เครื่องปกติ", "Phone normal"), "", AC) }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Ico(Ic.temp, 16.dp, c); Txt(word, 13, c, FontWeight.SemiBold)

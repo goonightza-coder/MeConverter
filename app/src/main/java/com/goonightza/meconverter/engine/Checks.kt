@@ -54,12 +54,11 @@ object Checks {
             out += name(k) + ": " + (if (on(k)) t("เปิด", "on") else t("ปิด", "off")) +
                 (if (why.isNotEmpty()) " · $why" else if (runs > 0) t(" · ใช้ไป $runs ไฟล์ เจอปัญหา $finds ครั้ง", " · $runs files, $finds problems found") else "")
         }
-        Prefs.int("sixFiles", 0).takeIf { it > 0 }?.let { out += t("เทียบไฟล์ใหม่กับต้นฉบับ 6 เรื่อง: ภาพ เวลา เสียง ความยาว สีและสัดส่วน การเปิดเล่น · ผ่านการตรวจ $it ไฟล์", "Each new file against its original: picture, timing, sound, length, colours and shape, playing · $it files checked") }
-        Prefs.int("picFiles", 0).takeIf { it > 0 }?.let { out += t("ตรวจภาพและรอยต่อทุกชิ้นหลังบีบเสร็จ · $it ไฟล์ เจอชิ้นเสีย ${Prefs.int("picFinds", 0)} ซ่อมเฉพาะชิ้น ${Prefs.int("picFixed", 0)}", "Every part's picture and join checked after converting · $it files, ${Prefs.int("picFinds", 0)} faulty parts, ${Prefs.int("picFixed", 0)} repaired alone") }
+        Prefs.int("seenFiles", 0).takeIf { it > 0 }?.let { out += t("ตรวจทุกชิ้นระหว่างบีบ และตรวจเวลา เสียง ความยาวก่อนบันทึก · $it ไฟล์", "Every part checked while converting; timing, sound and length before saving · $it files") }
         Scene.summary()?.let { out += t("แบ่ง bitrate ตามความยากของฉาก: เรียนรู้แล้ว $it", "Bits shared by how hard each scene is: learned $it") }
         if (!Prefs.bool("lanesOn", true)) out += t("บีบทีละชิ้น (บีบพร้อมกันแล้วเสียบ่อย)", "One part at a time (two at once broke too often)")
         else Prefs.int("lanesPieces", 0).takeIf { it > 0 }?.let { out += t("บีบ 2 ชิ้นพร้อมกัน · เสีย ${Prefs.int("lanesBroken", 0)} จาก $it ชิ้น", "Two parts at once · ${Prefs.int("lanesBroken", 0)} of $it broke") }
-        out += Care.summary(); out += Experiment.sizeSummary()
+        out += Care.summary()
         if (!Prefs.bool("tunedOk", true)) out += t("ใช้ค่ามาตรฐานของชิป (ค่าที่ปรับเองเคยมีปัญหา)", "Chip's standard settings (the tuned ones had trouble)")
         return out
     }

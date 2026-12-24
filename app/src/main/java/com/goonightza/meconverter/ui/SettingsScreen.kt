@@ -193,7 +193,7 @@ fun DiagScreen(onBack: () -> Unit) {
     LaunchedEffect(Unit) { rep = withContext(Dispatchers.IO) {
         val caps = StringBuilder(); for (n in listOf("libopus", "libvmaf", "libdav1d")) caps.append("$n=${Ff.available() && try { Ff.has(n) } catch (_: Throwable) { false }} ")
         Diag.report(ctx, "ffmpeg: ${Ff.version()} · present=${Ff.available()} · $caps\nencoders: ${com.goonightza.meconverter.engine.Caps.summary()}\nlearned (480/720/1080/big): " +
-            com.goonightza.meconverter.engine.Learn.summary() + "\nbackground allowed: ${batteryFree(ctx)} · ${Build.MANUFACTURER}" + "\nqueue: running=${Db.count("running")} queued=${Db.count("queued")} measuring=${Db.qaCount()}${com.goonightza.meconverter.engine.Jobs.qaWait.let { if (it.isEmpty()) "" else "(waits: $it)" }} done=${Db.count("done")} skipped=${Db.count("skipped")} failed=${Db.count("failed")} · library: videos=${Library.all.size} candidates=${Library.cand.size} dupSets=${Library.dups.size}")
+            com.goonightza.meconverter.engine.Learn.summary() + "\nbackground allowed: ${batteryFree(ctx)} · ${Build.MANUFACTURER}" + "\nqueue: running=${Db.count("running")} queued=${Db.count("queued")} done=${Db.count("done")} skipped=${Db.count("skipped")} failed=${Db.count("failed")} · library: videos=${Library.all.size} candidates=${Library.cand.size} dupSets=${Library.dups.size}")
     } }
     Column(Modifier.fillMaxSize()) {
         Header(t("วินิจฉัยปัญหา", "Diagnostics"), null, onBack)

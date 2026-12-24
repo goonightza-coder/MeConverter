@@ -136,14 +136,13 @@ class SmokeTest {
     private fun front() { try { rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED) } catch (e: Throwable) { log("front: $e") }; rule.waitForIdle(); Thread.sleep(500) }
 
     /** Quality of every waiting file, measured now (what the service does next to the converters). */
-    private fun measureAll() = runBlocking { Quality.drain { } }
+    /** The button in History, pressed for every finished file without a score. */
+    private fun measureAll() = runBlocking { Db.done().filter { it.vmaf <= 0 && it.outUri.isNotEmpty() }.forEach { Quality.measureNow(it.id) } }
 
     private fun sh(cmd: String): String = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(cmd)
         .let { pfd -> android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).bufferedReader().readText() }
 
     private fun basics() = runBlocking {
-        // the tests look at the measuring list themselves; the background job has its own test (measureJobTest)
-        com.goonightza.meconverter.engine.MeasureJob.on = false
         Prefs.set("lang", "en")
         log("device ${Build.MODEL} API ${Build.VERSION.SDK_INT} abis ${Build.SUPPORTED_ABIS.joinToString()}")
         check("ffmpeg file present", Ff.available(), Ff.bin.path)
@@ -164,13 +163,12 @@ class SmokeTest {
             log("source date=$d0 place=$l0 · new date=$d1 place=$l1")
             if (d0 != null) check("date kept", d1 != null && d1.take(8) == d0.take(8), "$d0 -> $d1")
             if (l0 != null) check("place kept", l1 != null && l1.take(7) == l0.take(7), "$l0 -> $l1")
-            check("quality queued for measuring", a.vmaf == -1.0 && Db.qaCount() > 0, "vmaf ${a.vmaf} qa ${Db.qaCount()}")
+            check("made is done: nothing left to check or measure", a.vmaf == -2.0 && Db.qaCount() == 0 && Diag.get("done.all_seen") > 0, "vmaf ${a.vmaf} qa ${Db.qaCount()} · ${Diag.noteOf("extras")}")
             val k0 = Learn.summary()
             measureAll()
             val v = Db.get(aid)?.vmaf ?: 0.0
-            check("quality measured (VMAF)", v > 40, f1(v) + " · " + Diag.noteOf("learn.general") + " · realigned ${Diag.get("vmaf.realigned")}")
+            check("quality measured (VMAF)", v > 40, f1(v) + " · " + Diag.noteOf("measure") + " · realigned ${Diag.get("vmaf.realigned")}")
             log("learned before: $k0 · after: ${Learn.summary()}")
-            check("learning updated", Diag.get("learn.updates") > 0)
             // the same video again: skipped as converted before; "convert again" makes it, and the earlier file is offered for deletion
             runBlocking {
                 val (id2, _) = row("a.mp4", "test_a_again.mp4")
@@ -539,11 +537,10 @@ class SmokeTest {
     private fun matchSection() {
         val A = com.goonightza.meconverter.engine.Align; val S = com.goonightza.meconverter.engine.Sound; val K = com.goonightza.meconverter.engine.Clock
         val pm = Convert.pieceMaxMs; val pl = Convert.pieceLenMs; Convert.pieceMaxMs = 8_000; Convert.pieceLenMs = 6_000; Planner.calmFps = false; Learn.lanesOverride = 2
-        fun clean() { Db.qaRows().forEach { Db.deleteQa(it.itemId) }; Db.queued().filter { it.name.startsWith("m6_") }.forEach { Db.delete(it.id) } }
+        fun clean() { Db.queued().filter { it.name.startsWith("m6_") }.forEach { Db.delete(it.id) } }
         clean()
         fun offs(u: Uri, o: Uri) = runBlocking { val s = Probe.read(ctx, u).path; val f = Probe.read(ctx, o).path; listOf(2000L, 7500L, 10_000L, 13_000L, 17_000L).map { A.at(s, f, null, it)?.ms } }
         fun sound(u: Uri, o: Uri) = runBlocking { S.check(Probe.read(ctx, u).path, Probe.read(ctx, o).path, Probe.read(ctx, u).durMs) }
-        fun drain() = runBlocking { Quality.drain(gated = false) { } }
         // files with times of their own
         var lastMade = ""
         for ((asset, what) in listOf("mv.mp4" to "plain", "mvl.mp4" to "picture 0.2 s after the sound", "mva.mp4" to "sound 0.3 s after the picture", "mve.mp4" to "edits Android does not follow", "mvc.mp4" to "a part left out in the middle")) try {
@@ -551,35 +548,33 @@ class SmokeTest {
             val (pb, _) = Convert.pieces(ctx, i); val keys = runBlocking { pb.map { K.keyAt(i.path, it, i.fps)?.div(1000) } }
             val o = runBlocking { Convert.run(ctx, Db.get(id)!!) }; store(id, o); lastMade = "${o.status} ${o.reason}"
             val of = offs(u, Uri.parse(o.outUri)); val sd = sound(u, Uri.parse(o.outUri))
-            val t0 = Diag.get("retime.done"); drain(); val now = Db.get(id)!!; val of2 = if (now.outUri.isEmpty()) emptyList<Long?>() else offs(u, Uri.parse(now.outUri)); val sd2 = if (now.outUri.isEmpty()) null else sound(u, Uri.parse(now.outUri))
-            val info = "Android's pieces ${pb.map { it / 1000 }}, their keyframes by the file's own time $keys · edits ${K.edits(i.path)} · clock ${Diag.get("clock.moved") - c0} ${Diag.noteOf("clock")} · rejoined ${Diag.noteOf("clock.rejoin")} · new file off by $of ms, sound ${sd?.text} · after the checks $of2, ${sd2?.text} · retimed ${Diag.get("retime.done") - t0} · ${now.status} vmaf ${now.vmaf} · AI ${com.goonightza.meconverter.engine.Ai.of(id)}"
+            val now = Db.get(id)!!; val of2 = of; val sd2 = sd; val can = if (asset == "mv.mp4") runBlocking { Quality.measureNow(id) } else true
+            val info = "Android's pieces ${pb.map { it / 1000 }}, their keyframes by the file's own time $keys · edits ${K.edits(i.path)} · clock ${Diag.get("clock.moved") - c0} ${Diag.noteOf("clock")} · rejoined ${Diag.noteOf("clock.rejoin")} · new file off by $of ms, sound ${sd?.text} · ${now.status} · AI ${com.goonightza.meconverter.engine.Ai.of(id)}"
             // edits in the middle: found and put right after converting; the seconds between an edit and the next keyframe may stay two frames off
-            if (edited) { log("times: $what: $info · ${Diag.noteOf("retime")} · ${Diag.noteOf("repair")}"); try { log("its keyframes: " + runBlocking { Ff.run(listOf("-hide_banner", "-nostdin", "-skip_frame", "nokey", "-i", Probe.read(ctx, Uri.parse(o.outUri)).path, "-an", "-vf", "showinfo", "-f", "null", "-"), "test", keepLines = 150) }.tail.lines().mapNotNull { Regex("pts_time:([0-9.]+)").find(it)?.groupValues?.get(1) }) } catch (_: Throwable) {} } else check("times: $what: right as it is made", o.status == "done" && of.count { it != null } >= 3 && of.all { it == null || kotlin.math.abs(it) < 25 }, info)
+            if (edited) { log("times: $what: $info"); try { log("its keyframes: " + runBlocking { Ff.run(listOf("-hide_banner", "-nostdin", "-skip_frame", "nokey", "-i", Probe.read(ctx, Uri.parse(o.outUri)).path, "-an", "-vf", "showinfo", "-f", "null", "-"), "test", keepLines = 150) }.tail.lines().mapNotNull { Regex("pts_time:([0-9.]+)").find(it)?.groupValues?.get(1) }) } catch (_: Throwable) {} } else check("times: $what: right as it is made", o.status == "done" && of.count { it != null } >= 3 && of.all { it == null || kotlin.math.abs(it) < 25 }, info)
             // parts left out in the middle: in step, or made again and said so; never quietly wrong
             if (asset == "mvc.mp4") check("times: $what: in step, or said so", (now.status == "done" && of2.all { it == null || kotlin.math.abs(it) <= near }) || com.goonightza.meconverter.engine.Ai.of(id).isNotEmpty(), "${now.status} $of2 · ${com.goonightza.meconverter.engine.Ai.of(id)}")
-            else check("times: $what: right at the end, sound too", now.status == "done" && of2.count { it != null } >= 3 && of2.all { it == null || kotlin.math.abs(it) <= near } && (edited || of2.count { it == null || kotlin.math.abs(it) < 25 } >= 3) && sd2 != null && sd2.wrong == 0 && now.vmaf > 75, "$of2 ${sd2?.text} vmaf ${now.vmaf}")
-        } catch (e: Throwable) { check("times: $what", false, "$e at ${e.stackTrace.firstOrNull { "SmokeTest" in it.className }?.lineNumber} · made: $lastMade · ${Diag.noteOf("clock")} · ${Diag.noteOf("retime")} · ${Diag.noteOf("repair")} · ${Diag.noteOf("align")}") }
+            else check("times: $what: right at the end, sound too", now.status == "done" && of2.count { it != null } >= 3 && of2.all { it == null || kotlin.math.abs(it) <= near } && (edited || of2.count { it == null || kotlin.math.abs(it) < 25 } >= 3) && sd2 != null && sd2.wrong == 0 && can && (asset != "mv.mp4" || Db.get(id)!!.vmaf > 75), "$of2 ${sd2?.text} vmaf ${Db.get(id)!!.vmaf} ${Diag.noteOf("measure")}")
+        } catch (e: Throwable) { check("times: $what", false, "$e at ${e.stackTrace.firstOrNull { "SmokeTest" in it.className }?.lineNumber} · made: $lastMade · ${Diag.noteOf("clock")} · ${Diag.noteOf("prove")}") }
         fun made(name: String, asset: String = "mv.mp4"): Triple<Long, Uri, Outcome> { val (id, u) = fresh(asset, name); val o = runBlocking { Convert.run(ctx, Db.get(id)!!) }; store(id, o); return Triple(id, u, o) }
-        // the finished file out of step, whatever the cause: put right without converting again
-        for (ms in listOf(120, -70)) try { clean(); Convert.testShiftUs = ms * 1000L; val (id, u, o) = made("m6_shift$ms.mp4"); val was = offs(u, Uri.parse(o.outUri)); val r0 = Diag.get("retime.done"); val e0 = Diag.get("time.piece_off"); val rm = Diag.get("vmaf.broken_redo"); val t0 = System.currentTimeMillis(); drain()
-            val now = Db.get(id)!!; val of = offs(u, Uri.parse(now.outUri))
-            check("timing off by $ms ms: put in step, nothing converted again", was.any { it != null && kotlin.math.abs(it + ms) < 25 } && of.count { it != null } >= 3 && of.all { it == null || kotlin.math.abs(it) < 25 } && Diag.get("retime.done") == r0 + 1 && Diag.get("vmaf.broken_redo") == rm && now.vmaf > 75 && now.status == "done" &&
-                frames(Probe.read(ctx, Uri.parse(now.outUri)).path).substringBefore(' ') == frames(Probe.read(ctx, u).path).substringBefore(' ') && e0 == Diag.get("time.piece_off"), "$was -> $of · ${Diag.noteOf("retime")} · ${Diag.noteOf("align")} · ${System.currentTimeMillis() - t0} ms · vmaf ${now.vmaf} · AI ${com.goonightza.meconverter.engine.Ai.of(id)} · ${Diag.noteOf("repair")}")
-        } catch (e: Throwable) { check("timing off by $ms ms", false, "$e · ${Diag.noteOf("retime")} · ${Diag.noteOf("repair")} · ${Diag.noteOf("align")}") }
-        // a file made by an earlier version, taken for low quality: looked at again after the update
-        try { clean(); Convert.testShiftUs = 100_000L; val (id, u, o) = made("m6_old.mp4"); clean(); Db.save(Db.get(id)!!.copy(vmaf = 40.4)); val a0 = Diag.get("check.again"); runBlocking { Quality.lookAgain(10_000) }; val put = Diag.get("check.again") - a0; drain(); val now = Db.get(id)!!; val of = offs(u, Uri.parse(now.outUri))
-            check("a file made before is looked at again and put in step", put >= 1 && of.count { it != null } >= 3 && of.all { it == null || kotlin.math.abs(it) < 25 } && now.vmaf > 75, "looked at $put · $of · 40.4 -> ${now.vmaf} · ${Diag.noteOf("retime")} · ${Diag.noteOf("repair")}")
-        } catch (e: Throwable) { check("a file made before is looked at again", false, e.toString()) }
-        try { clean(); Convert.testSoundMs = 400; val (id, u, o) = made("m6_sound.mp4"); val was = sound(u, Uri.parse(o.outUri)); val r0 = Diag.get("repair.sound"); drain(); val now = Db.get(id)!!; val sd = sound(u, Uri.parse(now.outUri))
-            check("sound off: made again and put in, the picture untouched", was != null && was.wrong * 2 > was.places && sd != null && sd.wrong == 0 && Diag.get("repair.sound") == r0 + 1 && now.status == "done", "${was?.text} -> ${sd?.text} · AI ${com.goonightza.meconverter.engine.Ai.of(id)} · ${Diag.noteOf("repair")}")
-        } catch (e: Throwable) { check("sound off", false, e.toString()) }
-        // colours off: made again once in one pass; still off after that: kept with a warning, the original is never removed
-        try { clean(); val (id, u, _) = made("m6_col.mp4"); val h = u.toString().hashCode(); Convert.testColour = 999; drain(); val now = Db.get(id)!!; val q = Db.queued().firstOrNull { it.uri == u.toString() } ?: Db.byUri(u.toString())
-            check("colours off: made again once", now.status != "done" && q != null && Prefs.bool("onePass_$h", false), "${now.status} ${now.reason} · ${Diag.noteOf("colour")}")
-            if (q != null) { Db.qaRows().forEach { Db.deleteQa(it.itemId) }; Db.save(Db.get(q.id)?.copy(status = "running") ?: q.copy(status = "running")); val o2 = runBlocking { Convert.run(ctx, Db.get(q.id)!!) }; store(q.id, o2)
-                val x = Probe.read(ctx, u); Db.putQa(Db.Qa(q.id, Quality.QaState(Planner.make(x, null).copy(w = o2.w, h = o2.h, fps = null, crop = null, denoise = 0f, hdr = "", target = 0), listOf(0L, 6_000_000L, 12_000_000L), emptySet(), "v90.00").enc(), x.path, Probe.read(ctx, Uri.parse(o2.outUri)).path, false))
-                Convert.testColour = 999; drain(); Convert.testColour = 0; val e = Db.get(q.id)!!
-                check("still off: kept, said so, its original never removed", e.status == "done" && e.reason.contains("original kept") && Prefs.bool("warn_${q.id}", false) && !Originals.wanted(e.copy(vmaf = 95.0, over = Over(dest = com.goonightza.meconverter.engine.Dest.REPLACE_TRASH).enc())), "${e.status} ${e.reason}") }
+        val C0 = com.goonightza.meconverter.engine.Care
+        // every piece is looked at once while converting, and what is really broken is made again before joining; nothing after
+        try { clean(); val l0 = Diag.get("look.each"); val r0 = Diag.get("piece.redo_now"); val (id, u, o) = made("m6_each.mp4"); val n = Convert.pieces(ctx, Probe.read(ctx, u)).first.size
+            check("every piece is looked at while converting, none made again", same(o, u) && Diag.get("look.each") - l0 + Diag.get("look.before_join") * 0 >= n - 1 && Diag.get("piece.redo_now") == r0 && !Prefs.bool("warn_$id", true) && Db.qaCount() == 0, "looks ${Diag.get("look.each") - l0} of $n parts · ${Diag.noteOf("extras")} · before joining ${Diag.get("look.before_join")}")
+            Convert.testFault.clear(); Convert.testFault[2] = "bad"; val (id2, u2, o2) = made("m6_bad.mp4")
+            check("a broken piece is made again before joining", same(o2, u2) && Diag.get("piece.redo_now") + Diag.get("piece.bad") > r0 && !Prefs.bool("warn_$id2", true), "made again ${Diag.get("piece.redo_now") - r0} · ${Diag.noteOf("care.broken")} · AI ${com.goonightza.meconverter.engine.Ai.of(id2)}")
+        } catch (e: Throwable) { check("every piece is looked at", false, e.toString()) } finally { Convert.testFault.clear() }
+        // learned from the pieces measured while converting, not from anything afterwards
+        try { clean(); val g0 = Diag.get("learn.updates") + Diag.get("learn.same_video"); val k0 = Diag.get("runs.kept"); val (id, _, o) = fresh("md.mp4", "m6_learn.mp4").let { (i, u) -> Convert.pieceLenMs = 2_500; Convert.pieceMaxMs = 4_000; val o = runBlocking { Convert.run(ctx, Db.get(i)!!) }; store(i, o); Convert.pieceLenMs = 6_000; Convert.pieceMaxMs = 8_000; Triple(i, u, o) }
+            check("sizes are learned while converting", o.status == "done" && (Diag.get("infile.measured") < 3 || (Diag.get("learn.updates") + Diag.get("learn.same_video") > g0 && Diag.get("runs.kept") > k0 && o.vmaf > 0)), "${Diag.noteOf("infile").take(300)} · ${Diag.noteOf("runs")} · vmaf ${o.vmaf} · ${Diag.noteOf("extras")}")
+        } catch (e: Throwable) { check("sizes are learned while converting", false, e.toString()) }
+        // sound off: found and put right before saving
+        try { clean(); val x0 = Diag.get("sound.fixed"); Convert.testSoundMs = 400; val (id, u, o) = made("m6_sound.mp4"); val sd = sound(u, Uri.parse(o.outUri))
+            check("sound off: made again before saving", o.status == "done" && sd != null && sd.wrong == 0 && Diag.get("sound.fixed") == x0 + 1, "${Diag.noteOf("sound")} · AI ${com.goonightza.meconverter.engine.Ai.of(id)}")
+        } catch (e: Throwable) { check("sound off", false, e.toString()) } finally { Convert.testSoundMs = 0 }
+        // colours off: once more in safe mode; still off: not saved, the original stays
+        try { clean(); val s0 = Diag.get("care.safe"); Convert.testColour = 999; val (_, u, o) = made("m6_col.mp4"); Convert.testColour = 0; val info = Probe.read(ctx, u)
+            check("colours off: tried once more, then not saved", o.status == "failed" && o.reason.contains("colours") && Diag.get("care.safe") == s0 + 1 && File(info.path).exists(), "${o.status} ${o.reason} · ${Diag.noteOf("colour")}")
         } catch (e: Throwable) { check("colours off", false, e.toString()) } finally { Convert.testColour = 0 }
         for (w in listOf("length", "shape")) try { clean(); val s0 = Diag.get("care.safe"); Convert.testVerify = w; val (_, _, o) = made("m6_$w.mp4"); check("$w wrong: made again in safe mode, nothing bad saved", o.status == "done" && Diag.get("care.safe") == s0 + 1, "${o.status} ${o.reason} · ${Diag.noteOf("verify")}") } catch (e: Throwable) { check("$w wrong", false, e.toString()) }
         try { clean(); val s0 = Diag.get("time.piece_off"); val n0 = Diag.get("encode.next_way"); Convert.testFault.clear(); Convert.testFault[1] = "time"; val (_, u, o) = made("m6_piece.mp4"); check("a part out of time is made again at once", same(o, u) && Diag.get("time.piece_off") == s0 + 1 && Diag.get("encode.next_way") == n0, "${o.status} · ${Diag.noteOf("time.piece")}") } catch (e: Throwable) { check("a part out of time", false, e.toString()) }
@@ -588,24 +583,22 @@ class SmokeTest {
         fun watched(name: String, asset: String): Triple<Long, Uri, Outcome> { val (id, u) = fresh(asset, name); val d = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).async { Convert.run(ctx, Db.get(id)!!) }
             while (!d.isCompleted) { C.moved(); Thread.sleep(200) }; val o = runBlocking { d.await() }; store(id, o); lastMade = "${o.status} ${o.reason}"; return Triple(id, u, o) }
         for (drop in listOf(0L, 167L)) try { clean(); F.testDropMs = drop; K.testHoldMs = 167; val r0 = Diag.get("piece.redo_now"); val f0 = Diag.get("look.faulty"); val c0 = Diag.get("clock.moved"); Diag.note("prove", ""); val lk0 = Diag.get("look.moved") + Diag.get("look.careful"); val t0 = System.currentTimeMillis()
-            val (id, u, o) = watched("m6_held$drop.mp4", "mv.mp4"); val took = System.currentTimeMillis() - t0; F.testDropMs = 0; val of = offs(u, Uri.parse(o.outUri)); drain(); val now = Db.get(id)!!; val of2 = offs(u, Uri.parse(now.outUri))
-            check("held-back original (chip drops $drop ms): in step, nothing good made again", o.status == "done" && Diag.get("clock.moved") > c0 && Diag.get("look.moved") + Diag.get("look.careful") > lk0 && Diag.get("look.faulty") == f0 && Diag.get("piece.redo_now") == r0 && of.count { it != null } >= 3 && of.all { it == null || kotlin.math.abs(it) < 25 } && of2.all { it == null || kotlin.math.abs(it) < 25 } && now.status == "done",
-                "$of -> $of2 · looks ${Diag.get("look.moved") + Diag.get("look.careful") - lk0}, faulty ${Diag.get("look.faulty") - f0}, made again ${Diag.get("piece.redo_now") - r0} · ${Diag.noteOf("clock")} · ${Diag.noteOf("prove")} · ${Diag.noteOf("time.piece")} · vmaf ${now.vmaf} ${Diag.noteOf("align")} · $took ms · AI ${com.goonightza.meconverter.engine.Ai.of(id)}")
+            val (id, u, o) = watched("m6_held$drop.mp4", "mv.mp4"); val took = System.currentTimeMillis() - t0; F.testDropMs = 0; val of = offs(u, Uri.parse(o.outUri)); val m = runBlocking { Quality.measureNow(id) }; val now = Db.get(id)!!; K.testHoldMs = 0
+            check("held-back original (chip drops $drop ms): in step, nothing good made again", o.status == "done" && Diag.get("clock.moved") > c0 && Diag.get("look.moved") + Diag.get("look.careful") > lk0 && Diag.get("look.faulty") == f0 && Diag.get("piece.redo_now") == r0 && of.count { it != null } >= 3 && of.all { it == null || kotlin.math.abs(it) < 25 } && !Prefs.bool("warn_$id", true),
+                "$of · looks ${Diag.get("look.moved") + Diag.get("look.careful") - lk0}, faulty ${Diag.get("look.faulty") - f0}, made again ${Diag.get("piece.redo_now") - r0} · ${Diag.noteOf("clock")} · ${Diag.noteOf("prove")} · ${Diag.noteOf("time.piece")} · the button: $m vmaf ${now.vmaf} ${Diag.noteOf("measure")} ${if (m) "" else Diag.noteOf("measure.cannot")} · $took ms · AI ${com.goonightza.meconverter.engine.Ai.of(id)}")
         } catch (e: Throwable) { check("held-back original (chip drops $drop ms)", false, "$e · $lastMade · ${Diag.noteOf("prove")}") } finally { F.testDropMs = 0; K.testHoldMs = 0 }
-        try { clean(); K.testHoldMs = 167; F.testDropMs = 167; Convert.testNoProve = true; val (id, u, o) = made("m6_heldold.mp4"); F.testDropMs = 0; Convert.testNoProve = false; clean(); val was = offs(u, Uri.parse(o.outUri)); Db.save(Db.get(id)!!.copy(vmaf = 40.4)); runBlocking { Quality.lookAgain(10_000) }; drain(); val now = Db.get(id)!!; val of = offs(u, Uri.parse(now.outUri))
-            check("the same made by 3.25: put in step without converting again", was.any { it != null && it > 100 } && of.count { it != null } >= 3 && of.all { it == null || kotlin.math.abs(it) < 25 } && now.vmaf > 60 && now.status == "done", "$was -> $of · 40.4 -> ${now.vmaf} · ${Diag.noteOf("align")} · ${Diag.noteOf("retime")} · ${Diag.noteOf("repair")}")
-        } catch (e: Throwable) { check("the same made by 3.25", false, "$e · ${Diag.noteOf("retime")} · ${Diag.noteOf("repair")}") } finally { F.testDropMs = 0; Convert.testNoProve = false; K.testHoldMs = 0 }
         // the check itself is wrong: found out after one piece, and the converting goes on as if nothing had been said
         try { clean(); C.reset(); val r0 = Diag.get("piece.redo_now"); val d0 = Diag.get("look.distrusted"); Convert.testLookWrong = true; val (id, u, o) = watched("m6_doubt.mp4", "mv.mp4"); Convert.testLookWrong = false
             val badC = listOf("front", "back", "off").sumOf { Prefs.int("care_bad_$it", 0) }
-            check("a check that is wrong is not believed twice", same(o, u) && Diag.get("look.distrusted") == d0 + 1 && Diag.get("piece.redo_now") - r0 <= 2 && badC == 0, "made again ${Diag.get("piece.redo_now") - r0} · ${Diag.noteOf("look.distrusted")} · counted against the phone $badC · AI ${com.goonightza.meconverter.engine.Ai.of(id)}")
+            check("a check that is wrong is not believed twice", same(o, u) && Diag.get("look.distrusted") == d0 + 1 && Diag.get("piece.redo_now") - r0 <= 2 && badC == 0 && Prefs.bool("warn_$id", false) && !Originals.wanted(Db.get(id)!!.copy(vmaf = 95.0, over = Over(dest = com.goonightza.meconverter.engine.Dest.REPLACE_TRASH).enc())), "made again ${Diag.get("piece.redo_now") - r0} · ${Diag.noteOf("look.distrusted")} · counted against the phone $badC · AI ${com.goonightza.meconverter.engine.Ai.of(id)}")
         } catch (e: Throwable) { check("a check that is wrong", false, e.toString()) } finally { Convert.testLookWrong = false }
-        // checks can be cancelled: waiting, and while running
-        try { clean(); val (id, _, o) = made("m6_cancel.mp4"); val (id2, _, _) = made("m6_cancel2.mp4"); val w0 = Db.qaRows().size; Quality.cancel(listOf(id2)); val one = Db.qaRows().size
-            val d = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).async { Quality.drain(gated = false) { } }; var w = 0; while (w++ < 200 && Jobs.qaId != id) Thread.sleep(20); val ran = Jobs.qaId == id; Thread.sleep(800); val t0 = System.currentTimeMillis(); Quality.cancel(listOf(id)); runBlocking { d.await() }; val took = System.currentTimeMillis() - t0
-            check("checks can be cancelled, the files stay", w0 == 2 && one == 1 && ran && Db.qaRows().isEmpty() && took < 6000 && Db.get(id)!!.let { it.status == "done" && it.vmaf != -1.0 && File(Probe.read(ctx, Uri.parse(it.outUri)).path).exists() } && !Originals.wanted(Db.get(id)!!.copy(vmaf = 95.0, over = Over(dest = com.goonightza.meconverter.engine.Dest.REPLACE_TRASH).enc())), "$w0 -> $one -> ${Db.qaRows().size} · running $ran, stopped in $took ms · vmaf ${Db.get(id)!!.vmaf}")
-        } catch (e: Throwable) { check("checks can be cancelled", false, e.toString()) }
-        log("checks: ${Diag.noteOf("check.files")}"); clean()
+        // the button: a score that cannot be right is not shown, and it can be stopped
+        try { clean(); val (id, u, o) = made("m6_button.mp4"); val d = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).async { Quality.startMeasuring(id) }; runBlocking { d.await() }; var w = 0; while (w++ < 200 && Jobs.qaId != id) Thread.sleep(20); val ran = Jobs.qaId == id; Thread.sleep(500); Quality.stopMeasuring(); w = 0; while (w++ < 100 && Jobs.qaId != 0L) Thread.sleep(50)
+            check("measuring stops when asked", ran && Jobs.qaId == 0L && Db.get(id)!!.vmaf == o.vmaf && !Quality.cannot(id), "running $ran · vmaf ${Db.get(id)!!.vmaf}")
+            Prefs.putBool("uneven_$id", true); Prefs.putString("vavg_$id", "90.0"); Db.save(Db.get(id)!!.copy(vmaf = 11.2, reason = "⚠ wrong")); com.goonightza.meconverter.core.undoChecks(); val x = Db.get(id)!!
+            check("wrong scores and warnings of earlier versions are taken back", x.vmaf == -2.0 && x.reason.isEmpty() && Prefs.string("vavg_$id", "").isEmpty() && com.goonightza.meconverter.engine.Runs.of(x.fp).isEmpty(), "${x.vmaf} ${x.reason}")
+        } catch (e: Throwable) { check("the measuring button", false, e.toString()) }
+        log("extras: ${Diag.noteOf("extras")}"); clean()
         Learn.lanesOverride = null; Convert.pieceMaxMs = pm; Convert.pieceLenMs = pl; Convert.testFault.clear()
     }
 
@@ -694,73 +687,15 @@ class SmokeTest {
                 check("phone model works", Quality.phoneOk && ph != null)
             } catch (e: Throwable) { check("VMAF calibration", false, e.toString()) }
         }
-        // nothing converts here (the flag is the service's, a direct Convert.run leaves it set)
-        Jobs.finishing = false; val again0 = Diag.get("vmaf.broken_redo"); val rt0 = Diag.get("retime.done")
         measureAll()
-        log("what the checks did to ordinary files: " + listOf("align", "retime", "repair", "colour", "sound", "pic.found").joinToString(" · ") { "$it: ${Diag.noteOf(it)}" })
-        check("ordinary files: none taken for out of step, off in colour or sound", Diag.get("vmaf.broken_redo") == again0 && Diag.get("retime.done") == rt0 && Db.queued().isEmpty(), "made again ${Diag.get("vmaf.broken_redo") - again0} · retimed ${Diag.get("retime.done") - rt0} · queued ${Db.queued().map { it.name + " " + it.reason }} · " + Db.recent(60).filter { com.goonightza.meconverter.engine.Ai.of(it.id).contains("step") || com.goonightza.meconverter.engine.Ai.of(it.id).contains("again in one pass") }.joinToString { it.name + ": " + com.goonightza.meconverter.engine.Ai.of(it.id) })
         val vm = Db.recent(50).filter { it.status == "done" && it.name.startsWith("test_") }
         log("last spots: ${Quality.lastSpots}")
         log("quality: " + vm.joinToString(" · ") { "${it.name.removePrefix("test_").removeSuffix(".mp4")} ${if (it.vmaf > 0) f1(it.vmaf) else it.vmaf.toString()}" })
-        check("quality measured for normal (SDR) files", vm.filter { it.name != "test_h.mp4" }.all { it.vmaf > 0 }, vm.filter { it.vmaf <= 0 }.joinToString { it.name })
+        check("quality measured for normal (SDR) files", vm.filter { it.name != "test_h.mp4" }.all { it.vmaf > 0 }, vm.filter { it.vmaf <= 0 }.joinToString { it.name } + " · ${Diag.noteOf("measure.cannot")}")
         check("quality near the target for every file", vm.filter { it.vmaf > 0 }.all { it.vmaf >= 60 }, vm.joinToString { "${it.name} ${f1(it.vmaf)}" })
         log("learned: " + Learn.summary())
         log("timings:" + Diag.report(ctx, "").lines().filter { it.contains("analyze") || it.contains("audio") || it.contains("encode.piece") }.joinToString(" ·"))
         log("speed: ${Diag.noteOf("speed.files")} · sound ${Diag.noteOf("audio.speed")}")
-        log("quality per file: ${Diag.noteOf("vmaf.files")}")
-        // 3.23: after the quality, one frame of every piece not measured yet; carries on where it stopped; a faulty piece is
-        // confirmed before the video is made again, and the original stays
-        run {
-            val it0 = Db.history().firstOrNull { it.name == "test_l.mp4" && it.outUri.isNotEmpty() }
-            if (it0 == null) { log("picture check skipped: no file in pieces"); return@run }
-            val si = Probe.read(ctx, Uri.parse(it0.uri)); val oi = Probe.read(ctx, Uri.parse(it0.outUri)); val pl = Planner.make(oi, null).copy(crop = null, hdr = "")
-            val starts = listOf(0L, 5_000_000L, 10_000_000L, 15_000_000L)
-            fun put(seen: Set<Int>) { Db.save(it0.copy(vmaf = -1.0)); Db.putQa(Db.Qa(it0.id, Quality.QaState(pl, starts, seen, "v91.50").enc(), si.path, oi.path, false)) }
-            Prefs.putString("spots_${it0.id}", ""); File(oi.path).copyTo(File(ctx.cacheDir, "good_l.mp4"), true)   // for the repair test below
-            val m0 = Diag.get("piece.match_confirm"); val f0 = Diag.get("pic.files")
-            // stopped after two pieces, then carried on
-            put(emptySet()); runBlocking { Quality.drain(gated = false, stop = { Quality.QaState.dec(Db.qaRows().first().plan).seen.size >= 2 }) { } }
-            val half = Db.qaRows().firstOrNull()?.let { Quality.QaState.dec(it.plan).seen }
-            runBlocking { Quality.drain(gated = false) { } }
-            val r = Db.get(it0.id)!!
-            check("picture check: stops, carries on, good pieces pass", half == setOf(0, 1) && Db.qaCount() == 0 && r.vmaf == 91.5 && Diag.get("pic.files") == f0 + 1 && Diag.get("piece.match_confirm") == m0 && Prefs.string("spots_${it0.id}", "").isNotEmpty(),
-                "half $half · vmaf ${r.vmaf} · confirmed ${Diag.get("piece.match_confirm") - m0} · spots ${Prefs.string("spots_${it0.id}", "")} · ${Diag.noteOf("piece.match")}")
-            // reads far off, but the measurement says it is fine: nothing is made again
-            put(setOf(0, 1)); Quality.testFarPiece = 2; Quality.testFarVmaf = 88.0; runBlocking { Quality.drain(gated = false) { } }
-            check("picture check: a wrong alarm is not made again", Db.get(it0.id)?.status == "done" && Db.queued().isEmpty(), Diag.noteOf("piece.match"))
-            put(setOf(0, 1)); Quality.testFarPiece = 2; Quality.testFarVmaf = 12.0; runBlocking { Quality.drain(gated = false) { } }
-            val q = Db.queued().firstOrNull { it.uri == it0.uri }
-            check("picture check: a faulty piece is made again, the original stays", q != null && Db.qaCount() == 0 && !Originals.isTrashed(ctx, Uri.parse(it0.uri)) && Prefs.string("ai_${it0.id}", "").contains("minute 0"),
-                "queued ${q != null} · ${Prefs.string("ai_${it0.id}", "")}")
-            q?.let { Db.delete(it.id) }
-        }
-        // 3.24: a finished file with one wrong piece (its original differs from 11 to 16 s, as the pieces lie) gets that piece only: found by the
-        // picture check, and by the quality measuring. Every frame, the sound and the name stay; the rest is not touched
-        for (viaVmaf in listOf(false, true)) try {
-            val good = File(ctx.cacheDir, "good_l.mp4").path; val name = if (viaVmaf) "fixv_mc.mp4" else "fixp_mc.mp4"
-            val alt = add("l_alt.mp4", if (viaVmaf) "fixv.mp4" else "fixp.mp4")
-            val cv = ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, name); put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4"); put(MediaStore.MediaColumns.RELATIVE_PATH, "Movies/MeConverter/") }
-            val outU = ctx.contentResolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), cv)!!
-            ctx.contentResolver.openOutputStream(outU)!!.use { o -> File(good).inputStream().use { it.copyTo(o) } }; Thread.sleep(2500)
-            val ai = Probe.read(ctx, alt); val oi = Probe.read(ctx, outU)
-            val pl = Planner.make(ai, null).copy(w = oi.dw, h = oi.dh, fps = null, crop = null, denoise = 0f, hdr = "", target = 0)
-            val way = com.goonightza.meconverter.engine.Fast.ways(pl.codec).first()
-            val id = Db.save(Item(mediaId = ai.mediaId, uri = alt.toString(), name = ai.name, relPath = ai.relPath, size = ai.size, durMs = ai.durMs, status = "done", fp = "fix$viaVmaf", outUri = outU.toString(), outSize = oi.size, vmaf = -1.0, outW = oi.dw, outH = oi.dh, ts = System.currentTimeMillis()))
-            val st = Quality.QaState(pl, listOf(0L, 6_000_000L, 11_000_000L, 16_000_000L), emptySet(), if (viaVmaf) "" else "v91.00", mapOf("w" to "${way.mime},${way.tuned}", "c" to "180,150,150,120", "kb" to "400"))
-            Db.putQa(Db.Qa(id, st.enc(), ai.path, oi.path, false))
-            val r0 = Diag.get("repair.done"); val pf0 = Diag.get("pic.files"); val t0 = System.currentTimeMillis()
-            runBlocking { Quality.drain(gated = false) { } }
-            val row = Db.get(id)!!; val ni = Probe.read(ctx, Uri.parse(row.outUri))
-            val vm = runBlocking { Ff.run(listOf("-hide_banner", "-nostdin", "-i", ni.path, "-i", ai.path, "-lavfi", "[0:v]scale=320:180,setpts=PTS-STARTPTS[a];[1:v]scale=320:180,setpts=PTS-STARTPTS[b];[a][b]libvmaf", "-f", "null", "-"), "test") }.vmaf ?: 0.0
-            val was = runBlocking { Ff.run(listOf("-hide_banner", "-nostdin", "-i", good, "-i", ai.path, "-lavfi", "[0:v]scale=320:180,setpts=PTS-STARTPTS[a];[1:v]scale=320:180,setpts=PTS-STARTPTS[b];[a][b]libvmaf", "-f", "null", "-"), "test") }.vmaf ?: 0.0
-            check("repair (${if (viaVmaf) "found by VMAF" else "found by the picture check"}): one piece, everything else stays", Diag.get("repair.done") == r0 + 1 && row.status == "done" && row.outUri != outU.toString() && Db.qaCount() == 0 && Db.queued().isEmpty() &&
-                frames(ni.path).substringBefore(' ') == frames(good).substringBefore(' ') && ni.aMime != null && kotlin.math.abs(ni.durMs - oi.durMs) < 100 && ni.name == name && vm > was + 5 && vm > 80 && !Originals.isTrashed(ctx, alt) && com.goonightza.meconverter.engine.Ai.of(id).contains("Repaired only"),
-                "${Diag.noteOf("repair")} · VMAF ${f1(was)} -> ${f1(vm)} · frames ${frames(ni.path)} of ${frames(good)} · ${ni.aMime} · ${ni.durMs} vs ${oi.durMs} ms · ${ni.name} · quality ${row.vmaf} · ${System.currentTimeMillis() - t0} ms · ${Diag.noteOf("pic.found")}")
-            val gone = try { ctx.contentResolver.openFileDescriptor(outU, "r")?.use { true } ?: false } catch (_: Throwable) { false }
-            check("repair: the file with the wrong piece is gone, no copy left", !gone)
-            check("repair: looked at once more to the end", Diag.get("pic.files") == pf0 + 1, "${Diag.get("pic.files") - pf0}")
-            Db.hide(listOf(id))
-        } catch (e: Throwable) { check("repair", false, e.toString()); Db.qaRows().forEach { Db.deleteQa(it.itemId) } }
         // sound left out of every file in Settings, kept for one file
         run { val i = Probe.read(ctx, add("c.mp4", "keep_c.mp4")); Prefs.set("muteAll", true); val O = com.goonightza.meconverter.engine.Opts(keepSound = true)
             val m = Planner.make(i, null).audio; val k = Planner.make(i, null, Over.dec(Over(O).enc()).o).audio; Prefs.set("muteAll", false)
@@ -802,44 +737,7 @@ class SmokeTest {
             val qf = (85..97).map { Planner.qf(it) }
             check("every quality number changes the size", qf.zipWithNext().all { (p, n) -> n > p * 1.05 } && kotlin.math.abs(Planner.qf(93) - 1) < 1e-9 && Prefs.quality == 92, "92: ${"%.2f".format(Locale.US, Planner.qf(92))} · 95: ${"%.2f".format(Locale.US, Planner.qf(95))} · default ${Prefs.quality}")
         }
-        check("long videos are also measured at a piece start", Diag.noteOf("vmaf.files").contains("piece start"), Diag.noteOf("vmaf.files").take(300))
 
-    }
-
-    /**
-     * 3.22: quality left to measure when the converter is gone. The file stays in the queue (not in History); a warm phone
-     * makes Android's job wait and come back; a cool one gets it measured without the converter; then it is in History.
-     */
-    private fun measureJobTest() {
-        val J = com.goonightza.meconverter.engine.MeasureJob
-        val it0 = Db.history().firstOrNull { it.name == "svc_c.mp4" && it.outUri.isNotEmpty() }
-        if (it0 == null) { check("measure job: a finished file to use", false); return }
-        try {
-            // the file as it is right after converting: made, its quality still to come
-            val inf = Probe.read(ctx, Uri.parse(it0.outUri))
-            val pl = com.goonightza.meconverter.engine.Planner.make(inf, null)
-            Db.save(it0.copy(vmaf = -1.0)); Db.putQa(Db.Qa(it0.id, com.goonightza.meconverter.engine.Planner.enc(pl) + "|0", inf.path, inf.path, false)); Jobs.tick++
-            check("measuring left: in the queue, not in History", Db.qaItems().any { it.id == it0.id } && Db.finished().none { it.id == it0.id })
-            log("hot: " + sh("cmd thermalservice override-status 2").trim()); Thread.sleep(1000)
-            val warm = Quality.hotNow(); log("hot now: $warm")
-            J.on = true; J.ensure(ctx)
-            fun runJob() = sh("cmd jobscheduler run -f ${ctx.packageName} 7302").trim()
-            val w0 = Diag.get("measurejob.warm")
-            log("job: " + runJob()); var w = 0; while (w < 30 && Diag.get("measurejob.warm") == w0) { Thread.sleep(500); w++ }
-            check("hot phone: the job waits", !warm || (Diag.get("measurejob.warm") > w0 && Db.qaCount() > 0), "warm $warm · looks ${Diag.get("measurejob.warm") - w0} · left ${Db.qaCount()}")
-            tap("Queue"); Thread.sleep(800); shot("11_queue_measuring")
-            check("queue shows the file being checked", rule.onAllNodesWithText("Quality check", substring = true).fetchSemanticsNodes().isNotEmpty())
-            // 3.25: a merely warm phone is good enough
-            log("warm: " + sh("cmd thermalservice override-status 1").trim()); Thread.sleep(1500)
-            // asked for again by itself after the warm look
-            val js = ctx.getSystemService(android.app.job.JobScheduler::class.java)
-            check("the job is asked for again", js.getPendingJob(7302) != null)
-            log("job: " + runJob()); w = 0; while (w < 120 && Db.qaCount() > 0) { Thread.sleep(1000); w++ }
-            val r = Db.get(it0.id)
-            check("measured by the job on a warm phone, without the converter", Db.qaCount() == 0 && (r?.vmaf ?: 0.0) > 0 && !Jobs.running, "vmaf ${r?.vmaf} after ${w}s · runs ${Diag.get("measurejob.run")}")
-            check("then in History", Db.finished().any { it.id == it0.id })
-        } catch (e: Throwable) { check("measure job", false, e.toString()) }
-        finally { sh("cmd thermalservice reset"); J.on = false; Db.deleteQa(it0.id); Db.save(it0); Jobs.tick++ }
     }
 
     /** The queue service, share, new videos, screens, restore, full-screen compare, settings, a video of another app. */
@@ -860,12 +758,11 @@ class SmokeTest {
         while (waited < 900) { Thread.sleep(2000); waited += 2; if (!Jobs.running && waited > 6) break }
         val rows = (svc + su).map { Db.byUri(it.toString()) }
         check("service converted all 5", rows.all { it?.status == "done" }, rows.joinToString { "${it?.name} ${it?.status} ${it?.reason}" } + " · ${waited}s")
-        check("each run is remembered", rows.all { it != null && com.goonightza.meconverter.engine.Runs.of(it.fp).lastOrNull()?.let { x -> x.kbps > 0 && x.size == it.outSize } == true }, rows.joinToString { "${it?.name} ${com.goonightza.meconverter.engine.Runs.of(it?.fp ?: "").map { x -> "${x.kbps} kbps ${x.size}" }}" })
-        check("service measured their quality", rows.all { (it?.vmaf ?: 0.0) > 0 }, rows.joinToString { f1(it?.vmaf ?: 0.0) })
+        check("made is done: the service ends with the last file, nothing waits", !Jobs.running && Db.qaCount() == 0 && Jobs.qaId == 0L && rows.all { it != null && it.vmaf != -1.0 }, rows.joinToString { f1(it?.vmaf ?: 0.0) })
         log("two at once: ${Diag.noteOf("parallel")} · x1 n=${Prefs.int("x1_n", 0)} x2 n=${Prefs.int("x2_n", 0)} · decided ${Prefs.int("par", 0)}")
         check("share notice posted", Diag.get("share.ready") > sh0)
         var tw = 0; while (tw < 40 && !Originals.isTrashed(ctx, svc[0])) { Thread.sleep(1000); tw++ }
-        check("original moved to the trash after checks and quality", Originals.isTrashed(ctx, svc[0]), "after ${tw}s · row ${Db.byUri(svc[0].toString())?.origTrashed}")
+        check("original moved to the trash after every piece was seen", Originals.isTrashed(ctx, svc[0]), "after ${tw}s · row ${Db.byUri(svc[0].toString())?.origTrashed}")
         // back in the app: the shared file's share sheet opens, then is closed
         // the test drives the screen's clock: let it run so the app can react to the finished file
         var sw0 = 0; while (sw0 < 10 && Diag.get("share.sheet") == sheet0) { rule.waitForIdle(); Thread.sleep(500); sw0++ }
@@ -939,6 +836,9 @@ class SmokeTest {
             tap("Replace the original"); shot("08a_compare_replace")
             check("compare: replacing says what happens", rule.onAllNodesWithText("Replace · original to the trash").fetchSemanticsNodes().isNotEmpty())
             tap("For good · no undo"); check("compare: deleting for good says so", rule.onAllNodesWithText("Replace · delete original for good").fetchSemanticsNodes().isNotEmpty())
+            // 3.28: measured only when asked for
+            tap("Measure quality"); var mw = 0; while (mw++ < 120 && (Db.byUri(svc[0].toString())?.vmaf ?: 0.0) <= 0) { rule.mainClock.advanceTimeBy(300); Thread.sleep(500) }; Jobs.tick++; rule.waitForIdle(); Thread.sleep(500); shot("08d_measured")
+            check("compare: the button measures the quality", (Db.byUri(svc[0].toString())?.vmaf ?: 0.0) > 40, "${Db.byUri(svc[0].toString())?.vmaf} · ${Diag.noteOf("measure")}")
             tap("Play and compare full screen"); var pw = 0
             // 3.23: plays by itself
             while (pw < 40 && Diag.get("compare.playing") == pl0) { rule.mainClock.advanceTimeBy(300); rule.waitForIdle(); Thread.sleep(300); pw++ }
@@ -951,7 +851,6 @@ class SmokeTest {
             rule.onAllNodesWithContentDescription("Close").onLast().performClick(); rule.waitForIdle(); Thread.sleep(800)
             tap("Keep both"); tap("Done")
             check("compare: keep both changes nothing", !Originals.isTrashed(ctx, svc[0]) && Db.byUri(svc[0].toString())?.origTrashed == 0) } catch (e: Throwable) { check("compare screen", false, e.toString()) }
-        measureJobTest()
         tap("Settings"); shot("09_settings")
         // the resolution chips wrap instead of squeezing the last one ("Keep" must lie flat)
         try { val k = rule.onAllNodesWithText("Keep").onLast(); k.performScrollTo(); rule.waitForIdle(); shot("09b_settings_chips")
