@@ -222,6 +222,8 @@ class SmokeTest {
             check("no good short clip was called broken", Diag.get("piece.bad") == 0 && Diag.get("look.faulty") == 0, "looks ${Diag.get("look.each")} · faulty ${Diag.get("look.faulty")} · ${Diag.noteOf("piece.bad")} · ${Diag.noteOf("look.why")}") }
         if (want("pieces")) piecesSection()
         if (want("care")) careSection()
+        if (only != null && "diag" in only!!) { val (o, id) = convert("mdk.mp4", "?"); if (o.status == "done") File(Probe.read(ctx, Uri.parse(o.outUri)).path).copyTo(File(out, "mdk_made.mp4"), true)
+            log("diag: ${Db.get(id)?.reason} · ${Diag.noteOf("look.seen")} · ${Diag.noteOf("look.why")} · ${Diag.noteOf("speed.files")} · ${Diag.noteOf("encoder")}") }
         if (want("quality")) qualitySection()
         if (want("match")) matchSection()
         // one section stopping short must not hide what the next one would show
