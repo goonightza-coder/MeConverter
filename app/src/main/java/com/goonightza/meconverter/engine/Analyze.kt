@@ -116,7 +116,7 @@ object Analyze {
 
     /**
      * Pictures read by FFmpeg as brightness (0 to 255), all in one go (one process, one start): of every point of [times] its
-     * keyframe and the two frames after it, small, and of the middle one also the keyframe at full size for noise and detail
+     * keyframe and the two frames after it, small, and of three of them also the keyframe at full size for noise and detail
      * ([dw] x [dh] of its middle). FFmpeg is the first reader since 3.33: Android's hung or gave nothing for two files in
      * three on the OnePlus 10T, and what FFmpeg read instead was only brightness and bars, so nearly every video counted as
      * "general" without its motion being measured.
@@ -125,7 +125,7 @@ object Analyze {
         val big = minOf(info.w, info.h) > 1200; val iw = (if (big) info.dw / 2 else info.dw) / 2 * 2; val ih = (if (big) info.dh / 2 else info.dh) / 2 * 2
         val dw = minOf(768, iw) / 2 * 2; val dh = minOf(768, ih) / 2 * 2; val wantD = dw >= 32 && dh >= 32
         val dir = com.goonightza.meconverter.core.appCtx.cacheDir; val tag = names.incrementAndGet()
-        val outs = times.indices.map { File(dir, "ana_${tag}_$it.mov") }; val det = File(dir, "ana_${tag}_d.mov"); val mid = times.size / 2
+        val outs = times.indices.map { File(dir, "ana_${tag}_$it.mov") }; val dt = listOf(times.size / 2, times.size / 4, times.size * 3 / 4).distinct().filter { it in times.indices }; val dets = dt.map { File(dir, "ana_${tag}_d$it.mov") }
         fun read(f: File, w: Int, h: Int, n: Int): List<IntArray> { if (f.length() < 100) return emptyList()
             val (at, len) = try { Align.mdat(f) } catch (_: Throwable) { null } ?: return emptyList(); val one = w * h * 3; val k = (len / one).toInt().coerceAtMost(n); if (k < 1) return emptyList()
             val b = ByteArray(k * one); java.io.RandomAccessFile(f, "r").use { it.seek(at); it.readFully(b) }
@@ -135,13 +135,18 @@ object Analyze {
             for (t in times) a += listOf("-noaccurate_seek", "-threads", "1", "-ss", String.format(Locale.US, "%.3f", t / 1e6), "-i", info.path)
             fun to(k: Int, n: Int, vf: String, f: File) { a += listOf("-map", "$k:v:0", "-frames:v", "$n", "-fps_mode", "passthrough", "-vf", "$vf,format=gray,format=rgb24", "-c:v", "rawvideo", "-f", "mov", f.path) }
             for (k in times.indices) to(k, 3, "scale=$sw:$sh:flags=bilinear", outs[k])
-            if (wantD) to(mid, 1, (if (big) "scale=$iw:$ih:flags=bilinear," else "") + "crop=$dw:$dh", det)
+            if (wantD) dt.forEachIndexed { x, k -> to(k, 1, (if (big) "scale=$iw:$ih:flags=bilinear," else "") + "crop=$dw:$dh", dets[x]) }
             // (whatever was written counts, also when one point failed)
             Ff.run(a, "analyze")
             for (k in times.indices) { val l = read(outs[k], sw, sh, 3); val p = l.firstOrNull() ?: continue
                 got.add(Sample(times[k], p.average(), sw, sh, bars(p, sw, sh), if (l.size == 3) shift(p, l[2], sw, sh).third else null)) }
-            return if (!wantD) null else read(det, dw, dh, 1).firstOrNull()?.let { p -> doubleArrayOf(noise(p, dw, dh) * (if (big) 1.8 else 1.0), flatShare(p, dw, dh), detail(p, dw, dh)) }
-        } finally { outs.forEach { it.delete() }; det.delete() }
+            if (!wantD) return null
+            // three places: the sharpest says how much detail the video holds (one blurred or fading picture made it look enlarged
+            // from a smaller one, and it would have been made smaller); noise and flat areas by the middle value
+            val l = dets.mapNotNull { read(it, dw, dh, 1).firstOrNull() }.map { p -> doubleArrayOf(noise(p, dw, dh) * (if (big) 1.8 else 1.0), flatShare(p, dw, dh), detail(p, dw, dh)) }
+            fun mid(k: Int) = l.map { it[k] }.sorted()[(l.size - 1) / 2]
+            return if (l.isEmpty()) null else doubleArrayOf(mid(0), mid(1), l.maxOf { it[2] })
+        } finally { outs.forEach { it.delete() }; dets.forEach { it.delete() } }
     }
 
     /**
@@ -227,8 +232,10 @@ object Analyze {
             val top = all.minOf { it.bars[0] }; val bot = all.minOf { it.bars[1] }; val lf = all.minOf { it.bars[2] }; val rt = all.minOf { it.bars[3] }
             if ((top + bot > fh * 0.04 || lf + rt > fw * 0.04) && top + bot < fh / 2 && lf + rt < fw / 2) {
                 val sx = info.dw.toDouble() / fw; val sy = info.dh.toDouble() / fh
-                val x = ((lf + 1) * sx).toInt() and 1.inv(); val y = ((top + 1) * sy).toInt() and 1.inv()
-                val w = ((info.dw - x - (rt + 1) * sx).toInt()) and 1.inv(); val h = ((info.dh - y - (bot + 1) * sy).toInt()) and 1.inv()
+                // (3.33: only where there is a bar: a film with bars above and below lost a strip of picture at both sides too)
+                fun edge(n: Int, s: Double) = if (n == 0) 0.0 else (n + 1) * s
+                val x = edge(lf, sx).toInt() and 1.inv(); val y = edge(top, sy).toInt() and 1.inv()
+                val w = ((info.dw - x - edge(rt, sx)).toInt()) and 1.inv(); val h = ((info.dh - y - edge(bot, sy)).toInt()) and 1.inv()
                 if (w > 64 && h > 64) crop = Crop(x, y, w, h)
             }
         }

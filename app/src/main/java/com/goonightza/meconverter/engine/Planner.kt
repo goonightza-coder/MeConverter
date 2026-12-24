@@ -68,7 +68,7 @@ data class Plan(
 )
 
 object Planner {
-    /** Fewer frames for calm videos (off in the emulator test's frame-count checks). */
+    /** Fewer frames for parts where a screen recording stands perfectly still (off in the emulator test's frame-count checks). */
     @Volatile var calmFps = true
     private fun even(x: Double) = (x.roundToInt() / 2 * 2).coerceAtLeast(2)
 
@@ -100,13 +100,8 @@ object Planner {
         var tShort = if (o.res) minOf(short, maxShort, eff.coerceAtLeast(480)) else short
         // frame rate: 30 is enough unless the picture moves fast; slow-motion (100+ fps) is kept as filmed
         var outFps: Float? = if (o.fps && info.fps > 32f && info.fps < 100f && kind != "action") 30f else null
-        // calm videos need fewer frames: a still screen recording half its rate (30 → 15), a calm talk 24 fps. Only when
-        // motion was really measured at every sample (not guessed), and never for slow-motion
-        if (calmFps && o.fps && feat != null && feat.samples.size >= 2 && info.fps < 100f) {
-            val mx = feat.samples.maxOf { it.second }; val fr = outFps ?: info.fps
-            if (kind == "screen" && mx < 1.5 && fr >= 24f) outFps = fr / 2
-            else if (kind == "talk" && mx < 2.0 && fr in 28f..31f) outFps = 24f
-        }
+        // (3.33: calm videos are no longer made with fewer frames than that, 15 or 24 a second: it was decided from a few places of
+        // the video, saved next to nothing, since frames that hardly change cost hardly any bits, and slow movement stuttered)
         val target0 = q.toDouble()
         val qf = qf(q)
         // sound

@@ -22,7 +22,7 @@ object Look {
      * faulty). Null for short pieces (their start, a keyframe, is used) or without keyframe times.
      */
     fun pickRel(lenMs: Long, startUs: Long, keysUs: LongArray, gopMs: Long): Long? {
-        val afterMs = 250L
+        val afterMs = testAfterMs
         if (lenMs < 20_000 || keysUs.isEmpty() || gopMs <= 0) return null
         val lo = lenMs / 4; val hi = lenMs * 3 / 4; val mid = lenMs / 2
         var at = java.util.Arrays.binarySearch(keysUs, startUs + lo * 1000).let { if (it < 0) -it - 1 else it }
@@ -35,6 +35,8 @@ object Look {
         return best
     }
 
+    /** Emulator test only: how long after the keyframe (3.32 used 1250). */
+    @Volatile var testAfterMs = 250L
     /** How far before a moment the original is read when a piece is about to be called faulty: over one keyframe at least. */
     private const val RUN_UP = 12_000L
     /**

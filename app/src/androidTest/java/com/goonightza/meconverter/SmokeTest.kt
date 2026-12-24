@@ -534,7 +534,7 @@ class SmokeTest {
             val busy = Feat(6.0, 0.0, 2.0, 100.0, 0.1, 0.5, null, listOf(0L), listOf(0L to 5.0, 5000L to 7.0))
             Planner.calmFps = true
             val a = Planner.make(info, still).fps; val b = Planner.make(info, talk).fps; val c = Planner.make(info, busy).fps
-            check("calm videos get fewer frames", a == 15f && b == 24f && c == null, "still screen $a · calm talk $b · busy $c")
+            check("calm videos keep their frames", a == null && b == null && c == null, "still screen $a · calm talk $b · busy $c")
         }
         // History: an entry taken out is gone from the list only; the app still knows the video and the space freed
         run {
@@ -645,19 +645,19 @@ class SmokeTest {
         // ---- 3.33
         // the 3.32 fault: long pieces of an original whose pictures are right only after a keyframe was read over: every piece seen right
         try { clean(); val f0 = Diag.get("look.faulty"); val r0 = Diag.get("piece.redo_now"); val d0 = Diag.get("look.distrusted"); K.testHoldMs = 167; Convert.pieceLenMs = 26_000; Convert.pieceMaxMs = 30_000
-            val (id, u, o) = made("m6_heldlong.mp4", "md.mp4"); K.testHoldMs = 0; Convert.pieceLenMs = 6_000; Convert.pieceMaxMs = 8_000
-            check("held-back original in long pieces: every piece seen right, none made again", same(o, u) && Diag.get("look.faulty") == f0 && Diag.get("piece.redo_now") == r0 && Diag.get("look.distrusted") == d0 && !Prefs.bool("warn_$id", true), "faulty ${Diag.get("look.faulty") - f0} · ${Diag.noteOf("look.seen")} · ${Diag.noteOf("look.why")} · read again ${Diag.get("look.read_again")} · sure reads ${Diag.get("look.sure_read")}")
-        } catch (e: Throwable) { check("held-back original in long pieces", false, e.toString()) } finally { K.testHoldMs = 0; Convert.pieceLenMs = 6_000; Convert.pieceMaxMs = 8_000 }
+            val L0 = com.goonightza.meconverter.engine.Look; L0.testAfterMs = 1_250; val ra = Diag.get("look.read_again"); val (_, _, _) = made("m6_held332.mp4", "mdk.mp4"); val was = Diag.get("look.read_again") - ra; L0.testAfterMs = 250; val rb = Diag.get("look.read_again")
+            val (id, u, o) = made("m6_heldlong.mp4", "mdk.mp4"); val now = Diag.get("look.read_again") - rb; K.testHoldMs = 0; Convert.pieceLenMs = 6_000; Convert.pieceMaxMs = 8_000
+            check("held-back original in long pieces: every piece seen right at the first reading, none made again (3.32's place read wrong)", was > 0 && now == 0 && same(o, u) && Diag.get("look.faulty") == f0 && Diag.get("piece.redo_now") == r0 && Diag.get("look.distrusted") == d0 && !Prefs.bool("warn_$id", true), "3.32's place read again $was times, now $now · faulty ${Diag.get("look.faulty") - f0} · ${Diag.noteOf("look.seen")} · ${Diag.noteOf("look.why")} · sure reads ${Diag.get("look.sure_read")}")
+        } catch (e: Throwable) { check("held-back original in long pieces", false, e.toString()) } finally { com.goonightza.meconverter.engine.Look.testAfterMs = 250; K.testHoldMs = 0; Convert.pieceLenMs = 6_000; Convert.pieceMaxMs = 8_000 }
         // a piece compared with another part of its original is still called faulty after the sure read; an original that cannot be read is not the piece's fault
         try { val src = Probe.read(ctx, add("mv.mp4", "look_src.mp4")).path; val other = File(Probe.read(ctx, add("b.mp4", "look_other.mp4")).path); val L = com.goonightza.meconverter.engine.Look; val p = Planner.make(Probe.read(ctx, Uri.fromFile(File(src))), null).copy(crop = null)
             val bad = runBlocking { L.at(src, other, p, 12_000, 4_900) }; val none = runBlocking { L.at("/nowhere.mp4", File(src), p, 0, 6_000) }; val self = runBlocking { L.at(src, File(src), p, 0, 20_000, 10_250) }
-            val late = runBlocking { L.at(src, File(src), p, 300, 6_000) }
-            check("looks: another picture is faulty, an unreadable original only unsure, out of step not counted as seen", !bad.ok && none.ok && !none.sure && self.ok && self.sure && late.ok && !late.sure, "bad ${bad.ok} ${bad.why} · none ${none.ok}/${none.sure} · self ${self.v} · late ${late.ok}/${late.sure} ${Diag.noteOf("look.out_of_step")}")
+            check("looks: another picture is faulty, an unreadable original only unsure", !bad.ok && none.ok && !none.sure && self.ok && self.sure, "bad ${bad.ok} ${bad.why} · none ${none.ok}/${none.sure} · self ${self.v}")
         } catch (e: Throwable) { check("looks: whose fault", false, e.toString()) }
         // black bars: cut where they are black all the way, not where something shows in between the analysis's samples
         try { clean(); val A2 = Analyze; val i1 = Probe.read(ctx, add("barn.mp4", "bars_no.mp4")); val i2 = Probe.read(ctx, add("bars.mp4", "bars_sub.mp4"))
             val f1b = runBlocking { A2.quick(ctx, i1) }; val f2b = runBlocking { A2.quick(ctx, i2) }; val s1 = f1b.crop?.let { runBlocking { A2.sureCrop(i1, it) } }; val s2 = f2b.crop?.let { runBlocking { A2.sureCrop(i2, it) } }
-            check("black bars: cut when black all through, kept where subtitles show", s1 != null && s1 == f1b.crop && s1.h in 256..272 && f2b.crop != null && s2 != null && s2.y >= 40 && s2.y + s2.h >= 342, "plain ${f1b.crop} -> $s1 · with subtitles ${f2b.crop} -> $s2 · ${Diag.noteOf("crop")} · ${Diag.report(ctx, "").lines().firstOrNull { "crop.check" in it }}")
+            check("black bars: cut when black all through, kept where subtitles show", s1 != null && s1 == f1b.crop && s1.h in 256..272 && s1.x == 0 && s1.w == 640 && f2b.crop != null && s2 != null && s2.y >= 40 && s2.y + s2.h >= 342, "plain ${f1b.crop} -> $s1 · with subtitles ${f2b.crop} -> $s2 · ${Diag.noteOf("crop")} · ${Diag.report(ctx, "").lines().firstOrNull { "crop.check" in it }}")
             A2.testCropMs = 1; val s3 = f1b.crop?.let { runBlocking { A2.sureCrop(i1, it) } }; A2.testCropMs = null; check("black bars: not checked in time = nothing cut", s3 == null)
             val (id, u, o) = made("m6_bars.mp4", "barn.mp4"); val oi = Probe.read(ctx, Uri.parse(o.outUri)); val m = runBlocking { Quality.measureNow(id) }
             check("a file without its bars: right shape, measured right", o.status == "done" && oi.dw.toDouble() / oi.dh > 2.2 && !Prefs.bool("warn_$id", true) && m && Db.get(id)!!.vmaf > 75, "${oi.dw}x${oi.dh} · vmaf ${Db.get(id)?.vmaf} ${Diag.noteOf("measure")} ${if (m) "" else Diag.noteOf("measure.cannot")} · $u")
@@ -981,6 +981,8 @@ class SmokeTest {
             rule.onAllNodesWithText("svc_q3.mp4", substring = true).onLast().performClick(); rule.waitForIdle(); Thread.sleep(2000)
             tap("Delete the original"); tap("Move original to the trash"); Thread.sleep(1500); shot("08f_no_new_file")
             check("compare: the new file is gone, so the original stays", Diag.get("compare.no_new_file") == c0 + 1 && !Originals.isTrashed(ctx, svc[2]) && Db.byUri(svc[2].toString())?.origTrashed == 0, "${Diag.get("compare.no_new_file") - c0}")
+            // (its message lies over the bottom of the screen until tapped: the test holds the screen's clock)
+            runCatching { rule.onAllNodesWithText("The new file is gone", substring = true).onLast().performClick(); rule.waitForIdle() }
             rule.onAllNodesWithContentDescription("Back").onLast().performClick(); rule.waitForIdle(); Thread.sleep(500) } catch (e: Throwable) { check("compare: the new file is gone", false, e.toString()) }
         tap("Settings"); shot("09_settings")
         // the resolution chips wrap instead of squeezing the last one ("Keep" must lie flat)

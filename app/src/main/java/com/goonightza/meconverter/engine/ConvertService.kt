@@ -265,8 +265,10 @@ class ConvertService : Service() {
             // one file at a time (3.5, the user's choice): a long video then always gets two pieces at once, which is
             // what makes it fast (3.4 on the OnePlus 10T: 8.8x next to another file, 12–15x alone)
             while (true) {
-                gate(0)
                 if (now?.isActive == true) {
+                    // (3.33: the file being made does its own waiting before every piece. This loop asked too, twice a second, and
+                    // wiped out what it was waiting for: the screen hardly ever said that the storage was full)
+                    fgsTick(); if (Jobs.paused) lastMove = System.currentTimeMillis()
                     // 3.33: a file that has not moved for half an hour, with nothing to wait for, is left and the next one starts
                     if (!Jobs.paused && Jobs.waiting.isEmpty() && System.currentTimeMillis() - lastMove > stuckMost) {
                         Diag.count("queue.stuck"); Diag.note("queue.stuck", "${Jobs.stage} ${(Jobs.stagePct * 100).toInt()}% ${Diag.noteOf("speed.files").take(80)}"); now?.cancel()
@@ -274,6 +276,7 @@ class ConvertService : Service() {
                         Db.get(nowId)?.takeIf { it.status != "done" }?.let { Work.drop(this, it.id); Db.save(it.copy(status = "failed", reason = t("ไฟล์นี้ค้างนานเกินไป จึงข้ามไว้ · ต้นฉบับยังอยู่", "This file stood still for too long and was left · the original is untouched"), ts = System.currentTimeMillis())); Jobs.failedThisRun++ }
                         files.remove(nowId); now = null; Jobs.slots.forEach { it.clear() }; Jobs.finishing = false; Jobs.tick++; continue }
                     delay(400); continue }
+                gate(0)
                 val next = Db.nextQueued() ?: break   // 3.28: the last file is made = everything is done, nothing comes after it
                 // a warm phone cools down between files, so the chip runs at full speed again. 3.33: for a seventh of the time worked
                 // since the last rest, a minute at most (it was up to a minute after every file, however short: many short clips

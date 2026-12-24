@@ -375,7 +375,8 @@ object Convert {
             val small = maxOf(800L, keyMed / 100)
             rows.forEach { (k, sz, _) -> all[k]++; if (sz < small) tiny[k]++ }
             val out = (b.indices).map { k -> val share = if (all[k] > 0) tiny[k].toDouble() / all[k] else 0.0
-                when { all[k] < 20 -> null; share >= 0.9 -> 5f; share >= 0.7 -> 10f; else -> null } }
+                // (3.33: only when it stands still all along; a tenth of its frames moving at 5 a second stuttered)
+                when { all[k] < 20 -> null; share >= 0.985 -> 10f; else -> null } }
             Diag.note("static.pieces", out.joinToString(",") { it?.toInt()?.toString() ?: "-" })
             out
         } catch (_: Throwable) { none } finally { ex.release() }
