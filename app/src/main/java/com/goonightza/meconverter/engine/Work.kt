@@ -72,7 +72,7 @@ object Originals {
 
     /**
      * 3.29: may this file's original go? "" = yes, else why not: "low" (measured clearly below the target), "sound" (not as
-     * in the original), "hdr" / "path" (its pictures cannot be compared), "doubt" (the check could not be trusted) or "pics"
+     * in the original), "hdr" / "path" (its pictures cannot be compared), "doubt" (the check could not be trusted), "tracks" (subtitles or a second sound the new file lacks) or "pics"
      * (not every part was looked at). One rule for the app's own deleting, Manage space and what History says.
      */
     fun why(it: Item): String = when {
@@ -85,7 +85,7 @@ object Originals {
     fun whyText(it: Item): String = when (why(it)) { "" -> ""
         "low" -> t("คุณภาพบางช่วงต่ำ", "quality low in places"); "sound" -> t("เสียงไม่ตรงต้นฉบับ", "sound differs from the original")
         "hdr" -> t("HDR ตรวจภาพไม่ได้", "HDR cannot be compared"); "path" -> t("อ่านต้นฉบับเพื่อตรวจไม่ได้", "original not readable for the check")
-        "doubt" -> t("ผลตรวจไม่น่าเชื่อ", "check not trustworthy"); else -> t("ตรวจภาพไม่ครบ", "not every part was checked") }
+        "doubt" -> t("ผลตรวจไม่น่าเชื่อ", "check not trustworthy"); "tracks" -> t("ต้นฉบับมีคำบรรยายหรือเสียงมากกว่าหนึ่งชุด", "the original has subtitles or more than one sound track"); else -> t("ตรวจภาพไม่ครบ", "not every part was checked") }
 
     /** After a file is done: does its original go now? Only when it was asked for and everything was seen to be right. */
     fun wanted(it: Item) = Over.dec(it.over).dest() >= Dest.REPLACE_TRASH && it.mediaId > 0 && it.origTrashed == 0 && it.status == "done" && it.vmaf != -1.0 && why(it).isEmpty()
@@ -106,7 +106,6 @@ object Originals {
         ctx.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), args, null)?.use { !it.moveToFirst() } ?: true
     } catch (_: SecurityException) { false } catch (_: Throwable) { false }
 
-    /** The original is gone: the new file takes its name (same folder; .mp4). State 4. */
     /** The new file takes the original's name (when the original is out of the way). */
     private fun takeName(ctx: Context, it: Item): Boolean {
         if (Over.dec(it.over).dest() < Dest.REPLACE_TRASH || it.outUri.isEmpty()) return false
@@ -160,24 +159,41 @@ object Originals {
         for (it in Db.replacePending()) if (isGone(ctx, Uri.parse(it.uri))) finishReplace(ctx, it)
     }
 
-    /** From the service: only possible without a dialog (Media management). Tries a direct update, then Android's request. */
-    fun trySilent(ctx: Context) {
+    // ---- 3.33: originals can go while nobody is looking
+    /** May this app change this video by itself (its own file, or allowed when the queue was started)? */
+    fun mayTouch(ctx: Context, u: Uri): Boolean = (try { ctx.contentResolver.query(u, arrayOf(MediaStore.MediaColumns.OWNER_PACKAGE_NAME), null, null, null)?.use { it.moveToFirst() && it.getString(0) == ctx.packageName } == true } catch (_: Throwable) { false }) || ctx.checkUriPermission(u, android.os.Process.myPid(), android.os.Process.myUid(), android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    /**
+     * Android's one question before the queue starts: "allow MeConverter to change these videos?", for the originals that are
+     * to be replaced. Other apps' videos could only be moved or deleted while this app was open on the screen: a night of
+     * converting left every original where it was until morning, and the phone ran out of room. null = nothing to ask.
+     */
+    fun allowRequest(ctx: Context): android.app.PendingIntent? { if (Build.VERSION.SDK_INT < 30) return null
+        val l = Db.queued().filter { it.mediaId > 0 && Over.dec(it.over).dest() >= Dest.REPLACE_TRASH }.map { Uri.parse(it.uri) }.distinct().filter { !mayTouch(ctx, it) }.take(2000)
+        if (l.isEmpty()) return null
+        return try { Diag.count("allow.asked", l.size); MediaStore.createWriteRequest(ctx.contentResolver, l) }
+        catch (e: Throwable) {   // one that is gone meanwhile spoils the whole list: only those still there
+            try { val there = l.filter { u -> ctx.contentResolver.query(u, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.moveToFirst() } == true }; if (there.isEmpty()) null else MediaStore.createWriteRequest(ctx.contentResolver, there) }
+            catch (e2: Throwable) { CrashLog.record(e2, "allow.request"); null } } }
+    fun report(ctx: Context): String = try { val l = Db.queued().filter { it.mediaId > 0 }; "media management ${canSilent(ctx)} · allowed ${l.count { mayTouch(ctx, Uri.parse(it.uri)) }} of ${l.size} waiting" } catch (_: Throwable) { "?" }
+
+    /** From the service: what this app may do without a dialog, screen off or not. The rest waits until the app is opened. */
+    @Synchronized fun trySilent(ctx: Context) {
         if (Build.VERSION.SDK_INT < 30) return
-        // delete for good (replace setting). Files this app may delete itself go now; for other apps' files Android needs
+        // delete for good (replace setting). Files this app may delete itself go now; for the others Android needs
         // its request started from the open app (no dialog with Media management), like the trash.
         val del = sure(ctx, Db.replacePending())
         if (del.isNotEmpty()) {
             for (it in del) try { if (ctx.contentResolver.delete(Uri.parse(it.uri), null, null) > 0) Diag.count("delete.direct") } catch (_: SecurityException) { Diag.count("delete.needs_app") } catch (e: Throwable) { CrashLog.record(e, "delete.direct") }
             refresh(ctx)
         }
-        if (!canSilent(ctx)) return
         val list = sure(ctx, Db.trashPending()); if (list.isEmpty()) return
         val uris = list.map { Uri.parse(it.uri) }
         try {
-            for (u in uris) try { ctx.contentResolver.update(u, ContentValues().apply { put(MediaStore.MediaColumns.IS_TRASHED, 1) }, null, null) } catch (_: SecurityException) {}
-            if (uris.any { !isTrashed(ctx, it) }) MediaStore.createTrashRequest(ctx.contentResolver, uris.filter { !isTrashed(ctx, it) }, true).send()
+            for (u in uris) try { if (ctx.contentResolver.update(u, ContentValues().apply { put(MediaStore.MediaColumns.IS_TRASHED, 1) }, null, null) > 0) Diag.count("trash.direct") } catch (_: SecurityException) { Diag.count("trash.needs_app") }
+            if (canSilent(ctx) && Jobs.visible && uris.any { !isTrashed(ctx, it) }) MediaStore.createTrashRequest(ctx.contentResolver, uris.filter { !isTrashed(ctx, it) }, true).send()
         } catch (e: Throwable) { CrashLog.record(e, "trash.silent"); Diag.count("trash.silent_fail") }
-        Thread.sleep(800)
+        if (uris.any { !isTrashed(ctx, it) }) Thread.sleep(800)
         refresh(ctx)
         Diag.count("trash.silent_done", Db.trashed().count { t -> list.any { it.id == t.id } })
     }

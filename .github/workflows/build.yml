@@ -49,9 +49,11 @@ jobs:
           gradle -q :app:dependencies --configuration releaseRuntimeClasspath > /tmp/deps.txt || true
           grep -iE "firebase|crashlytics|analytics|clearcut|play-services-measurement|datatransport" /tmp/deps.txt && echo "::warning::Possible telemetry dependency" || echo "No telemetry libraries"
       - name: Keystore
-        env: { KS: "${{ secrets.KEYSTORE_BASE64 }}" }
+        env: { KS: "${{ secrets.KEYSTORE_BASE64 }}", MSG: "${{ github.event.head_commit.message }}" }
         run: |
-          if [ -n "$KS" ]; then echo "$KS" | base64 -d > $RUNNER_TEMP/release.jks; echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> $GITHUB_ENV; else echo "::warning::No KEYSTORE_BASE64 secret: APK is signed with a temporary debug key"; fi
+          if [ -n "$KS" ]; then echo "$KS" | base64 -d > $RUNNER_TEMP/release.jks; echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> $GITHUB_ENV; else echo "::warning::No KEYSTORE_BASE64 secret: APK is signed with a temporary debug key"
+            # 3.33: never released with another key (the phone would refuse to install it over the app it has)
+            case "$MSG" in release*) echo "::error::release without the signing key"; exit 1;; esac; fi
       - name: Build
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}

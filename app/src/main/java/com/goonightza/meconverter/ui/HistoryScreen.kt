@@ -42,6 +42,7 @@ import com.goonightza.meconverter.core.t
 import com.goonightza.meconverter.engine.Jobs
 import com.goonightza.meconverter.core.launchSafe
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
@@ -163,9 +164,13 @@ fun HistoryScreen(act: Act) {
         dismissButton = { androidx.compose.material3.TextButton(onClick = { askClear = false }) { Txt(t("ยกเลิก", "Cancel"), 14, SUB) } })
 }
 
-private fun frame(ctx: android.content.Context, uri: Uri, atMs: Long): Bitmap? {
+/** (3.33: the very moment asked for: the nearest keyframes of the two files lay seconds apart, so two moments were compared.) */
+private fun frame(ctx: android.content.Context, uri: Uri, atMs: Long, cut: com.goonightza.meconverter.engine.Crop? = null, srcW: Int = 0): Bitmap? {
     val mr = MediaMetadataRetriever()
-    return try { mr.setDataSource(ctx, uri); mr.getScaledFrameAtTime(atMs * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 1080, 1080) }
+    return try { mr.setDataSource(ctx, uri); val b = mr.getScaledFrameAtTime(atMs * 1000, MediaMetadataRetriever.OPTION_CLOSEST, 1080, 1080) ?: mr.getScaledFrameAtTime(atMs * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 1080, 1080)
+        // black bars the new file no longer has
+        if (b == null || cut == null || srcW <= 0) b else { val k = b.width.toDouble() / srcW; val x = (cut.x * k).toInt().coerceIn(0, b.width - 2); val y = (cut.y * k).toInt().coerceIn(0, b.height - 2)
+            Bitmap.createBitmap(b, x, y, (cut.w * k).toInt().coerceIn(1, b.width - x), (cut.h * k).toInt().coerceIn(1, b.height - y)) } }
     catch (_: Throwable) { null } finally { try { mr.release() } catch (_: Throwable) {} }
 }
 
@@ -192,7 +197,7 @@ fun CompareScreen(id: Long, act: Act, onBack: () -> Unit) {
         val it = item ?: return@LaunchedEffect
         here = withContext(Dispatchers.IO) { it.origTrashed == 0 && try { ctx.contentResolver.openFileDescriptor(Uri.parse(it.uri), "r")?.use { true } ?: false } catch (_: Throwable) { false } }
         val at = it.durMs / 2
-        val fa = withContext(Dispatchers.IO) { if (it.origTrashed == 0) frame(ctx, Uri.parse(it.uri), at) else null }
+        val fa = withContext(Dispatchers.IO) { if (it.origTrashed == 0) frame(ctx, Uri.parse(it.uri), at, cropOf(it), it.srcW) else null }
         val fb = withContext(Dispatchers.IO) { if (it.outUri.isNotEmpty()) frame(ctx, Uri.parse(it.outUri), at) else null }
         if (fa != null) a = fa; if (fb != null) b = fb
     }
@@ -214,9 +219,13 @@ fun CompareScreen(id: Long, act: Act, onBack: () -> Unit) {
                 else -> t("ต้นฉบับไปแล้ว แต่ย้ายไฟล์ใหม่ไม่ได้ ไฟล์ใหม่ยังอยู่ที่โฟลเดอร์ MeConverter", "The original is gone, but the new file could not be moved; it is still in the MeConverter folder") }) }
         }
     }
-    fun run(cur: Item) { val rep = pick == 1; val forGood = good; val u = listOf(Uri.parse(cur.uri))
+    // 3.33: the new file is looked for right before its original goes: deleted in the gallery meanwhile, the original is the only copy
+    val scope = rememberCoroutineScope()
+    fun run(cur: Item) { val rep = pick == 1; val forGood = good; scope.launch { val u = listOf(Uri.parse(cur.uri))
+        if (!withContext(Dispatchers.IO) { Orig.newThere(ctx, Db.get(cur.id) ?: cur) }) { com.goonightza.meconverter.core.Diag.count("compare.no_new_file")
+            act.toast(t("ไม่พบไฟล์ใหม่ หรือไฟล์ถูกแก้ไข จึงไม่ลบต้นฉบับ", "The new file is gone or was changed, so the original stays")); return@launch }
         if (forGood) com.goonightza.meconverter.engine.Library.deleteRequest(ctx, u)?.let { pi -> act.ask(pi) { ok -> if (ok) apply(cur, rep, true) } }
-        else act.trash(u) { ok -> if (ok) apply(cur, rep, false) } }
+        else act.trash(u) { ok -> if (ok) apply(cur, rep, false) } } }
     Column(Modifier.fillMaxSize()) {
         Header(t("เทียบก่อน–หลัง", "Before / after"), it?.name, onBack)
         if (it == null) return@Column
@@ -322,14 +331,17 @@ fun RemoveDialog(items: List<Item>, act: Act, onDismiss: () -> Unit, onDone: () 
     var what by remember { mutableIntStateOf(0) }      // 0 new file, 1 original, 2 both
     var bin by remember { mutableStateOf(true) }        // to the trash (true) or for good
     // 3.10: a picture-only file's original can go too (said plainly below); one whose new file came out low stays
-    fun origOk(i: Item) = i.mediaId > 0 && i.origTrashed == 0 && i.uri.isNotEmpty() && (i.status != "done" ||
+    // 3.33: and one whose new file is no longer there (deleted in the gallery, changed): its original is the only copy
+    var gone by remember { mutableStateOf<Set<Long>?>(null) }
+    LaunchedEffect(items) { gone = withContext(Dispatchers.IO) { items.filter { it.status == "done" && !com.goonightza.meconverter.engine.Originals.newThere(ctx, it) }.map { it.id }.toSet() } }
+    fun origOk(i: Item) = i.id !in gone.orEmpty() && i.mediaId > 0 && i.origTrashed == 0 && i.uri.isNotEmpty() && (i.status != "done" ||
         !(i.vmaf > 0 && i.vmaf < com.goonightza.meconverter.engine.Over.dec(i.over).q() - 8))
     fun soundless(i: Item) = i.status == "done" && com.goonightza.meconverter.engine.Over.dec(i.over).o.mute
     val outs = items.filter { it.outUri.isNotEmpty() && (what == 0 || what == 2) }
     val origs = items.filter { origOk(it) && (what == 1 || what == 2) }
     val kept = if (what == 0) 0 else items.count { !origOk(it) && it.origTrashed == 0 && it.mediaId > 0 }
     // after this, no copy of the video is left on the phone
-    val lost = items.count { i -> val outGone = i.outUri.isEmpty() || i in outs; val origGone = i.origTrashed != 0 || i.mediaId <= 0 || i in origs
+    val lost = items.count { i -> val outGone = i.outUri.isEmpty() || i in outs || i.id in gone.orEmpty(); val origGone = i.origTrashed != 0 || i.mediaId <= 0 || i in origs
         outGone && origGone && (i in outs || i in origs) }
     fun close(ok: Boolean, apply: () -> Unit) { if (ok) com.goonightza.meconverter.core.appScope.launchSafe("remove.device") { apply(); Jobs.tick++ }; onDone(); onDismiss() }
     androidx.compose.material3.AlertDialog(onDismissRequest = onDismiss, containerColor = CARD,
@@ -348,14 +360,14 @@ fun RemoveDialog(items: List<Item>, act: Act, onDismiss: () -> Unit, onDone: () 
                 Txt(t("ลบอย่างไร", "How"), 13, SUB, FontWeight.SemiBold)
                 RadioRow(t("ย้ายไปถังขยะ", "To the trash"), t("กู้คืนได้ภายใน 30 วัน", "Can be restored for 30 days"), bin) { bin = true }
                 RadioRow(t("ลบถาวร", "Delete for good"), t("ได้พื้นที่คืนทันที · กู้คืนไม่ได้", "Space back now · no undo"), !bin, danger = true) { bin = false }
-                if (kept > 0) Txt(t("ต้นฉบับ $kept ไฟล์จะไม่ถูกลบ: ไฟล์ใหม่คุณภาพต่ำ ต้นฉบับเป็นที่เดียวที่ยังครบ",
-                    "$kept originals are kept: their new file came out low, so the original is the only full copy"), 12, MUT)
+                if (kept > 0) Txt(t("ต้นฉบับ $kept ไฟล์จะไม่ถูกลบ: ไฟล์ใหม่คุณภาพต่ำหรือไม่อยู่แล้ว ต้นฉบับเป็นที่เดียวที่ยังครบ",
+                    "$kept originals are kept: their new file came out low or is gone, so the original is the only full copy"), 12, MUT)
                 origs.count { soundless(it) }.let { n -> if (n > 0) Txt(t("⚠ ต้นฉบับ $n ไฟล์เป็นที่เดียวที่มีเสียง เสียงจะหายถาวร", "⚠ $n originals are the only copy of their sound: it will be gone for good"), 13, WARNINK, FontWeight.SemiBold) }
                 if (lost > 0) Txt(t("⚠ วิดีโอ $lost ไฟล์จะไม่เหลือในเครื่องเลย", "⚠ $lost videos will be gone from the phone completely"), 13, WARNINK, FontWeight.SemiBold)
                 if (outs.isEmpty() && origs.isEmpty()) Txt(t("ไม่มีไฟล์ที่ลบได้ในรายการที่เลือก", "Nothing in the selection can be deleted this way"), 12, MUT)
             }
         } },
-        confirmButton = { if (device && (outs.isNotEmpty() || origs.isNotEmpty())) androidx.compose.material3.TextButton(onClick = {
+        confirmButton = { if (device && gone != null && (outs.isNotEmpty() || origs.isNotEmpty())) androidx.compose.material3.TextButton(onClick = {
             val o = outs; val g = origs; val toBin = bin
             // 3.18: the app's own files go straight away (no system window: it hung on "Deleting videos…" on the
             // OnePlus 10T); originals still go through Android's window

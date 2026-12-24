@@ -62,7 +62,7 @@ object Fast {
     /** Ways to try, best first. A file that one way cannot make is tried the next way instead of being skipped. */
     fun ways(codec: String): List<Way> {
         val l = ArrayList<Way>()
-        val tunedOk = com.goonightza.meconverter.core.Prefs.bool("tunedOk", true)
+        val tunedOk = com.goonightza.meconverter.core.Chance.ok("tunedOk")
         fun add(m: String, tuned: Boolean) { if (Caps.encoder(m) != null && l.none { it.mime == m && it.tuned == tuned }) l.add(Way(m, tuned)) }
         if (tunedOk) add(codec, true); add(codec, false)
         if (codec == MimeTypes.VIDEO_AV1) { if (tunedOk) add(MimeTypes.VIDEO_H265, true); add(MimeTypes.VIDEO_H265, false) }

@@ -130,7 +130,7 @@ fun QueueScreen(act: Act) {
         text = { Txt(t("วิดีโอไม่ถูกลบ แค่เอาออกจากคิว", "No video is deleted, they only leave the queue") +
             (if (half.isNotEmpty()) t(" · มี ${half.size} ไฟล์ที่ทำค้างไว้ ส่วนที่ทำแล้วจะถูกทิ้ง", " · ${half.size} are partly done; that work is thrown away") else ""), 14, SUB) },
         confirmButton = { androidx.compose.material3.TextButton(onClick = { askClear = false; val l = rest
-            appScope.launchSafe("queue.clear") { l.forEach { Work.drop(ctx, it.id); Db.delete(it.id) }; Jobs.tick++ } }) { Txt(t("ล้างคิว", "Clear"), 14, WARNINK) } },
+            appScope.launchSafe("queue.clear") { l.filter { Db.get(it.id)?.status == "queued" }.forEach { Work.drop(ctx, it.id); Db.delete(it.id) }; Jobs.tick++ } }) { Txt(t("ล้างคิว", "Clear"), 14, WARNINK) } },
         dismissButton = { androidx.compose.material3.TextButton(onClick = { askClear = false }) { Txt(t("ไม่ล้าง", "Keep"), 14, SUB) } }) }
     askCancel?.let { (id, name) -> androidx.compose.material3.AlertDialog(onDismissRequest = { askCancel = null }, containerColor = CARD,
         title = { Txt(t("ยกเลิกไฟล์นี้?", "Cancel this file?"), 18, w = FontWeight.Bold) },
@@ -143,19 +143,18 @@ fun QueueScreen(act: Act) {
 }
 
 /**
- * How warm the phone is and what the app does about it (3.24). The word is Android's own thermal level, which the app goes
- * by; the number is the battery's temperature (Android does not tell apps the chip's).
+ * How warm the phone is and what the app does about it (3.24). The word is what the app goes by (Android's own thermal
+ * level, and the battery's warmth since 3.33); the number is the battery's temperature (Android does not tell apps the chip's).
  */
 @Composable private fun Heat() {
     val ctx = LocalContext.current
     var level by remember { mutableIntStateOf(0) }; var deg by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) { while (true) {
-        level = try { (ctx.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager).currentThermalStatus } catch (_: Throwable) { 0 }
-        deg = try { ctx.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))?.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0 } catch (_: Throwable) { 0 }
+        level = com.goonightza.meconverter.engine.Convert.heatNow(); deg = com.goonightza.meconverter.engine.Convert.batteryTenths()
         kotlinx.coroutines.delay(4000) } }
     val (word, does, c) = when {
         level >= 3 -> Triple(t("ร้อนมาก", "Very hot"), t("หยุดพักรอให้เย็น", "resting until it cools"), RED)
-        level == 2 -> Triple(t("ร้อน", "Hot"), t("บีบทีละชิ้น", "one part at a time"), WARN)
+        level == 2 -> Triple(t("ร้อน", "Hot"), t("ลดงานลงให้เย็น", "doing less to cool down"), WARN)
         level == 1 -> Triple(t("อุ่น", "Warm"), t("บีบเต็มที่", "full speed"), androidx.compose.ui.graphics.Color(0xFFFFD166))
         else -> Triple(t("เครื่องปกติ", "Phone normal"), "", AC) }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

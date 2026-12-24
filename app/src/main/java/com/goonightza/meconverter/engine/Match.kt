@@ -18,6 +18,10 @@ import kotlin.math.sqrt
 object Clock {
     /** Emulator test only: an original whose readers hold its pictures back for this long after every jump (ms). */
     @Volatile var testHoldMs = 0L
+    /** … and its keyframes (µs): reading on over one of them puts the pictures right (nothing else does). */
+    @Volatile var testKeys = LongArray(0)
+    /** Emulator test only: how late the picture at [atMs] comes when reading began at [fromMs]. */
+    fun held(fromMs: Long, atMs: Long): Long = if (testHoldMs == 0L || atMs <= 0 || testKeys.any { it / 1000 > fromMs && it / 1000 <= atMs }) 0L else testHoldMs
     private fun sec(us: Long) = String.format(Locale.US, "%.6f", us / 1e6)
 
     /**
@@ -104,11 +108,11 @@ object Align {
     val lastSay = java.util.concurrent.atomic.AtomicReference("")
     private const val W = 64; private const val H = 36; private const val RATE = 60
 
-    private suspend fun grab(f: String, ms: Long, len: Long, pre: String, rate: Int): Array<IntArray>? {
+    private suspend fun grab(f: String, ms: Long, len: Long, pre: String, rate: Int, runUp: Long = 0): Array<IntArray>? {
         val out = File(appCtx.cacheDir, "align_${names.incrementAndGet()}.mov"); out.delete()   // two can run at the same time
         try {
-            val r = Ff.run(listOf("-hide_banner", "-nostdin", "-nostats", "-y", "-threads", "2", "-ss", String.format(Locale.US, "%.3f", ms / 1000.0), "-t", String.format(Locale.US, "%.3f", len / 1000.0), "-i", f,
-                "-an", "-sn", "-dn", "-vf", pre + "scale=$W:$H:flags=area,format=gray,fps=$rate:start_time=0", "-c:v", "rawvideo", "-f", "mov", out.path), "align")
+            val r = Ff.run(listOf("-hide_banner", "-nostdin", "-nostats", "-y", "-threads", "2", "-ss", String.format(Locale.US, "%.3f", (ms - runUp) / 1000.0), "-t", String.format(Locale.US, "%.3f", (len + runUp) / 1000.0), "-i", f,
+                "-an", "-sn", "-dn", "-vf", (if (runUp > 0) String.format(Locale.US, "trim=start=%.3f,setpts=PTS-%.3f/TB,", runUp / 1000.0, runUp / 1000.0) else "") + pre + "scale=$W:$H:flags=area,format=gray,fps=$rate:start_time=0", "-c:v", "rawvideo", "-f", "mov", out.path), "align")
             if (!r.ok) return null
             val (at, n) = mdat(out) ?: return null; val k = (n / (W * H)).toInt(); if (k < 10) return null
             val b = ByteArray(k * W * H); java.io.RandomAccessFile(out, "r").use { it.seek(at); it.readFully(b) }
@@ -128,11 +132,12 @@ object Align {
      * files' own clocks. null = cannot tell (a still picture, or nothing fits). [wide]: up to 8 s either way, coarser.
      */
     suspend fun at(src: String, out: String, crop: Crop?, ms: Long, wide: Boolean = false): At? = look(src, out, crop, ms, wide) as? At
-    suspend fun look(src: String, out: String, crop: Crop?, ms: Long, wide: Boolean = false, srcMs: Long = ms): Found? {
+    /** [runUp]: the original is read from this much earlier and the time until then thrown away (ms). */
+    suspend fun look(src: String, out: String, crop: Crop?, ms: Long, wide: Boolean = false, srcMs: Long = ms, runUp: Long = 0): Found? {
         val rate = if (wide) 15 else RATE; val len = if (wide) 3_000L else 1_200L; val room = minOf(if (wide) 8_000L else 700L, srcMs)
         val pre = crop?.let { "crop=${it.w}:${it.h}:${it.x}:${it.y}," } ?: ""
         val a = grab(out, ms, len, "", rate) ?: return null
-        val s = grab(src, srcMs - room, len + room + (if (wide) 8_000L else 700L), pre, rate) ?: return null
+        val s = grab(src, srcMs - room, len + room + (if (wide) 8_000L else 700L), pre, rate, minOf(runUp, srcMs - room)) ?: return null
         val m = minOf(a.size, (len * rate / 1000).toInt() - 2); val zero = (room * rate / 1000).toInt()
         val e = ArrayList<Double>()
         for (k in 0..(s.size - m)) { var sum = 0L; for (i in 0 until m) { val x = s[k + i]; val y = a[i]; for (q in x.indices) { val d = x[q] - y[q]; sum += d * d } }; e.add(sum.toDouble() / m / (W * H)) }

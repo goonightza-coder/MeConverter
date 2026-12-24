@@ -50,7 +50,10 @@ fun dur(ms: Long): String { val s = ms / 1000; return if (s >= 3600) String.form
 object CrashLog {
     private lateinit var dir: File
     /** File paths can hold names: they never go into the report. */
-    private fun clean(s: String) = s.replace(Regex("'[^'\\n]*/[^'\\n]*'"), "'<file>'").replace(Regex("(/storage|/sdcard|/mnt|/data/user|content://)[^\\s']*"), "<file>")
+    // 3.33: a name with spaces in it was cut at its first space and the rest of it stayed: everything up to the last video
+    // ending on that line goes, or the rest of the line
+    internal fun clean(s: String) = s.replace(Regex("'[^'\\n]*/[^'\\n]*'"), "'<file>'")
+        .replace(Regex("(?:/storage|/sdcard|/mnt|/data/user|/data/data|/data/media|content://|file://)(?:[^\\n]*\\.(?:mp4|mov|mkv|webm|avi|3gp|m4v|mts|ts|flv|wmv|mpg|mpeg|mka|part|bin|txt)\\b|[^\\n]*)", RegexOption.IGNORE_CASE), "<file>")
     fun install(ctx: Context) {
         dir = File(ctx.filesDir, "crash").apply { mkdirs() }
         val prev = Thread.getDefaultUncaughtExceptionHandler()
@@ -72,6 +75,29 @@ object CrashLog {
         val d = SimpleDateFormat("dd/MM HH:mm", Locale.US).format(Date(it.name.removeSuffix(".txt").toLongOrNull() ?: 0))
         d + " " + it.readText().lines().take(14).joinToString("\n")
     } ?: emptyList()
+}
+
+/**
+ * 3.33: something this phone could not do once (an encoder setting, a codec, two pieces at once ...) is left out, but not
+ * for ever: one bad moment used to switch it off for good. It is tried again after 3 days, then 12, 27 and 48; when it
+ * works it is back, when it fails again it waits longer.
+ */
+object Chance {
+    private const val DAY = 86_400_000L
+    /** Emulator test only: days added to the clock. */
+    @Volatile var testDays = 0
+    private fun now() = System.currentTimeMillis() + testDays * DAY
+    fun ok(k: String): Boolean {
+        if (Prefs.bool(k, true)) return true
+        val at = Prefs.long("off_at_$k", 0L); if (at == 0L) { Prefs.putLong("off_at_$k", now()); return false }
+        val n = Prefs.int("off_n_$k", 1).coerceIn(1, 4)
+        return now() - at > 3L * n * n * DAY
+    }
+    fun off(k: String) { val again = !Prefs.bool(k, true) && !ok(k); set(k, false)
+        if (!again) Prefs.putInt("off_n_$k", (Prefs.int("off_n_$k", 0) + 1).coerceAtMost(4)); Prefs.putLong("off_at_$k", now()); Diag.count("chance.off_$k") }
+    /** It just worked: back for good if it had been left out. */
+    fun worked(k: String) { if (Prefs.bool(k, true)) return; set(k, true); Diag.count("chance.back_$k") }
+    private fun set(k: String, v: Boolean) { if (k == "opusOk") Prefs.set(k, v) else Prefs.putBool(k, v) }
 }
 
 /** Which native step (FFmpeg process, Media3 encoder) is running. Read after a crash so the report names it. */
@@ -150,6 +176,8 @@ object Prefs {
     fun int(key: String, def: Int) = sp.getInt(key, def)
     fun string(key: String, def: String) = sp.getString(key, def) ?: def
     fun putString(key: String, v: String) = sp.edit().putString(key, v).apply()
+    /** Written before this returns (what must survive the app ending the next moment). */
+    @android.annotation.SuppressLint("ApplySharedPref") fun putNow(key: String, v: String) { sp.edit().putString(key, v).commit() }
     fun putInt(key: String, v: Int) = sp.edit().putInt(key, v).apply()
     var lastExit: Long
         get() = sp.getLong("lastExit", 0L)
@@ -213,6 +241,7 @@ object Diag {
         sb.appendLine("MeConverter ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
         sb.appendLine("${Build.MANUFACTURER} ${Build.MODEL} · ${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else Build.HARDWARE} · cores ${Runtime.getRuntime().availableProcessors()}")
         sb.appendLine("RAM free ${mi.availMem / 1048576} / ${mi.totalMem / 1048576} MB · storage free ${st.availableBytes / 1073741824} GB")
+        sb.appendLine("originals can go while the screen is off: ${com.goonightza.meconverter.engine.Originals.report(ctx)}")
         sb.appendLine("app files ${dirMb(ctx.filesDir)} MB · cache ${dirMb(ctx.cacheDir)} MB")
         sb.appendLine("settings: lang=${Prefs.lang} quality=${Prefs.quality} maxShort=${Prefs.maxShort} hdrSdr=${Prefs.hdrSdr} shareMax=${Prefs.shareMax} chargingOnly=${Prefs.chargingOnly} batLow=${Prefs.batLow} place=${Prefs.place} opusOk=${Prefs.opusOk} paused=${Prefs.paused} autoTrash=${Prefs.autoTrash} replaceOrig=${Prefs.replaceOrig} muteGone=${Prefs.muteGone} muteAll=${Prefs.muteAll} autoNew=${Prefs.autoNew}")
         sb.appendLine(extra)
@@ -260,6 +289,11 @@ internal fun undoChecks() {
 }
 
 class App : Application() {
+    companion object {
+        /** 3.33: done with putting things in order after the start: the converter waits for it (it could begin a file while
+         *  this was still clearing away work folders and putting "running" files back in the queue). */
+        val ready = kotlinx.coroutines.CompletableDeferred<Unit>()
+    }
     override fun onCreate() {
         super.onCreate()
         appCtx = this
@@ -278,12 +312,14 @@ class App : Application() {
         if (!Prefs.bool("fix312", false)) { Prefs.putInt("lanesFail", 0); Prefs.putBool("fix312", true) }
         if (!Prefs.bool("fix31", false)) { if (Prefs.long("k3_general_720", 1000) > 370) Prefs.putLong("k3_general_720", 370); Prefs.putBool("fix31", true) }
         com.goonightza.meconverter.engine.Care.listen(this)
-        com.goonightza.meconverter.engine.NewVideos.schedule(this)
+        com.goonightza.meconverter.engine.NewVideos.schedule(this); com.goonightza.meconverter.engine.NewVideos.keepGoing(this)
         com.goonightza.meconverter.engine.Jobs.paused = Prefs.paused
-        appScope.launchSafe("start") {
+        appScope.launchSafe("start") { try {
             // a new process means no converter is running: a file left "running" by a killed run waits in the queue again
             Diag.readExitReasons(this@App)
             Db.requeueRunning()
+            // 3.33: a new file that was being saved when the app ended, and is in no entry: taken out again (it is made anew)
+            com.goonightza.meconverter.engine.Convert.dropHalfSaved(this@App)
             // temporary files from a run that was killed: hidden names in the cache, never the user's videos
             cacheDir.listFiles()?.filter { it.name.startsWith(".") || it.name.startsWith("work") }?.forEach { it.deleteRecursively() }
             // unfinished-work folders that no queued video needs any more
@@ -296,7 +332,7 @@ class App : Application() {
             // 3.29: notes of the checks 3.28 took out would only confuse a report
             if (!Prefs.bool("fix329", false)) { Prefs.putBool("fix329", true); listOf("repair", "repair.after", "pic.found", "check.files", "align", "vmaf.files").forEach { Diag.note(it, "") } }
             if (!Prefs.bool("fix325", false)) { Prefs.putBool("fix325", true); try { seedRuns() } catch (_: Throwable) {} }
-        }
+        } finally { ready.complete(Unit) } }
         Diag.count("app.start")
     }
 }

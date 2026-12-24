@@ -30,6 +30,7 @@ import com.goonightza.meconverter.ui.MainActivity
  */
 class NewVideos : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
+        if (params.jobId == KEEP) { appScope.launchSafe("keepgoing") { try { goOn(applicationContext) } finally { jobFinished(params, false) } }; return true }
         appScope.launchSafe("newvideos") {
             try { run(applicationContext) } finally { schedule(applicationContext); jobFinished(params, false) }
         }
@@ -39,6 +40,28 @@ class NewVideos : JobService() {
 
     companion object {
         private const val ID = 7301
+        private const val KEEP = 7303
+
+        /**
+         * 3.33: while a queue is being worked through, Android looks in every quarter of an hour (also after a restart of the
+         * phone): when the phone closed the app in the middle of the night, the queue goes on without anyone opening it.
+         */
+        fun keepGoing(ctx: Context) {
+            val js = ctx.getSystemService(JobScheduler::class.java) ?: return
+            if (!Prefs.bool("queueActive", false)) { js.cancel(KEEP); return }
+            if (js.getPendingJob(KEEP) != null) return
+            try { js.schedule(JobInfo.Builder(KEEP, ComponentName(ctx, NewVideos::class.java)).setPeriodic(15 * 60_000L).setPersisted(true).build()) }
+            catch (e: Throwable) { CrashLog.record(e, "keepgoing.schedule") }
+        }
+        internal suspend fun goOn(ctx: Context) {
+            kotlinx.coroutines.withTimeoutOrNull(60_000) { com.goonightza.meconverter.core.App.ready.await() }
+            if (!Prefs.bool("queueActive", false) || Prefs.paused || Jobs.running) return
+            if (com.goonightza.meconverter.core.Db.queued().isEmpty()) { Prefs.putBool("queueActive", false); keepGoing(ctx); return }
+            // Android's time for today is used up: not again for a few hours
+            if (System.currentTimeMillis() - Prefs.long("fgsOutAt", 0) < 3 * 3600_000L) return
+            Diag.count("queue.went_on")
+            try { ConvertService.start(ctx) } catch (e: Throwable) { Diag.count("queue.go_on_refused"); ConvertService.notifyGoOn(ctx, t("เครื่องปิดแอประหว่างบีบ", "The phone closed the app in the middle")) }
+        }
 
         /** Armed while the setting is on (called at app start and when the setting changes). */
         fun schedule(ctx: Context) {

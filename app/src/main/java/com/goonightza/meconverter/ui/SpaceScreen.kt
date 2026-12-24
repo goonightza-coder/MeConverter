@@ -31,7 +31,9 @@ import kotlinx.coroutines.withContext
 fun lowQuality(i: Item) = i.vmaf > 0 && i.vmaf < Over.dec(i.over).q() - 8
 
 /** Space that can still be had back: originals of finished files, originals in the trash, files of an earlier run. */
-class Space(val keep: List<Item> = emptyList(), val held: List<Item> = emptyList(), val trash: List<Item> = emptyList(), val older: List<Item> = emptyList()) {
+class Space(val keep: List<Item> = emptyList(), val held: List<Item> = emptyList(), val trash: List<Item> = emptyList(), val older: List<Item> = emptyList(),
+    /** Originals in the trash whose new file is no longer there. */
+    val lost: Set<Long> = emptySet()) {
     val total get() = keep.sumOf { it.size } + trash.sumOf { it.size } + older.sumOf { it.outSize }
     companion object {
         /** Off the main thread. */
@@ -43,9 +45,9 @@ class Space(val keep: List<Item> = emptyList(), val held: List<Item> = emptyList
             // user said yes to that. The others are counted, with the reason in History
             val (ok, held) = h.filter { i -> i.mediaId > 0 && i.origTrashed == 0 && i.vmaf != -1.0 && !i.fp.startsWith("old:") && (here.isEmpty() || i.mediaId in here) }
                 .partition { i -> Originals.why(i).isEmpty() && (!Over.dec(i.over).o.mute || (Prefs.muteAll && Prefs.muteGone)) && Originals.newThere(ctx, i) }
-            return Space(ok, held,
-                // (one Android has emptied by now, after its 30 days, no longer takes space)
-                h.filter { it.origTrashed == 1 && it.mediaId > 0 && !(System.currentTimeMillis() - it.ts > 31L * 86_400_000 && Originals.isGone(ctx, Uri.parse(it.uri))) },
+            // (one Android has emptied by now, after its 30 days, no longer takes space)
+            val trash = h.filter { it.origTrashed == 1 && it.mediaId > 0 && !(System.currentTimeMillis() - it.ts > 31L * 86_400_000 && Originals.isGone(ctx, Uri.parse(it.uri))) }
+            return Space(ok, held, trash, lost = trash.filter { !Originals.newThere(ctx, it) }.map { it.id }.toSet(), older =
                 Db.superseded().filter { o -> try { ctx.contentResolver.openFileDescriptor(Uri.parse(o.outUri), "r")?.use { true } ?: false }
                     catch (_: Throwable) { Db.save(o.copy(outUri = "")); false } })
         }
@@ -84,14 +86,18 @@ fun SpaceScreen(act: Act, onBack: () -> Unit) {
                 Txt(t("ไฟล์ใหม่ผ่านการตรวจแล้ว · ย้ายไปถังขยะกู้คืนได้ใน 30 วัน (พื้นที่ยังไม่คืนจนกว่าจะล้างถังขยะ)", "Their new files passed the checks · in the trash they can be restored for 30 days (the space comes back when the trash is emptied)"), 12, MUT)
                 sp.keep.count { Over.dec(it.over).o.mute }.let { m -> if (m > 0) Txt(t("⚠ $m ไฟล์ตัดเสียงออกแล้ว ต้นฉบับเป็นที่เดียวที่มีเสียง", "⚠ $m have no sound any more; the original is the only place it is"), 12, WARNINK) }
                 Primary(t("ย้ายต้นฉบับไปถังขยะ", "Move originals to the trash"), Ic.trash) { val l = sp.keep
-                    act.trash(l.map { Uri.parse(it.uri) }) { ok -> if (ok) appScope.launchSafe("home.trash") { l.forEach { Db.save((Db.get(it.id) ?: it).copy(origTrashed = 1)) }; Jobs.tick++ } } }
+                        // (looked for once more: the list can be minutes old)
+                    appScope.launchSafe("space.trash") { val now = l.filter { Originals.newThere(ctx, it) }; if (now.isNotEmpty()) withContext(Dispatchers.Main) {
+                        act.trash(now.map { Uri.parse(it.uri) }) { ok -> if (ok) appScope.launchSafe("home.trash") { now.forEach { Db.save((Db.get(it.id) ?: it).copy(origTrashed = 1)) }; Jobs.tick++ } } } else Jobs.tick++ } }
             }
             if (sp.held.isNotEmpty()) Txt(t("อีก ${sp.held.size} ไฟล์เก็บต้นฉบับไว้ เพราะตรวจไม่ครบหรือไม่มีเสียง · เปิดดูแล้วลบเองได้ในประวัติ", "${sp.held.size} more originals are kept: not fully checked, or no sound in the new file · have a look and delete them from History"), 12, MUT)
             if (sp.trash.isNotEmpty()) Card(pad = 16.dp) {
                 Txt(t("ต้นฉบับในถังขยะ ${sp.trash.size} ไฟล์ · ${mb(sp.trash.sumOf { it.size })}", "${sp.trash.size} originals in the trash · ${mb(sp.trash.sumOf { it.size })}"), 15, w = FontWeight.SemiBold)
                 Txt(t("ยังกินพื้นที่จนกว่า Android จะลบเองใน 30 วัน", "Still takes space until Android empties it after 30 days"), 12, MUT)
                 Ghost(t("กู้คืนทั้งหมด", "Restore all"), Ic.refresh, modifier = Modifier.fillMaxWidth()) { restoreOriginals(ctx, act, sp.trash) }
-                Ghost(t("ลบถาวร · กู้ไม่ได้", "Delete for good · no undo"), Ic.trash, WARNINK, Modifier.fillMaxWidth()) { val l = sp.trash
+                // 3.33: an original in the trash whose new file is gone meanwhile is the last copy: not offered for deleting
+                val last = sp.trash.filter { it.id in sp.lost }; if (last.isNotEmpty()) Txt(t("⚠ ${last.size} ไฟล์ไม่มีไฟล์ใหม่แล้ว ต้นฉบับในถังขยะเป็นสำเนาเดียว จะไม่ลบให้ กดกู้คืนได้", "⚠ ${last.size} have no new file any more: the original in the trash is the only copy and is left out here; restore it"), 12, WARNINK)
+                if (last.size < sp.trash.size) Ghost(t("ลบถาวร · กู้ไม่ได้", "Delete for good · no undo"), Ic.trash, WARNINK, Modifier.fillMaxWidth()) { val l = sp.trash.filter { it.id !in sp.lost }
                     Library.deleteRequest(ctx, l.map { Uri.parse(it.uri) })?.let { pi -> act.ask(pi) { ok -> if (ok) appScope.launchSafe("home.delete") {
                         l.forEach { val n = Db.get(it.id) ?: it; Db.save(n.copy(origTrashed = if (Over.dec(n.over).dest() >= Dest.REPLACE_TRASH) 4 else 5)) }; Diag.count("trash.emptied"); Jobs.tick++ } } } }
             }

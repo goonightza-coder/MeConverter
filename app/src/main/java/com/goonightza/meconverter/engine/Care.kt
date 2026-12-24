@@ -87,13 +87,20 @@ object Care {
         val f = Prefs.string(key(uri), "").split(':'); val n = f.getOrNull(0)?.toIntOrNull() ?: 0; val before = f.getOrNull(1)?.toIntOrNull() ?: -1
         val c = if (n > 0 && done <= before) n + 1 else 1
         if (c > TRIES) { Diag.count("care.gave_up"); return false }
+        // 3.33: closed by the phone (no fault of the file) counts more kindly, but not without end: a file the phone closes the
+        // app over seven times without a finished piece in between does not hold up the others for the whole night
+        val k = Prefs.string("care_kill_${uri.hashCode()}", "").split(':'); if ((k.getOrNull(0)?.toIntOrNull() ?: 0) >= 7 && done <= (k.getOrNull(1)?.toIntOrNull() ?: -1)) {
+            Prefs.putString("care_kill_${uri.hashCode()}", ""); Diag.count("care.gave_up_closed"); return false }
+        Prefs.putInt("care_done", done)
         Prefs.putString(key(uri), "$c:$done"); Prefs.putString("care_active", uri.hashCode().toString()); return true
     }
     /** It ended in an ordinary way (made, failed with a reason, paused, stopped). */
-    fun ended(uri: String) { Prefs.putString(key(uri), ""); Prefs.putString("care_active", "") }
+    fun ended(uri: String) { Prefs.putString(key(uri), ""); Prefs.putString("care_kill_${uri.hashCode()}", ""); Prefs.putString("care_active", "") }
     fun clear(uri: String) = Prefs.putString(key(uri), "")
     /** At app start: the last run was ended by the user or an update, not by a fault. */
-    fun notAFault() { val a = Prefs.string("care_active", ""); if (a.isNotEmpty()) { Prefs.putString("care_run_$a", ""); Prefs.putString("care_active", "") } }
+    fun notAFault() { val a = Prefs.string("care_active", ""); if (a.isNotEmpty()) {
+        val k = Prefs.string("care_kill_$a", "").split(':'); val d = Prefs.int("care_done", 0); val same = (k.getOrNull(1)?.toIntOrNull() ?: -1) >= d
+        Prefs.putString("care_kill_$a", "${(if (same) k.getOrNull(0)?.toIntOrNull() ?: 0 else 0) + 1}:$d"); Prefs.putString("care_run_$a", ""); Prefs.putString("care_active", "") } }
 
     // ---- the app's own changes to the chip's settings: watched, and taken back when pieces break more often afterwards
     fun changed(key: String, old: Int) { Prefs.putString("care_change", "$key:$old"); Prefs.putInt("care_change_made", 0); Prefs.putInt("care_change_bad", 0)

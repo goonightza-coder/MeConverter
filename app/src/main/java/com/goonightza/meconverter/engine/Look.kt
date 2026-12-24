@@ -17,9 +17,12 @@ object Look {
      * 3.31: the moment of a piece (ms from its start) that is cheapest to look at: just after one of the original's
      * keyframes (its reader starts there) and close after one of the new piece's (one every [gopMs] from its start),
      * near the middle. A quarter of a second after the keyframe, so it is after it however the two clocks of an odd
-     * original differ (167 ms on the OnePlus 10T); 1.25 s after it when the original is read from a second before (3.32). Null for short pieces (their start is used) or without keyframe times.
+     * original differ (167 ms on the OnePlus 10T), and so that reading from a second before comes over the keyframe: only
+     * after one are the pictures of such an original right (3.32 looked 1.25 s after it: 4 of 5 good pieces were called
+     * faulty). Null for short pieces (their start, a keyframe, is used) or without keyframe times.
      */
-    fun pickRel(lenMs: Long, startUs: Long, keysUs: LongArray, gopMs: Long, afterMs: Long = 250): Long? {
+    fun pickRel(lenMs: Long, startUs: Long, keysUs: LongArray, gopMs: Long): Long? {
+        val afterMs = 250L
         if (lenMs < 20_000 || keysUs.isEmpty() || gopMs <= 0) return null
         val lo = lenMs / 4; val hi = lenMs * 3 / 4; val mid = lenMs / 2
         var at = java.util.Arrays.binarySearch(keysUs, startUs + lo * 1000).let { if (it < 0) -it - 1 else it }
@@ -32,15 +35,30 @@ object Look {
         return best
     }
 
-    /** [relMs]: which moment of the piece; the middle when not given. */
-    suspend fun at(src: String, piece: File, p: Plan, startMs: Long, lenMs: Long, relMs: Long? = null, memo: Convert.ReadMemo? = null): Seen {
+    /** How far before a moment the original is read when a piece is about to be called faulty: over one keyframe at least. */
+    private const val RUN_UP = 12_000L
+    /**
+     * [relMs]: which moment of the piece; the middle when not given. [shifty]: this original's own times are known to be
+     * uneven, so a picture found up to half a second away is its own.
+     */
+    suspend fun at(src: String, piece: File, p: Plan, startMs: Long, lenMs: Long, relMs: Long? = null, memo: Convert.ReadMemo? = null, shifty: Boolean = false): Seen {
         val rel = relMs ?: if (lenMs >= 20_000) lenMs / 2 / 10_000 * 10_000 else 0L
-        val all = Convert.matchAll(src, piece.path, startMs + rel, p.crop, rel, memo) ?: return Seen(false, 0.0, why = "cannot be read")
+        val all = Convert.matchAll(src, piece.path, startMs + rel, p.crop, rel, memo)
+        if (all == null) {
+            // 3.33: whose fault is it? A piece that decodes there is not faulty: the original could not be read (it was made again for that)
+            val ok = Convert.frameCheck(piece, rel / 1000.0, 1.0, step = "look") == 0
+            com.goonightza.meconverter.core.Diag.count(if (ok) "look.original_unreadable" else "look.piece_unreadable")
+            return Seen(ok, 0.0, why = "cannot be read", sure = false) }
         val v = all[0]; val c = if (all[1] >= 24) minOf(all[2], all[3]) else 99.0
         if (v >= 18.0) return Seen(true, v, c)
         // not alike: looked for a little earlier and later
         val near = rel.coerceIn(0, (lenMs - 1_400).coerceAtLeast(0))
-        val f = Align.look(src, piece.path, p.crop, near, srcMs = startMs + near)
+        var f = Align.look(src, piece.path, p.crop, near, srcMs = startMs + near)
+        // 3.33: before a piece is called faulty its original is read once more from far enough back, without a jump near that
+        // moment: the way a player gets there, and the one way that is right for every original
+        if (f !is Align.At && f !== Align.Still && startMs + near > 0) { val g = Align.look(src, piece.path, p.crop, near, srcMs = startMs + near, runUp = minOf(RUN_UP, startMs + near)); com.goonightza.meconverter.core.Diag.count("look.sure_read")
+            if (g != null) f = g }
+        if (f is Align.At && kotlin.math.abs(f.ms) > (if (shifty) 500 else 70)) { com.goonightza.meconverter.core.Diag.count("look.out_of_step"); com.goonightza.meconverter.core.Diag.note("look.out_of_step", "${f.ms} ms"); return Seen(true, v, sure = false) }
         if (f is Align.At || f === Align.Still) { com.goonightza.meconverter.core.Diag.count("look.elsewhere"); return Seen(true, v) }
         if (f === Align.Nowhere) return Seen(false, v, why = Align.lastSay.get())
         // the piece is too short to look around in: its two seconds measured

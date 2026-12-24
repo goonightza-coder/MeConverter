@@ -58,6 +58,7 @@ fun SettingsScreen(act: Act) {
         Header(t("ตั้งค่า", "Settings"))
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!free) Notice(t("ระบบประหยัดแบตอาจปิดแอประหว่างบีบ", "Battery saving may close the app mid-run")) { askBattery(ctx) }
+            if (Prefs.autoTrash) Txt(t("ก่อนเริ่มคิว Android จะถามครั้งเดียวว่าให้แอปแก้ไขวิดีโอในคิวได้ไหม กดอนุญาต แล้วต้นฉบับจะถูกแทนที่ให้แม้ปิดจอ", "Before the queue starts Android asks once whether the app may change the videos in it: say yes, and originals are replaced even with the screen off"), 12, MUT)
             if (Prefs.autoTrash && !media && Build.VERSION.SDK_INT >= 31) Notice(t("อนุญาตจัดการสื่อ แล้วแอปจะแทนที่ต้นฉบับให้โดยไม่ต้องถามทุกครั้ง", "Allow media management and originals are replaced without asking each time")) { act.manageMedia() }
 
             Group(t("คุณภาพและขนาด", "Quality and size"))
@@ -189,7 +190,11 @@ fun DupsScreen(act: Act, onBack: () -> Unit) {
         }
         if (extra.isNotEmpty()) Box(Modifier.padding(20.dp)) {
             Primary(t("ย้ายสำเนา ${extra.size} ไฟล์ไปถังขยะ", "Move ${extra.size} copies to trash"), Ic.trash) {
-                act.trash(extra.map { it.uri }) { ok -> if (ok) { Diag.count("dups.trashed", extra.size); appScope.launchSafe("rescan") { Library.scan(ctx) } } }
+                // 3.33: only copies whose kept file is still there, right now
+                appScope.launchSafe("dups") { fun there(u: android.net.Uri) = !com.goonightza.meconverter.engine.Originals.isTrashed(ctx, u) && try { ctx.contentResolver.openFileDescriptor(u, "r")?.use { it.statSize > 0 } ?: false } catch (_: Throwable) { false }
+                    val l = groups.filter { it.isNotEmpty() && there(it[0].uri) }.flatMap { it.drop(1) }
+                    if (l.isEmpty()) { Library.scan(ctx); return@launchSafe }
+                    withContext(Dispatchers.Main) { act.trash(l.map { it.uri }) { ok -> if (ok) { Diag.count("dups.trashed", l.size); appScope.launchSafe("rescan") { Library.scan(ctx) } } } } }
             }
         }
     }

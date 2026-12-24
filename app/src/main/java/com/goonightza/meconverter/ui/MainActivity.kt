@@ -72,7 +72,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        handle(intent)
+        // (3.33: a video shared to the app is taken once: made anew by Android, the screen read the same request again)
+        if (savedInstanceState == null) handle(intent)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = AC, background = BG, surface = BG)) {
                 val d = LocalDensity.current
@@ -132,9 +133,17 @@ private fun App(incoming: Uri?, goTab: String, consumed: () -> Unit) {
                 com.goonightza.meconverter.core.Diag.count(if (ok) "save.to" else "save.to_failed")
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { toast = if (ok) t("บันทึกสำเนาแล้ว", "Copy saved") else t("บันทึกไม่สำเร็จ (พื้นที่ไม่พอหรือโฟลเดอร์เขียนไม่ได้)", "Could not save (no space, or the folder cannot be written)") }
             } } }
+    // 3.33: before originals can be replaced while the app is not on the screen, Android asks once for the videos in the queue
+    var allowBusy by remember { mutableStateOf(false) }
+    val allowLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r -> allowBusy = false; val ok = r.resultCode == android.app.Activity.RESULT_OK
+        com.goonightza.meconverter.core.Diag.count(if (ok) "allow.yes" else "allow.no"); if (!ok) { Prefs.putLong("allowNoAt", System.currentTimeMillis()); toast = t("ไม่เป็นไร ต้นฉบับจะรอจนกว่าจะเปิดแอป", "Fine: the originals wait until the app is opened") } }
+    fun askAllow() { appScope.launchSafe("allow") {
+        if (allowBusy || System.currentTimeMillis() - Prefs.long("allowNoAt", 0) < 10 * 60_000) return@launchSafe
+        val pi = Originals.allowRequest(ctx) ?: return@launchSafe
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { if (Jobs.visible && !allowBusy) { allowBusy = true; try { allowLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build()) } catch (e: Throwable) { allowBusy = false; com.goonightza.meconverter.core.CrashLog.record(e, "allow") } } } } }
     val act = remember {
         Act(
-            startQueue = {
+            startQueue = { askAllow()
                 if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
                     notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) else ConvertService.start(ctx)
                 // once: ask to be left out of battery saving (some phones kill long work otherwise)
@@ -191,7 +200,7 @@ private fun App(incoming: Uri?, goTab: String, consumed: () -> Unit) {
     }
     var trashBusy by remember { mutableStateOf(false) }
     LaunchedEffect(Jobs.tick, resumes, granted) {
-        if (!granted || trashBusy || Build.VERSION.SDK_INT < 30) return@LaunchedEffect
+        if (!granted || trashBusy || allowBusy || Build.VERSION.SDK_INT < 30) return@LaunchedEffect
         val (pend, del) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Originals.refresh(ctx)
             Originals.sure(ctx, com.goonightza.meconverter.core.Db.trashPending()) to Originals.sure(ctx, com.goonightza.meconverter.core.Db.replacePending()) }
         // "replace the original": Android's own "delete permanently?" question once for the whole batch (none with Media management)

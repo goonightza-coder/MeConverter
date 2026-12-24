@@ -32,6 +32,10 @@ object Checks {
         }
     }
 
+    /** 3.33: as a file starts: a check that is off comes back for one file after 25 files (nothing ever switched it on again). */
+    fun fileStarts() { for (k in all) if (!on(k)) { val n = Prefs.int("chk_${k}_rest", 0) + 1; Prefs.putInt("chk_${k}_rest", n)
+        if (n >= 25) { Prefs.putInt("chk_${k}_rest", 0); Prefs.putBool("chk_${k}_off", false); Prefs.putInt("chk_${k}_quiet", QUIET_FILES - 1); Diag.count("ai.check_again_$k") } } }
+
     /** A problem of this kind found another way: the check comes back. */
     fun reopen(k: String, why: String) {
         Prefs.putInt("chk_${k}_quiet", 0)

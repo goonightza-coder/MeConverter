@@ -88,9 +88,9 @@ object Planner {
     fun make(info: Info, feat: Feat?, o: Opts = Opts(), target: Long = 0, codec: String = Caps.best(), early: Boolean = false, q: Int = Prefs.quality, maxShort: Int = Prefs.maxShort): Plan {
         val kind = feat?.kind ?: "general"
         val hdrIn = info.hdr != 0
-        val sdr = hdrIn && (Prefs.hdrSdr || codec == MimeTypes.VIDEO_H264 || !Prefs.bool("hdrEncOk", true))
+        val sdr = hdrIn && (Prefs.hdrSdr || codec == MimeTypes.VIDEO_H264 || !com.goonightza.meconverter.core.Chance.ok("hdrEncOk"))
         // HDR → normal: GPU tone-mapping, else the decoder's own, else colours read as normal (what this phone can do is remembered)
-        val hdr = if (!hdrIn) "" else if (!sdr) "keep" else if (Prefs.bool("glToneOk", true)) "sdr" else if (Prefs.bool("mcToneOk", true)) "sdr_mc" else "sdr_raw"
+        val hdr = if (!hdrIn) "" else if (!sdr) "keep" else if (com.goonightza.meconverter.core.Chance.ok("glToneOk")) "sdr" else if (com.goonightza.meconverter.core.Chance.ok("mcToneOk")) "sdr_mc" else "sdr_raw"
         val crop = if (o.crop) feat?.crop else null
         val bw = crop?.w ?: info.dw; val bh = crop?.h ?: info.dh; val short = minOf(bw, bh).coerceAtLeast(2)
         // resolution: never above the setting; lower when the picture holds less detail than its size
@@ -112,7 +112,7 @@ object Planner {
         // sound
         val audio: String; val ak: Int
         if (info.aMime == null || o.mute || (Prefs.muteAll && !o.keepSound)) { audio = "none"; ak = 0 } else {
-            val opus = Prefs.opusOk
+            val opus = com.goonightza.meconverter.core.Chance.ok("opusOk")
             // Opus: 32 kbps stereo sounds right on a phone (2.9; was 48)
             val base = if (info.aChannels >= 2) (if (target0 >= 95) 48 else if (target0 <= 90) 28 else 32) else (if (target0 >= 95) 32 else if (target0 <= 90) 20 else 24)
             val kb = if (opus) base else base * 3 / 2 + 16

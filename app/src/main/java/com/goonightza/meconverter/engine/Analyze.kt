@@ -110,32 +110,80 @@ object Analyze {
     /** Emulator test only: finding the keyframes hangs this long (3.30 on the OnePlus 10T: an analysis took 41 s). */
     @Volatile var testSyncStallMs = 0L
 
+    /** Emulator test only: FFmpeg gives nothing (Android's readers then do it). */
+    @Volatile var testNoFf = false
+    private val names = java.util.concurrent.atomic.AtomicInteger(0)
+
     /**
-     * Brightness and black bars read by FFmpeg, for files where Android's frame reader hangs (OnePlus 10T, 2.6/2.7: first
-     * frame after 13 s). FFmpeg jumps to each point and decodes one keyframe there: 2.7 read the whole file's keyframes,
-     * which took long on a file with a keyframe every 0.2 s. No motion from these.
+     * Pictures read by FFmpeg as brightness (0 to 255): from the keyframe before [tUs], [n] in a row. FFmpeg is the first
+     * reader since 3.33: Android's hung or gave nothing for two files in three on the OnePlus 10T, and what FFmpeg read
+     * instead was only brightness and bars, so nearly every video counted as "general" without its motion being measured.
      */
-    private suspend fun ffSamples(info: Info, times: List<Long>, sw: Int, sh0: Int, out: MutableList<Sample>) {
-        val sh = sh0 and 1.inv()
-        // cropdetect is GPL (left out of this build): black bars come from bbox, the box of pixels brighter than the bars
-        if (!Ff.has("signalstats")) return
-        val box = if (Ff.has("bbox")) ",bbox=min_val=28" else ""
+    private suspend fun ffPics(path: String, tUs: Long, n: Int, vf: String, w: Int, h: Int): List<IntArray> {
+        val out = File(com.goonightza.meconverter.core.appCtx.cacheDir, "ana_${names.incrementAndGet()}.mov"); out.delete()
+        try {
+            val r = Ff.run(listOf("-hide_banner", "-nostdin", "-nostats", "-y", "-noaccurate_seek", "-threads", "2", "-ss", String.format(Locale.US, "%.3f", tUs / 1e6), "-i", path,
+                "-an", "-sn", "-dn", "-map", "0:v:0", "-frames:v", "$n", "-fps_mode", "passthrough", "-vf", "$vf,format=gray,format=rgb24", "-c:v", "rawvideo", "-f", "mov", out.path), "analyze")
+            if (!r.ok) return emptyList()
+            val (at, len) = Align.mdat(out) ?: return emptyList(); val one = w * h * 3; val k = (len / one).toInt().coerceAtMost(n); if (k < 1) return emptyList()
+            val b = ByteArray(k * one); java.io.RandomAccessFile(out, "r").use { it.seek(at); it.readFully(b) }
+            return List(k) { i -> IntArray(w * h) { p -> b[i * one + p * 3].toInt() and 255 } }
+        } finally { out.delete() }
+    }
+
+    /** Every point of [times]: a keyframe small, and the frame two later for the motion. */
+    private suspend fun ffSamples(info: Info, times: List<Long>, sw: Int, sh: Int, out: MutableList<Sample>, onOne: () -> Unit) {
         for (t in times) {
-            val r = Ff.run(listOf("-hide_banner", "-nostdin", "-skip_frame", "nokey", "-ss", String.format(Locale.US, "%.3f", t / 1e6), "-i", info.path,
-                "-an", "-sn", "-dn", "-map", "0:v:0", "-vf", String.format(Locale.US, "scale=%d:%d,format=yuv420p%s,signalstats,metadata=print", sw, sh, box),
-                "-frames:v", "1", "-f", "null", "-"), "analyze", keepLines = 200)
-            if (!r.ok) continue
-            var y = Double.NaN; val c = IntArray(4) { -1 }
-            for (l in r.tail.lines()) {
-                fun v(k: String) = Regex("$k=([0-9.]+)").find(l)?.groupValues?.get(1)?.toDoubleOrNull()
-                v("lavfi.signalstats.YAVG")?.let { y = it }
-                v("lavfi.bbox.x1")?.let { c[0] = it.toInt() }; v("lavfi.bbox.y1")?.let { c[1] = it.toInt() }
-                v("lavfi.bbox.x2")?.let { c[2] = it.toInt() }; v("lavfi.bbox.y2")?.let { c[3] = it.toInt() }
-            }
-            if (!y.isNaN()) out.add(Sample(t, y, sw, sh,
-                if (c.all { it >= 0 }) intArrayOf(c[1], (sh - 1 - c[3]).coerceAtLeast(0), c[0], (sw - 1 - c[2]).coerceAtLeast(0)) else IntArray(4), null))
+            val l = ffPics(info.path, t, 3, "scale=$sw:$sh:flags=bilinear", sw, sh); val a = l.firstOrNull() ?: continue
+            out.add(Sample(t, a.average(), sw, sh, bars(a, sw, sh), if (l.size == 3) shift(a, l[2], sw, sh).third else null)); onOne()
         }
     }
+
+    /** Noise, flat areas and detail of one keyframe at full size (its middle; pictures over 1200 lines at half size). */
+    private suspend fun ffDetail(info: Info, tUs: Long): DoubleArray? {
+        val big = minOf(info.w, info.h) > 1200; val iw = if (big) info.dw / 2 else info.dw; val ih = if (big) info.dh / 2 else info.dh
+        val cw = minOf(768, iw) / 2 * 2; val ch = minOf(768, ih) / 2 * 2; if (cw < 32 || ch < 32) return null
+        val p = ffPics(info.path, tUs, 1, (if (big) "scale=${iw / 2 * 2}:${ih / 2 * 2}:flags=bilinear," else "") + "crop=$cw:$ch", cw, ch).firstOrNull() ?: return null
+        return doubleArrayOf(noise(p, cw, ch) * (if (big) 1.8 else 1.0), flatShare(p, cw, ch), detail(p, cw, ch))
+    }
+
+    /**
+     * 3.33: before black bars are cut off for good: every keyframe of the video is looked at (small, one pass), not only the
+     * 4 to 6 pictures of the analysis: subtitles or a scene that fills the picture lie in the bars of some films, and what
+     * the samples missed was cut away without a word. Returns what may be cut (less than asked, or null = nothing). Any
+     * doubt (cannot be read, too long, keyframes far apart) = nothing is cut.
+     */
+    suspend fun sureCrop(info: Info, c: Crop): Crop? {
+        val t0 = System.currentTimeMillis()
+        if (info.path.isEmpty() || !File(info.path).canRead() || !Ff.has("bbox") || Probe.fragmented(info.path)) { Diag.count("crop.not_checked"); return null }
+        val log = File(com.goonightza.meconverter.core.appCtx.cacheDir, "bars_${names.incrementAndGet()}.txt"); log.delete()
+        try {
+            val sw = minOf(640, info.dw) / 2 * 2; val sh = (sw.toDouble() * info.dh / info.dw.coerceAtLeast(1)).toInt() / 2 * 2
+            val r = withTimeoutOrNull(testCropMs ?: 30_000L) { Ff.run(listOf("-hide_banner", "-nostdin", "-nostats", "-threads", "3", "-skip_frame", "nokey", "-i", info.path, "-an", "-sn", "-dn", "-map", "0:v:0",
+                "-fps_mode", "passthrough", "-vf", "scale=$sw:$sh:flags=area,format=yuv420p,bbox=min_val=30,metadata=print:file=${log.path}", "-f", "null", "-"), "bars") }
+            if (r == null || !r.ok) { Diag.count("crop.not_checked"); return null }
+            var x1 = Int.MAX_VALUE; var y1 = Int.MAX_VALUE; var x2 = -1; var y2 = -1; var n = 0; var last = 0.0; var gap = 0.0
+            log.forEachLine { l -> when {
+                l.startsWith("frame:") -> { n++; val t = l.substringAfter("pts_time:", "").trim().toDoubleOrNull() ?: last; gap = maxOf(gap, t - last); last = t }
+                l.startsWith("lavfi.bbox.") -> { val v = l.substringAfter('=').trim().toIntOrNull(); if (v != null) when (l.substringAfter("bbox.").substringBefore('=')) {
+                    "x1" -> x1 = minOf(x1, v); "y1" -> y1 = minOf(y1, v); "x2" -> x2 = maxOf(x2, v); "y2" -> y2 = maxOf(y2, v) } } } }
+            gap = maxOf(gap, info.durMs / 1000.0 - last)
+            if (n == 0 || x2 < x1 || y2 < y1 || gap > 12.0) { Diag.count("crop.not_checked"); return null }
+            // what every picture together fills, a pixel of room on each side, never more than was asked to be cut
+            val sx = info.dw.toDouble() / sw; val sy = info.dh.toDouble() / sh
+            val l = ((x1 - 1).coerceAtLeast(0) * sx).toInt(); val tp = ((y1 - 1).coerceAtLeast(0) * sy).toInt()
+            val rt = minOf(info.dw.toDouble(), (x2 + 2) * sx).toInt(); val bt = minOf(info.dh.toDouble(), (y2 + 2) * sy).toInt()
+            // inside the asked cut the samples decide (a soft edge line); outside it, what was seen stays
+            val x = (if (l >= c.x - 2 * sx) c.x else l) / 2 * 2; val y = (if (tp >= c.y - 2 * sy) c.y else tp) / 2 * 2
+            val ex = if (rt <= c.x + c.w + 2 * sx) c.x + c.w else rt; val ey = if (bt <= c.y + c.h + 2 * sy) c.y + c.h else bt
+            val res = Crop(x, y, (ex - x) / 2 * 2, (ey - y) / 2 * 2)
+            val worth = info.dw - res.w > info.dw * 0.04 || info.dh - res.h > info.dh * 0.04
+            if (res != c) { Diag.count("crop.taken_back"); Diag.note("crop", "bars of ${info.dw}x${info.dh}: asked ${c.w}x${c.h}+${c.x}+${c.y}, all $n keyframes leave ${res.w}x${res.h}+${res.x}+${res.y}${if (worth) "" else " (nothing cut)"}") }
+            return if (worth && res.w > 64 && res.h > 64) res else null
+        } finally { log.delete(); Diag.time("crop.check", System.currentTimeMillis() - t0) }
+    }
+    /** Emulator test only: another time limit for that look. */
+    @Volatile var testCropMs: Long? = null
 
     private class Sample(val t: Long, val luma: Double, val w: Int, val h: Int, val bars: IntArray, val motion: Double?)
 
@@ -149,94 +197,34 @@ object Analyze {
         val durUs = info.durMs * 1000; val gapUs = (2_000_000 / info.fps.coerceAtLeast(1f)).toLong()
         val want = if (info.durMs < 6000) 3 else (info.durMs / 30_000).toInt().coerceIn(4, 6)
         // a downloaded .mp4 in fragments cannot be jumped into quickly by Android's readers (3.2 on the OnePlus 10T: 8 minutes
-        // for a 2-hour file): its points are read by FFmpeg instead, and nothing here jumps into it
+        // for a 2-hour file): only FFmpeg reads it
         val frag = Probe.fragmented(info.path)
-        val even = (0 until want).map { k -> (durUs * (k + 0.5) / want).toLong() }
-        // ordinary files: each point moved to its keyframe (quick with the file's index), so the motion pair starts there
-        // (3.31: in the background, waited for 2 s at most: opening a file can hang there, and it is not interrupted)
-        val syncs: List<Long> = if (frag) emptyList() else withTimeoutOrNull(2_000) { com.goonightza.meconverter.core.appScope.async(Dispatchers.IO) {
-            val out = ArrayList<Long>(); if (testSyncStallMs > 0) Thread.sleep(testSyncStallMs)
-            val ex = MediaExtractor()
-            try { ex.setDataSource(ctx, info.uri, null)
-                val vt = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
-                if (vt != null) { ex.selectTrack(vt)
-                    for (t in even) { if (System.currentTimeMillis() - t0 > 2_000) break; ex.seekTo(t, MediaExtractor.SEEK_TO_PREVIOUS_SYNC); val st = ex.sampleTime; if (st >= 0) out.add(st) } }
-            } catch (_: Throwable) {} finally { try { ex.release() } catch (_: Throwable) {} }
-            out }.await() } ?: emptyList<Long>().also { Diag.count("analyze.sync_timeout") }
-        val times = (if (syncs.size == even.size) syncs.distinct() else even).filter { it < durUs - 2 * gapUs }.ifEmpty { listOf(0L) }
-        val sw = 320; val sh = (320.0 * info.dh / info.dw.coerceAtLeast(1)).toInt().coerceAtLeast(16)
+        val even = (0 until want).map { k -> (durUs * (k + 0.5) / want).toLong() }.filter { it < durUs - 2 * gapUs }.ifEmpty { listOf(0L) }
+        val sw = 320; val sh = (320.0 * info.dh / info.dw.coerceAtLeast(1)).toInt().coerceAtLeast(16) and 1.inv()
         var done = 0
-        // hard limit 8 s (2.5/2.6 on the OnePlus 10T: one file took ~35 s, then ~12 s with 0 of 6 frames read). The readers
-        // run outside this scope: a frame read that hangs cannot be interrupted, and the analysis does not wait for it.
-        val budget = 8_000L
-        val got = java.util.Collections.synchronizedList(ArrayList<Sample>())
-        val stopF = java.util.concurrent.atomic.AtomicBoolean(false)
-        val firstAt = java.util.concurrent.atomic.AtomicLong(-1L)
-        fun samples(ts: List<Long>) {
-            if (ts.isEmpty() || testNoReader || frag) return
-            val mr = MediaMetadataRetriever()
-            try {
-                mr.setDataSource(ctx, info.uri)
-                fun small(t: Long, opt: Int): Pair<IntArray, Int>? = try { mr.getScaledFrameAtTime(t, opt, sw, sh)?.let { b -> val r = luma(b); b.recycle(); r } } catch (_: Throwable) { null }
-                for (t in ts) {
-                    if (stopF.get()) break
-                    val (a, w) = small(t, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: continue
-                    firstAt.compareAndSet(-1L, System.currentTimeMillis() - t0)
-                    if (stopF.get()) break
-                    val h = a.size / w
-                    val b = small(t + gapUs, MediaMetadataRetriever.OPTION_CLOSEST)
-                    val mo = if (b != null && b.first.size == a.size) shift(a, b.first, w, h).third else null
-                    got.add(Sample(t, a.average(), w, h, bars(a, w, h), mo))
-                    synchronized(this@Analyze) { done++; onP(done / (times.size + 1f)) }
-                }
-            } catch (_: Throwable) {} finally { try { mr.release() } catch (_: Throwable) {} }
+        fun one() { synchronized(this@Analyze) { done++; onP(done / (even.size + 1f)) } }
+        val got = java.util.Collections.synchronizedList(ArrayList<Sample>()); var fd: DoubleArray? = null
+        // hard limit 8 s for all of it (2.5/2.6 on the OnePlus 10T: one file took ~35 s)
+        val budget = 8_000L; fun left() = budget - (System.currentTimeMillis() - t0)
+        // ---- FFmpeg first: two at a time, and one picture at full size
+        val canFf = !testNoFf && Ff.available() && info.path.isNotEmpty() && File(info.path).canRead(); var viaFf = false
+        if (canFf) {
+            val half = (even.size + 1) / 2; val dj = java.util.concurrent.atomic.AtomicReference<DoubleArray?>(null)
+            withTimeoutOrNull(if (frag) left() else 5_000L) { coroutineScope {
+                launch { ffSamples(info, even.take(half), sw, sh, got) { one() } }; launch { ffSamples(info, even.drop(half), sw, sh, got) { one() } }
+                launch { ffDetail(info, even[even.size / 2])?.let { dj.set(it) } } } }
+            fd = dj.get(); viaFf = got.size >= minOf(2, even.size); Diag.count(if (viaFf) "analyze.via_ffmpeg" else "analyze.ffmpeg_gave_nothing")
         }
-        // two readers at once (each decodes on its own), plus the detail frame on a third
-        val half = (times.size + 1) / 2
-        val bg = com.goonightza.meconverter.core.appScope
-        // 3.32: on a phone whose frame reader keeps giving nothing (OnePlus 10T: FFmpeg read 2 of 3 analyses, after waiting
-        // 2.5 s each), FFmpeg reads first; Android's reader is given another chance every fifth time
-        val P = com.goonightza.meconverter.core.Prefs
-        val canFf = !frag && info.path.isNotEmpty() && File(info.path).canRead()
-        val nth = P.int("anaN", 0); P.putInt("anaN", nth + 1)
-        val ffFirst = canFf && P.int("anaFf", 0) >= 2 && nth % 5 != 0
-        if (ffFirst) Diag.count("analyze.ff_first")
-        val s1 = if (ffFirst) null else bg.launch(Dispatchers.IO) { samples(times.take(half)) }
-        val s2 = if (ffFirst) null else bg.launch(Dispatchers.IO) { samples(times.drop(half)) }
-        val full = bg.async(Dispatchers.IO) {
-            if (frag) return@async null
-            val mr = MediaMetadataRetriever()
-            try {
-                mr.setDataSource(ctx, info.uri)
-                // big pictures are read at half size; noise looks about half as strong there, so it is scaled back up
-                val big = minOf(info.w, info.h) > 1200
-                val t = times[times.size / 2]
-                val bmp = try { if (big) mr.getScaledFrameAtTime(t, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, info.dw / 2, info.dh / 2)
-                    else mr.getFrameAtTime(t, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) } catch (_: Throwable) { null } ?: return@async null
-                val cw = minOf(768, bmp.width); val ch = minOf(768, bmp.height)
-                val part = Bitmap.createBitmap(bmp, (bmp.width - cw) / 2, (bmp.height - ch) / 2, cw, ch); bmp.recycle()
-                val (p, w) = luma(part); part.recycle(); val h = p.size / w
-                doubleArrayOf(noise(p, w, h) * (if (big) 1.8 else 1.0), flatShare(p, w, h), detail(p, w, h))
-            } catch (_: Throwable) { null } finally { try { mr.release() } catch (_: Throwable) {} }
-        }
-        // Android's frame reader normally has its frames in 1–2 s; if it has (almost) nothing after 2.5 s, FFmpeg reads instead
-        if (frag) Diag.count("analyze.fragmented") else if (!ffFirst) withTimeoutOrNull(2_500L - (System.currentTimeMillis() - t0)) { s1?.join(); s2?.join() }
-        var viaFf = false
-        if (got.size < minOf(2, times.size) && info.path.isNotEmpty() && File(info.path).canRead()) {
+        if (frag) Diag.count("analyze.fragmented")
+        // ---- Android's readers for what FFmpeg cannot read (no path, a codec it does not have)
+        if (!viaFf && !frag && !testNoReader) {
             val more = java.util.Collections.synchronizedList(ArrayList<Sample>())
-            withTimeoutOrNull(budget - (System.currentTimeMillis() - t0) - 300) { ffSamples(info, times, sw, sh, more) }
-            if (more.size > got.size) { viaFf = true; stopF.set(true); Diag.count("analyze.via_ffmpeg"); synchronized(got) { got.clear(); got.addAll(more) } }
+            val r = byAndroid(ctx, info, even, gapUs, sw, sh, more, needDetail = fd == null, left().coerceAtLeast(3_000L)) { one() }
+            if (more.size > got.size) synchronized(got) { got.clear(); got.addAll(more) }
+            if (r != null) fd = r
         }
-        if (!viaFf) withTimeoutOrNull((budget - (System.currentTimeMillis() - t0)).coerceAtLeast(0)) { s1?.join(); s2?.join() }
-        stopF.set(true)
         val all = synchronized(got) { got.toList() }.sortedBy { it.t }
-        // what this phone's readers did: FFmpeg needed (or failed while it went first) / Android's reader gave the frames
-        if (canFf) { val k = P.int("anaFf", 0)
-            P.putInt("anaFf", when { ffFirst && !viaFf -> 0; !ffFirst && viaFf -> (k + 1).coerceAtMost(5); !ffFirst && all.size >= 2 -> (k - 1).coerceAtLeast(0); else -> k }) }
         Diag.time("analyze.samples", System.currentTimeMillis() - t0)
-        // the detail frame: waited for only within the limit (else planned without it)
-        // (when Android's reader was too slow for the samples, it is not waited for here either)
-        val fd = withTimeoutOrNull(if (viaFf) 300L else (budget - (System.currentTimeMillis() - t0)).coerceAtLeast(200)) { full.await() }
         if (fd == null) Diag.count("analyze.detail_timeout")
         val nz = fd?.get(0) ?: 0.0; val fl = fd?.get(1) ?: 0.0; val dt = fd?.get(2) ?: 1.0
         val fw = all.firstOrNull()?.w ?: 0; val fh = all.firstOrNull()?.h ?: 0
@@ -255,10 +243,67 @@ object Analyze {
         onP(1f)
         val took = System.currentTimeMillis() - t0
         Diag.time("analyze.quick", took)
-        if (took > 5000) Diag.note("analyze.slow", String.format(Locale.US, "%d ms · %dx%d %.0f fps %s%s · %d s · %d of %d frames%s · first frame %s · detail frame %s",
-            took, info.dw, info.dh, info.fps, info.vMime.substringAfter("/"), if (frag) " in fragments" else "", info.durMs / 1000, all.size, times.size, if (viaFf) " (FFmpeg keyframes)" else "",
-            if (firstAt.get() >= 0) "${firstAt.get()} ms" else "none", if (fd != null) "yes" else "no"))
+        if (took > 5000) Diag.note("analyze.slow", String.format(Locale.US, "%d ms · %dx%d %.0f fps %s%s · %d s · %d of %d frames%s · detail frame %s",
+            took, info.dw, info.dh, info.fps, info.vMime.substringAfter("/"), if (frag) " in fragments" else "", info.durMs / 1000, all.size, even.size, if (viaFf) " (FFmpeg)" else "",
+            if (fd != null) "yes" else "no"))
         Feat(mo, 0.0, nz, if (all.isNotEmpty()) all.map { it.luma }.average() else 128.0, fl, dt, crop,
             motions.sortedByDescending { it.second }.map { it.first }.ifEmpty { listOf(info.durMs / 2) }, motions.sortedBy { it.first })
+    }
+
+    /**
+     * The same by Android's frame readers, two at a time and one for the full-size picture. They run outside the caller's
+     * scope: a read that hangs cannot be interrupted, and the analysis does not wait for it.
+     */
+    private suspend fun byAndroid(ctx: Context, info: Info, even: List<Long>, gapUs: Long, sw: Int, sh: Int, got: MutableList<Sample>, needDetail: Boolean, limit: Long, onOne: () -> Unit): DoubleArray? {
+        val t0 = System.currentTimeMillis(); fun left() = (limit - (System.currentTimeMillis() - t0)).coerceAtLeast(0)
+        val bg = com.goonightza.meconverter.core.appScope
+        // each point moved to its keyframe (quick with the file's index), so the motion pair starts there (3.31: waited for 2 s
+        // at most: opening a file can hang there)
+        val syncs: List<Long> = withTimeoutOrNull(minOf(2_000L, limit / 2)) { bg.async(Dispatchers.IO) {
+            val out = ArrayList<Long>(); if (testSyncStallMs > 0) Thread.sleep(testSyncStallMs)
+            val ex = MediaExtractor()
+            try { ex.setDataSource(ctx, info.uri, null)
+                val vt = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
+                if (vt != null) { ex.selectTrack(vt)
+                    for (t in even) { if (System.currentTimeMillis() - t0 > 2_000) break; ex.seekTo(t, MediaExtractor.SEEK_TO_PREVIOUS_SYNC); val st = ex.sampleTime; if (st >= 0) out.add(st) } }
+            } catch (_: Throwable) {} finally { try { ex.release() } catch (_: Throwable) {} }
+            out }.await() } ?: emptyList<Long>().also { Diag.count("analyze.sync_timeout") }
+        val times = if (syncs.size == even.size) syncs.distinct() else even
+        val stopF = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun samples(ts: List<Long>) {
+            if (ts.isEmpty()) return
+            val mr = MediaMetadataRetriever()
+            try {
+                mr.setDataSource(ctx, info.uri)
+                fun small(t: Long, opt: Int): Pair<IntArray, Int>? = try { mr.getScaledFrameAtTime(t, opt, sw, sh)?.let { b -> val r = luma(b); b.recycle(); r } } catch (_: Throwable) { null }
+                for (t in ts) {
+                    if (stopF.get()) break
+                    val (a, w) = small(t, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: continue
+                    if (stopF.get()) break
+                    val h = a.size / w; val b = small(t + gapUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                    val mo = if (b != null && b.first.size == a.size) shift(a, b.first, w, h).third else null
+                    if (stopF.get()) break
+                    got.add(Sample(t, a.average(), w, h, bars(a, w, h), mo)); onOne()
+                }
+            } catch (_: Throwable) {} finally { try { mr.release() } catch (_: Throwable) {} }
+        }
+        val half = (times.size + 1) / 2
+        val s1 = bg.launch(Dispatchers.IO) { samples(times.take(half)) }; val s2 = bg.launch(Dispatchers.IO) { samples(times.drop(half)) }
+        val full = if (!needDetail) null else bg.async(Dispatchers.IO) {
+            val mr = MediaMetadataRetriever()
+            try {
+                mr.setDataSource(ctx, info.uri)
+                // big pictures are read at half size; noise looks about half as strong there, so it is scaled back up
+                val big = minOf(info.w, info.h) > 1200; val t = times[times.size / 2]
+                val bmp = try { if (big) mr.getScaledFrameAtTime(t, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, info.dw / 2, info.dh / 2)
+                    else mr.getFrameAtTime(t, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) } catch (_: Throwable) { null } ?: return@async null
+                val cw = minOf(768, bmp.width); val ch = minOf(768, bmp.height)
+                val part = Bitmap.createBitmap(bmp, (bmp.width - cw) / 2, (bmp.height - ch) / 2, cw, ch); bmp.recycle()
+                val (p, w) = luma(part); part.recycle(); val h = p.size / w
+                doubleArrayOf(noise(p, w, h) * (if (big) 1.8 else 1.0), flatShare(p, w, h), detail(p, w, h))
+            } catch (_: Throwable) { null } finally { try { mr.release() } catch (_: Throwable) {} }
+        }
+        withTimeoutOrNull(left()) { s1.join(); s2.join() }; stopF.set(true)
+        return full?.let { f -> withTimeoutOrNull(left().coerceAtLeast(200)) { f.await() } }
     }
 }

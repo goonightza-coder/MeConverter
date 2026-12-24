@@ -34,12 +34,12 @@ object Caps {
     fun hw(mime: String) = all.any { it.mime == mime && it.hw }
 
     /** AV1 needs Android 14 to be written into MP4 by the phone itself. */
-    fun av1Usable() = Build.VERSION.SDK_INT >= 34 && hw(MimeTypes.VIDEO_AV1) && Prefs.bool("av1hw", true)
+    fun av1Usable() = Build.VERSION.SDK_INT >= 34 && hw(MimeTypes.VIDEO_AV1) && com.goonightza.meconverter.core.Chance.ok("av1hw")
 
     /** The codec for new files on this phone. */
     fun best(): String = when {
         av1Usable() -> MimeTypes.VIDEO_AV1
-        encoder(MimeTypes.VIDEO_H265) != null && Prefs.bool("hevcOk", true) -> MimeTypes.VIDEO_H265
+        encoder(MimeTypes.VIDEO_H265) != null -> MimeTypes.VIDEO_H265
         else -> MimeTypes.VIDEO_H264
     }
 

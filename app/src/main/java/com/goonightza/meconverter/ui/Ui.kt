@@ -19,7 +19,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -217,9 +219,11 @@ private val thumbs = LruCache<String, ImageBitmap>(80)
 /** Android's own thumbnail for a video (cached). */
 @Composable fun Thumb(uri: Uri?, modifier: Modifier, tint: Color = Color(0xFF24324A), w: Int = 192, h: Int = 144) {
     val ctx = LocalContext.current
-    val img by produceState<ImageBitmap?>(uri?.let { thumbs.get("$it/$w") }, uri) {
-        if (uri == null || value != null) return@produceState
-        value = withContext(Dispatchers.IO) { try { ctx.contentResolver.loadThumbnail(uri, Size(w, h), null).asImageBitmap().also { thumbs.put("$uri/$w", it) } } catch (_: Throwable) { null } }
+    // (3.33: kept per video: the queue's card went on showing the picture of the file before)
+    var img by remember(uri, w) { mutableStateOf(uri?.let { thumbs.get("$it/$w") }) }
+    LaunchedEffect(uri, w) {
+        if (uri == null || img != null) return@LaunchedEffect
+        img = withContext(Dispatchers.IO) { try { ctx.contentResolver.loadThumbnail(uri, Size(w, h), null).asImageBitmap().also { thumbs.put("$uri/$w", it) } } catch (_: Throwable) { null } }
     }
     Box(modifier.clip(RoundedCornerShape(10.dp)).background(tint), contentAlignment = Alignment.Center) {
         img?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) } ?: Ico(Ic.play, 18.dp, INK)

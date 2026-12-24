@@ -44,6 +44,14 @@ clip "testsrc2=size=1920x1080:rate=30:duration=4" 720 4 12M hd.mp4
 clip "testsrc2=size=960x540:rate=30:duration=6,hue=h=40" 700 6 6M n.mp4
 # a video that belongs to another app (pushed by the shell), for deleting the original in the background
 ffmpeg -v error -y -f lavfi -i "testsrc2=size=640x360:rate=30:duration=5,hue=h=200" -f lavfi -i "sine=frequency=610:duration=5:sample_rate=48000" -c:v libx264 -preset veryfast -b:v 3M -pix_fmt yuv420p -c:a aac -b:a 128k -ac 2 -shortest /tmp/owned_o.mp4
+# 3.33: another one, for replacing it while the app is not on the screen
+ffmpeg -v error -y -f lavfi -i "testsrc2=size=640x360:rate=30:duration=5,hue=h=100" -f lavfi -i "sine=frequency=560:duration=5:sample_rate=48000" -c:v libx264 -preset veryfast -b:v 3M -pix_fmt yuv420p -c:a aac -b:a 128k -ac 2 -shortest /tmp/owned_2.mp4
+ffmpeg -v error -y -f lavfi -i "testsrc2=size=640x360:rate=30:duration=5,hue=h=20" -f lavfi -i "sine=frequency=530:duration=5:sample_rate=48000" -c:v libx264 -preset veryfast -b:v 3M -pix_fmt yuv420p -c:a aac -b:a 128k -ac 2 -shortest /tmp/owned_3.mp4
+# a wide picture with black bars; the same with something in the lower bar from 9.2 to 10.8 s, between the places the
+# analysis looks at (subtitles); two sound tracks
+clip "testsrc2=size=640x264:rate=30:duration=20,pad=640:360:0:48:black" 450 20 2M barn.mp4 -g 30
+clip "testsrc2=size=640x264:rate=30:duration=20,pad=640:360:0:48:black,drawbox=x=220:y=326:w=200:h=18:color=white:t=fill:enable='between(t,9.2,10.8)'" 455 20 2M bars.mp4 -g 30
+ffmpeg -v error -y -i $T/s.mp4 -f lavfi -i "sine=frequency=800:duration=4:sample_rate=48000" -map 0:v -map 0:a -map 1:a -c:v copy -c:a:0 copy -c:a:1 aac $T/two.mp4
 ffprobe -v error -show_entries stream_side_data=rotation:stream=color_transfer -of compact $T/p.mp4 $T/h.mp4 || true; ffprobe -v error -show_entries format_tags -of compact $T/a.mp4 || true
 ls -la $T
-mkdir -p rel && cp /tmp/owned_o.mp4 rel/owned_o.mp4
+mkdir -p rel && cp /tmp/owned_*.mp4 rel/

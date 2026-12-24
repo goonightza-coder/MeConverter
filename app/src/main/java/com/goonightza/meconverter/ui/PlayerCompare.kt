@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -58,6 +59,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.Locale
+
+/** What was cut off the original when this file was made (black bars), if anything. */
+internal fun cropOf(i: Item): com.goonightza.meconverter.engine.Crop? { val x = com.goonightza.meconverter.core.Prefs.string("made_${i.id}", "").split(':')
+    val c = if (x.size >= 4 && x[0].isNotEmpty()) try { com.goonightza.meconverter.engine.Crop(x[2].toInt(), x[3].toInt(), x[0].toInt(), x[1].toInt()) } catch (_: Throwable) { null } else null
+    return c?.takeIf { i.srcW > 0 && i.srcH > 0 && it.w in 1..i.srcW && it.h in 1..i.srcH } }
 
 /** One video in a TextureView (from the layout file), shown in Compose. */
 @Composable private fun Video(p: ExoPlayer, m: Modifier) = AndroidView(factory = { c ->
@@ -155,6 +161,14 @@ private fun ComparePlayer(it: Item, frameMs: Long, onBack: () -> Unit) {
         while (w < 60 && !(b.playbackState == Player.STATE_READY && a.playbackState == Player.STATE_READY)) { delay(100); w++ }
         if (!playing && !dragging) { play(true); Diag.count("compare.autoplay") }
     }
+    // 3.33: the screen goes off or another app comes up: both stop (two players went on for the rest of the film, unseen)
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(owner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP && playing) { playing = false; a.pause(); b.pause(); Diag.count("compare.stopped_unseen") } }
+        owner.lifecycle.addObserver(obs); onDispose { owner.lifecycle.removeObserver(obs) }
+    }
+    // the original's black bars were cut from the new file: the original is shown without them too, so both lie on each other
+    val cutOff = remember { cropOf(it) }
     // keep the two in step while playing
     LaunchedEffect(Unit) {
         // 3.26: the original catches up or waits by playing a touch faster or slower. It used to jump, and a jump in a file
@@ -190,7 +204,9 @@ private fun ComparePlayer(it: Item, frameMs: Long, onBack: () -> Unit) {
             val zoomed = Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = off.x; translationY = off.y }
             Box(zoomed) { Video(b, Modifier.fillMaxSize()) }
             // the original, cut at the line (the cut is on the screen, not on the zoomed picture)
-            Box(Modifier.fillMaxSize().drawWithContent { clipRect(right = size.width * cut) { this@drawWithContent.drawContent() } }) { Box(zoomed) { Video(a, Modifier.fillMaxSize()) } }
+            Box(Modifier.fillMaxSize().drawWithContent { clipRect(right = size.width * cut) { this@drawWithContent.drawContent() } }) { Box(zoomed) { Video(a, if (cutOff == null) Modifier.fillMaxSize() else Modifier.layout { m, c ->
+                val w = (c.maxWidth * it.srcW.toFloat() / cutOff.w).toInt(); val h = (c.maxHeight * it.srcH.toFloat() / cutOff.h).toInt(); val p = m.measure(androidx.compose.ui.unit.Constraints.fixed(w, h))
+                layout(c.maxWidth, c.maxHeight) { p.place(-(cutOff.x * w / it.srcW), -(cutOff.y * h / it.srcH)) } }) } }
             // the line and its handle
             if (!hold) {
                 val d = LocalDensity.current

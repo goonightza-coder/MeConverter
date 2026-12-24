@@ -116,7 +116,7 @@ object Library {
             // encoder at once instead of after the analysis
             // (a file that took long once is not looked at again at every start)
             val slow = Prefs.string("slowAna", "").split(',').toSet()
-            if (!Jobs.running) cand.take(3).filter { "${it.id}" !in slow }.forEach { v -> if (!Convert.aheadByMedia.containsKey(v.id))
+            if (!Jobs.running && Convert.heatNow() < 2) cand.take(3).filter { "${it.id}" !in slow }.forEach { v -> if (!Convert.aheadByMedia.containsKey(v.id))
                 Convert.aheadByMedia[v.id] = v.size to com.goonightza.meconverter.core.appScope.async(Dispatchers.Default) {
                     val t0 = System.currentTimeMillis()
                     try { Analyze.quick(ctx, Probe.read(ctx, v.uri)) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }

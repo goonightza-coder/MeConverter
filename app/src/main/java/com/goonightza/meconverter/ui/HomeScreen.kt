@@ -173,7 +173,9 @@ fun HomeScreen(act: Act) {
         if (cand.isNotEmpty() || picking) BottomBar {
             val sel = all.filter { it.id in picked }
             // 3.24: said before anything starts, not when the storage is full half-way
-            if (askAll || sel.isNotEmpty()) SpaceWarning((if (askAll) cand else sel).let { l -> l.sumOf { it.estNew() } + (l.maxOfOrNull { it.estNew() } ?: 0L) * 2 })
+            if (askAll || sel.isNotEmpty()) SpaceWarning((if (askAll) cand else sel).let { l -> val most = l.maxOfOrNull { it.estNew() } ?: 0L
+                // originals deleted for good make room as the queue goes on: only the work on the largest one has to fit
+                if (com.goonightza.meconverter.engine.Dest.fromPrefs() == com.goonightza.meconverter.engine.Dest.REPLACE_DELETE && !(Prefs.muteAll && !Prefs.muteGone)) most * 3 + 200_000_000L else l.sumOf { it.estNew() } + most * 2 })
             when {
                 picking && sel.isEmpty() -> { Txt(t("ติ๊กวิดีโอที่ต้องการ", "Tick the videos you want"), 13, MUT)
                     Ghost(t("เลือกทั้งหมด", "Select all"), modifier = Modifier.fillMaxWidth()) { picked = shown.filter { canPick(it) }.map { it.id }.toSet() } }
@@ -205,6 +207,8 @@ fun res(w: Int, h: Int): String? { val s = minOf(w, h); return when { s <= 0 -> 
 
 /** Shown when the new files (and the work on the largest one) may not fit on the phone. */
 @Composable fun SpaceWarning(need: Long) {
+    val trash = com.goonightza.meconverter.engine.Dest.fromPrefs() == com.goonightza.meconverter.engine.Dest.REPLACE_TRASH
     val free = androidx.compose.runtime.remember(need) { com.goonightza.meconverter.engine.Convert.freeBytes(android.os.Environment.getExternalStorageDirectory()) }
-    if (need + 500_000_000L > free) Txt(t("⚠ พื้นที่อาจไม่พอ: ต้องใช้ราว ${mb(need)} ว่าง ${mb(free)}", "⚠ Storage may run out: about ${mb(need)} needed, ${mb(free)} free"), 13, WARNINK)
+    if (need + 500_000_000L > free) Txt(t("⚠ พื้นที่อาจไม่พอ: ต้องใช้ราว ${mb(need)} ว่าง ${mb(free)}", "⚠ Storage may run out: about ${mb(need)} needed, ${mb(free)} free") +
+        (if (trash) t(" · ต้นฉบับในถังขยะยังกินพื้นที่จนกว่าจะล้าง", " · originals in the trash take space until it is emptied") else ""), 13, WARNINK)
 }

@@ -14,6 +14,7 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import androidx.media3.common.MimeTypes
 import com.goonightza.meconverter.BuildConfig
+import com.goonightza.meconverter.core.Chance
 import com.goonightza.meconverter.core.CrashLog
 import com.goonightza.meconverter.core.Db
 import com.goonightza.meconverter.core.Diag
@@ -77,7 +78,14 @@ object Convert {
     fun freeBytes(dir: File) = testFree ?: try { StatFs(dir.path).availableBytes } catch (_: Throwable) { Long.MAX_VALUE }
     private fun pieceName(i: Int) = "piece_%03d.mp4".format(Locale.US, i)
 
-    suspend fun run(ctx: Context, it: Item, stage: (Stage, Float, String) -> Unit = { s, p, d -> onStage(s, p, d) }): Outcome = withContext(Dispatchers.IO) {
+    /** Whether another waiting file would fit in the room that is left (the queue's answer): then a file too big for it waits. */
+    @Volatile var otherFits: (Item, Long) -> Boolean = { _, _ -> false }
+
+    /**
+     * [commit] writes a finished file down the moment it is saved. 3.33: it was written after this returned, so a stop in the
+     * last moment threw the result away: the new file stayed in the gallery, unknown to the app, and was made once more.
+     */
+    suspend fun run(ctx: Context, it: Item, commit: (Outcome) -> Unit = {}, stage: (Stage, Float, String) -> Unit = { s, p, d -> onStage(s, p, d) }): Outcome = withContext(Dispatchers.IO) {
         val tmp = File(ctx.cacheDir, "work${it.id}").apply { deleteRecursively(); mkdirs() }
         val fp = it.fp.ifEmpty { try { Probe.fingerprint(ctx, Uri.parse(it.uri), it.size.takeIf { s -> s > 0 } ?: sizeOf(ctx, Uri.parse(it.uri)), it.durMs) } catch (_: Throwable) { "" } }
         // 3.25: a file that ended the app three times without getting further is left alone (the queue goes on)
@@ -89,8 +97,9 @@ object Convert {
             var o = try { go(false) } catch (e: CancellationException) { throw e } catch (e: NoGain) { throw e } catch (e: SourceGone) { throw e }
                 // anything the playbook does not know: once more in safe mode, from the start
                 catch (e: Throwable) { currentCoroutineContext().ensureActive(); CrashLog.record(e, "convert"); Diag.count("convert.unknown"); null }
+            if (o?.status == "done") { commit(o); savedDown(); Work.drop(ctx, it.id); return@withContext o }
             currentCoroutineContext().ensureActive()
-            if (o == null || o.again) { Care.did("safe"); Work.drop(ctx, it.id); delay(1500); o = go(true) }
+            if (o == null || o.again) { Care.did("safe"); Work.drop(ctx, it.id); delay(1500); o = go(true); if (o.status == "done") { commit(o); savedDown(); Work.drop(ctx, it.id); return@withContext o } }
             // stopped while it was ending (a piece's error can arrive with the stop): the finished pieces stay for next time
             currentCoroutineContext().ensureActive()
             Work.drop(ctx, it.id); o
@@ -103,18 +112,23 @@ object Convert {
         finally { Care.ended(it.uri); active.decrementAndGet(); tmp.deleteRecursively(); ahead.remove(it.id) }
     }
 
-    /**
-     * Where each piece starts (microseconds) and how many frames it has. Short videos = one piece; longer = about a
-     * minute each, starting on a keyframe of the original, so a piece can be cut out without decoding and holds exactly
-     * its own frames.
-     */
+    // ---- the new file being saved: noted before its first byte, forgotten once it is written down (3.33)
+    private const val SAVING = "saving"
+    private fun saving(id: Long, uri: Uri) = Prefs.putNow(SAVING, "$id|$uri")
+    private fun savedDown() = Prefs.putNow(SAVING, "")
+    private fun remove(ctx: Context, u: Uri) = try { if (u.authority == MediaStore.AUTHORITY) ctx.contentResolver.delete(u, null, null) > 0 else DocumentsContract.deleteDocument(ctx.contentResolver, u) } catch (_: Throwable) { false }
+    /** At app start: a new file saved just before the app ended, that no entry knows, is taken away again. */
+    fun dropHalfSaved(ctx: Context) {
+        val s = Prefs.string(SAVING, ""); if (s.isEmpty()) return
+        val id = s.substringBefore('|').toLongOrNull() ?: 0L; val uri = s.substringAfter('|')
+        if (uri.isNotEmpty() && uri !in Db.outputUris() && Db.get(id)?.status != "done") { if (remove(ctx, Uri.parse(uri))) Diag.count("save.half_removed") }
+        savedDown()
+    }
+
     /**
      * How far the new file is from the original at one moment: one frame of each, made small, compared (PSNR), one
-     * thread. Null when it could not be read. 3.23: used after converting, on every piece (Quality), no longer while
-     * converting (3.18: it made converting slower and the phone warm).
+     * thread. Null when it could not be read. Its parts: all, light, and the two colour channels.
      */
-    suspend fun matchAt(src: String, out: String, atMs: Long, crop: Crop?, outAtMs: Long = atMs): Double? = matchAll(src, out, atMs, crop, outAtMs)?.get(0)
-    /** The same with its parts: all, light, and the two colour channels. */
     suspend fun matchAll(src: String, out: String, atMs: Long, crop: Crop?, outAtMs: Long = atMs, memo: ReadMemo? = null): DoubleArray? {
         val ru = if (atMs >= 1100 && memo?.first() == true) 1000L else 0L
         val v = matchOnce(src, out, atMs, crop, outAtMs, ru) ?: return null
@@ -127,7 +141,7 @@ object Convert {
         return w?.takeIf { it[0] > v[0] } ?: v
     }
     private suspend fun matchOnce(src: String, out: String, atMs: Long, crop: Crop?, outAtMs: Long, runUp: Long): DoubleArray? {
-        val ss = String.format(Locale.US, "%.3f", (atMs - runUp + (if (runUp == 0L) Clock.testHoldMs else 0L)) / 1000.0 + 0.05); val from = if (runUp > 0) "trim=start=${runUp / 1000.0}," else ""; val so = String.format(Locale.US, "%.3f", outAtMs / 1000.0 + 0.05)
+        val ss = String.format(Locale.US, "%.3f", (atMs - runUp + Clock.held(atMs - runUp, atMs)) / 1000.0 + 0.05); val from = if (runUp > 0) "trim=start=${runUp / 1000.0}," else ""; val so = String.format(Locale.US, "%.3f", outAtMs / 1000.0 + 0.05)
         val c = crop?.let { "crop=${it.w}:${it.h}:${it.x}:${it.y}," } ?: ""
         val r = Ff.run(listOf("-hide_banner", "-nostdin", "-nostats", "-v", "info", "-threads", "1", "-ss", so, "-i", out, "-threads", "1", "-ss", ss, "-i", src,
             "-filter_threads", "1", "-an", "-sn", "-dn", "-lavfi", "[0:v]trim=end_frame=1,setpts=PTS-STARTPTS,scale=160:90,format=yuv420p[a];[1:v]${from}trim=end_frame=1,setpts=PTS-STARTPTS,${c}scale=160:90,format=yuv420p[b];[a][b]psnr",
@@ -143,7 +157,19 @@ object Convert {
     /** Emulator test only: copying into the chosen folder stops after it began, once. */
     @Volatile var testSaveFail = false
     /** Android's heat level (0 normal, 1 warm, 2 hot, 3 very hot …), for the converter, the queue and the screens. */
-    fun heatNow(): Int = testHeat ?: try { (appCtx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).currentThermalStatus } catch (_: Throwable) { 0 }
+    // 3.33: the battery's own warmth counts too (Android's level goes by the chip; converting for hours on the charger warms
+    // the battery most): from 43 °C one piece at a time, from 46 °C a rest until it is under 44 °C
+    fun heatNow(): Int { testHeat?.let { return it }
+        val s = try { (appCtx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).currentThermalStatus } catch (_: Throwable) { 0 }
+        val b = testBattery ?: batteryTenths(); if (b >= 460) { if (!battRest) Diag.count("battery.too_warm"); battRest = true } else if (b < 440) battRest = false
+        return maxOf(s, if (battRest) 3 else if (b >= 430) 2 else 0) }
+    @Volatile private var battRest = false; @Volatile private var battAt = 0L; @Volatile private var batt = 0
+    /** Emulator test only: the battery's temperature (tenths of a degree). */
+    @Volatile var testBattery: Int? = null
+    /** The battery's temperature in tenths of a degree (read every 5 seconds at most). */
+    fun batteryTenths(): Int { val now = System.currentTimeMillis(); if (now - battAt < 5_000) return batt; battAt = now
+        batt = try { appCtx.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))?.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0 } catch (_: Throwable) { 0 }
+        return batt }
     private fun hot() = heatNow() >= android.os.PowerManager.THERMAL_STATUS_MODERATE
     /** Very hot: the queue rests; so does everything done beside the chip (3.32). */
     fun resting() = heatNow() >= android.os.PowerManager.THERMAL_STATUS_SEVERE
@@ -161,7 +187,6 @@ object Convert {
         fun first(): Boolean = runUp.get() > plain.get()
         fun worked(withRunUp: Boolean) { (if (withRunUp) runUp else plain).incrementAndGet() }
     }
-    private fun warm() = heatNow() >= android.os.PowerManager.THERMAL_STATUS_LIGHT
 
     /** The original's bytes in each piece (from the same pass): how busy each part is, when the analysis had no samples. */
     @Volatile private var lastBytes: List<Long> = emptyList()
@@ -262,10 +287,16 @@ object Convert {
     @Volatile var testCrash = false
     @Volatile var testNoGain = false
     @Volatile var testFree: Long? = null
+    /** How long a hot phone (not very hot) makes one piece at a time (shorter in the emulator test). */
+    @Volatile var testHotMs = 300_000L
     /** Emulator test only: this piece is taken for faulty once when it is looked at before joining. */
     @Volatile var testOddPiece: Int? = null
     /** Emulator test only: the encoded piece looks wrong once (the encoder is blamed). */
     @Volatile var testBadPiece: Int? = null
+    /** Emulator test only: a fault is said to be found after joining, once (one-piece files: made again with standard settings). */
+    @Volatile var testBadJoin = false
+    /** Emulator test only: a short clip is said to have come out this far below its target, once. */
+    @Volatile var testShortLow = 0.0
     /** Emulator test only: another limit for the looks and measurings beside converting (the emulator is many times slower). */
     @Volatile var testExtraMs: Long? = null
     /** Emulator test only: the piece and its part of the original look too long once (the original is blamed). */
@@ -382,13 +413,14 @@ object Convert {
         val info = if (Probe.fragmented(info0.path) && info0.durMs < 3_000) Probe.ffDurMs(info0.path).takeIf { it > info0.durMs }
             ?.let { Diag.count("probe.fragment_length"); info0.copy(durMs = it) } ?: info0 else info0
         if (Db.isOutput(item.fp)) return Outcome("skipped", t("เป็นไฟล์ที่แอปบีบแล้ว", "Already made by this app"))
-        Db.doneFor(item.fp)?.let { d -> if (d.id != item.id) return Outcome("skipped", t("เคยบีบแล้ว", "Converted before")) }
+        Db.doneFor(item.fp)?.let { d -> if (d.id != item.id && d.status == "done") return Outcome("skipped", t("เคยบีบแล้ว", "Converted before")) }
         gate(0)
         val over = Over.dec(item.over); val over0 = over
         val target = if (over.target > 0) over.target else if (over.share) Prefs.shareMax else 0L
         var job = Db.job(item.id)?.takeIf { j -> j.mode == "v2" && j.fp == item.fp && File(j.dir).isDirectory && Planner.dec(j.plan.substringBefore('|')) != null }
         if (job == null) Work.drop(ctx, item.id)
         if (safe) Diag.count("convert.safe_mode")
+        if (job == null) Checks.fileStarts()
         var feat: Feat? = null; var waitAnalyze = 0L; var waitAudio = 0L; var encMs = 0L
         val oneOnly = java.util.concurrent.atomic.AtomicBoolean(false)
         val rates = java.util.concurrent.ConcurrentLinkedQueue<Double>(); var lanesUsed = false; var lanesK = 1
@@ -398,7 +430,7 @@ object Convert {
         // per piece: kbps asked, kbps made, ceiling steps added
         val pstat = java.util.concurrent.ConcurrentHashMap<Int, Triple<Int, Int, Int>>()
         // bits actually used / bits planned (the first piece's quality can change the rest of a long video)
-        var kRatio = 1.0
+        var kRatio = 1.0; var shortScore: Quality.Score? = null
         // 3.19: what the app decided by itself for this file, in plain words (shown in History)
         val ai: MutableList<String> = java.util.Collections.synchronizedList(ArrayList())
         if (safe) ai.add(t("มีปัญหาที่ไม่รู้จัก · บีบแบบปลอดภัยให้ใหม่", "Unknown trouble · made again in safe mode"))
@@ -427,6 +459,9 @@ object Convert {
             waitAnalyze = System.currentTimeMillis() - ta
             plan = Planner.make(info, feat, over.o, target, q = over.q(), maxShort = over.r())
             if (plan.skip != null) return Outcome("skipped", plan.skip)
+            // 3.33: black bars are cut only after every keyframe was looked at (subtitles in them, scenes that fill the picture)
+            plan.crop?.let { c -> onStage(Stage.ANALYZE, 0.95f, t("ตรวจขอบดำทั้งเรื่อง", "Checking the black bars")); val sure = Analyze.sureCrop(info, c)
+                if (sure != c) { feat = feat?.copy(crop = sure); plan = Planner.make(info, feat, over.o, target, q = over.q(), maxShort = over.r()); if (plan.skip != null) return Outcome("skipped", plan.skip) } }
             // 3.24: made before at this size: starts from what its own earlier runs showed
             if (target == 0L) Runs.advice(Runs.of(item.fp), minOf(plan.w, plan.h), over.q())?.let { ad ->
                 val v = (ad.kbps * 1000L).coerceAtLeast(120_000); val f = v.toDouble() / plan.vBps.coerceAtLeast(1)
@@ -437,6 +472,7 @@ object Convert {
         // room for the pieces and the new file; the service waits here for space, then the check is repeated
         // (3.32: an original the app cannot read where it lies is copied first: its size counts too)
         val need = plan.estBytes * 3 + 200_000_000L + (if (info.path.isEmpty() || !File(info.path).canRead()) info.size else 0L)
+        if (job == null) { val free = freeBytes(Work.base(ctx)); if (free < need && otherFits(item, free)) { Diag.count("space.smaller_first"); return Outcome("defer") } }
         gate(need)
         if (freeBytes(Work.base(ctx)) < need) return Outcome("failed", t("ที่ว่างในเครื่องไม่พอ", "Not enough free space"))
         val dir = job?.let { File(it.dir) } ?: Work.dirFor(ctx, item)
@@ -461,7 +497,7 @@ object Convert {
         // The pieces are cut by Android's times as ever; where they belong is proven by their pictures before joining (prove)
         val own = if (job == null && src.isNotEmpty()) try { Clock.line(src, if (asked1) listOf(0L) else b0, info.fps) } catch (e: CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "clock"); null } else null
         val onePass = asked1 || own?.whole == true
-        val srcBytes = if (job == null && !onePass) lastBytes else emptyList()
+        val srcBytes = if ((job == null || reread) && !onePass) lastBytes else emptyList()
         val uneven = if (job == null) (own != null).also { Prefs.putBool("uneven_${item.id}", it) } else Prefs.bool("uneven_${item.id}", false)
         val b = if (onePass) listOf(0L) else b0; val counts = if (onePass) emptyList() else c0
         val cutOut = if (src.isEmpty()) 0L else Clock.shown(src).let { (k, us) -> if (k > 1 && us < info.durMs * 1000 - 200_000) us else 0L }
@@ -469,6 +505,7 @@ object Convert {
         // 3.31: a look reads the original from its keyframe before that moment, so it is made right after one (OnePlus 10T,
         // 3.30: 1.76 s a look, the original's keyframe lay just after the moment, so 5 s of it were decoded each time)
         val keyTimes = if (job == null || reread) lastKeys else LongArray(0); val readMemo = ReadMemo(uneven); val gopMs = (Fast.gopS() * 1000).toLong()
+        if (Clock.testHoldMs > 0) Clock.testKeys = keyTimes
         val firstOf = IntArray(counts.size + 1).also { a -> counts.forEachIndexed { i, c -> a[i + 1] = a[i] + c } }
         if (job == null && lastOdd) { Diag.count("vmaf.forced_odd_source") }
         if (onePass) ai.add(if (Prefs.bool("onePass_" + item.uri.hashCode(), false)) t("บีบใหม่แบบรอบเดียวให้ภาพตรงต้นฉบับ", "Made again in one pass to match the original")
@@ -487,11 +524,11 @@ object Convert {
         val t0 = System.currentTimeMillis()
         val n = b.size; val durUs = info.durMs * 1000
         fun len(i: Int) = (b.getOrNull(i + 1) ?: durUs) - b[i]
-        fun lookRel(i: Int): Long? = Look.pickRel(len(i) / 1000, b[i], keyTimes, gopMs, if (readMemo.first()) 1_250 else 250)?.also { Diag.count("look.at_key") }
+        fun lookRel(i: Int): Long? = Look.pickRel(len(i) / 1000, b[i], keyTimes, gopMs)?.also { Diag.count("look.at_key") }
         var out = File(tmp, "out.mp4")
         val r: Boolean = coroutineScope {
             // the sound is made by the CPU at the same time as the picture by the encoder chip
-            val aud = async(Dispatchers.IO) { audio(src, plan, dir, info.aChannels, info.durMs) }
+            val aud = async(Dispatchers.IO) { restWhileVeryHot("audio"); audio(src, plan, dir, info.aChannels, info.durMs) }
             var j = job!!
             // pieces finished in an earlier run (only these count as "resumed")
             val doneBefore = j.done
@@ -581,7 +618,7 @@ object Convert {
                     val fine = if (testFault.remove(i, "bad")) { v = 5.0; false } else try { run {
                         // a long film in one piece: a picture every two minutes
                         val l = len(i) / 1000; val rels = if (n > 1 || l < 240_000) listOf(lookRel(i)) else (0 until (l / 120_000).toInt().coerceAtMost(60)).map { k -> (k * 120_000L + 60_000L) as Long? }
-                        var ok = true; for (rel in rels) { val x = Look.at(src, File(dir, pieceName(i)), pp(i), b[i] / 1000, l, rel, readMemo); v = minOf(v, x.v); if (!x.sure) sure = false
+                        var ok = true; for (rel in rels) { val x = Look.at(src, File(dir, pieceName(i)), pp(i), b[i] / 1000, l, rel, readMemo, uneven); v = minOf(v, x.v); if (!x.sure) sure = false
                             if (x.colour < 99) { toneN.incrementAndGet(); if (x.colour < 20) toneBad.incrementAndGet() }
                             if (!x.ok) { ok = false; Diag.note("look.why", "part ${i + 1}: ${"%.1f".format(Locale.US, x.v)} dB, ${x.why} | ${Diag.noteOf("look.why")}".take(400)); break } }
                         ok && !testLookWrong } } catch (e: CancellationException) { throw e } catch (_: Throwable) { sure = false; true }
@@ -767,8 +804,8 @@ object Convert {
                         afterPiece(i, fin)
                         failedFrom?.let { ff ->
                             // remember what this phone cannot do, so the next file does not lose time on it
-                            if (ff.tuned && !way.tuned && ff.mime == way.mime) { Prefs.putBool("tunedOk", false); Diag.count("learn.tuned_off") }
-                            if (ff.mime == MimeTypes.VIDEO_AV1 && way.mime != MimeTypes.VIDEO_AV1) { Prefs.putBool("av1hw", false); Diag.count("learn.av1_off") }
+                            if (ff.tuned && !way.tuned && ff.mime == way.mime) { Chance.off("tunedOk"); Diag.count("learn.tuned_off") }
+                            if (ff.mime == MimeTypes.VIDEO_AV1 && way.mime != MimeTypes.VIDEO_AV1) { Chance.off("av1hw"); Diag.count("learn.av1_off") }
                             failedFrom = null }
                         lock.withLock { j = j.copy(done = j.done + i, pct = pct(i, 1f), ts = System.currentTimeMillis()); Db.saveJob(j) }; afterDone(i); i++
                         if (testPieceDelayMs > 0) delay(testPieceDelayMs)
@@ -780,7 +817,7 @@ object Convert {
                         // HDR: keep → GPU tone-mapping → decoder tone-mapping → read as normal, before trying another codec
                         val nextHdr = mapOf("keep" to "sdr", "sdr" to "sdr_mc", "sdr_mc" to "sdr_raw")[plan.hdr]
                         if (nextHdr != null) {
-                            Prefs.putBool(when (plan.hdr) { "keep" -> "hdrEncOk"; "sdr" -> "glToneOk"; else -> "mcToneOk" }, false)
+                            Chance.off(when (plan.hdr) { "keep" -> "hdrEncOk"; "sdr" -> "glToneOk"; else -> "mcToneOk" })
                             Diag.count("hdr.${plan.hdr}_failed"); plan = plan.copy(hdr = nextHdr)
                         } else {
                             wi++
@@ -831,14 +868,20 @@ object Convert {
                 else if (!trialDone && all.size >= 6 && !careful.get() && !hot()) { val mid = all.sorted()[all.size * 3 / 4]; val last = all.takeLast(3)
                     if (last.all { it < mid * 0.5 }) { dual = last.average() * 2; single.clear(); trial.set(true); oneOnly.set(true); Diag.count("care.slow_trial"); Diag.note("care.slow", "trying one at a time from part ${all.size + 1} of $n") } }
             }
+            val hotAt = java.util.concurrent.atomic.AtomicLong(0)
+            fun hotWait(): Boolean { val h = heatNow(); val now = System.currentTimeMillis()
+                if (h < android.os.PowerManager.THERMAL_STATUS_MODERATE) { hotAt.set(0); return false }
+                if (h >= android.os.PowerManager.THERMAL_STATUS_SEVERE) { hotAt.set(now); return true }
+                hotAt.compareAndSet(0, now); return now - hotAt.get() < testHotMs }
             suspend fun lanes(list: List<Int>, k: Int) = coroutineScope {
                 val q = ArrayDeque(list)
                 // 3.21: a hot phone (thermal MODERATE or more) makes one part at a time until it cools, instead of stopping.
                 // 3.25: also after a faulty piece, in conditions that break pieces on this phone, and where one is faster
                 repeat(k) { w -> launch { while (true) {
                     if (w > 0) { var c = 0; while (true) {
-                        // (3.32: for as long as it is hot; until 3.31 two at once came back after 5 minutes even if still hot)
-                        val h = hot()
+                        // 3.33: for the first 5 minutes of a hot stretch (3.32 stayed at one for as long as it was hot, and a film
+                        // took 12 % longer); after a very hot moment, which always means a rest, the 5 minutes start over
+                        val h = hotWait()
                         if (!h && !careful.get() && !Care.oneNow() && !trial.get() && !keepOne.get()) break
                         if (h && c == 0) { Diag.count("lanes.paused_hot"); if (!hotNoted) { hotNoted = true; ai.add(t("เครื่องร้อน · บีบทีละชิ้นชั่วคราว", "Phone hot · one part at a time for a while")) } }
                         delay(2500); c++; if (synchronized(q) { q.isEmpty() }) break }
@@ -847,8 +890,8 @@ object Convert {
                     val i = synchronized(q) { q.removeFirstOrNull() } ?: break; one(i) } } }
             }
             val pending = (0 until n).filter { !(it in j.done && File(dir, pieceName(it)).exists()) }
-            if (n >= 2 && pending.size >= 2 && active.get() <= 1 && plan.hdr != "keep" && Prefs.int("lanesFail", 0) < 3 && !safe &&
-                (Learn.lanesOverride != null || Prefs.bool("lanesOn", true))) {
+            if (n >= 2 && pending.size >= 2 && active.get() <= 1 && plan.hdr != "keep" && Chance.ok("lanesTry") && !safe &&
+                (Learn.lanesOverride != null || Chance.ok("lanesOn"))) {
                 try {
                     var k = Learn.pieceLanes()
                     var rest = pending
@@ -872,7 +915,8 @@ object Convert {
                         } }
                     if (k >= 2 && rest.isNotEmpty()) { Diag.count("lanes.used_$k"); lanesUsed = true; lanesK = k; lanes(rest, k) }
                 } catch (e: CancellationException) { throw e } catch (e: NoGain) { throw e } catch (e: SourceGone) { throw e }
-                catch (e: Throwable) { CrashLog.record(e, "lanes"); Diag.count("lanes.fail"); Prefs.putInt("lanesFail", Prefs.int("lanesFail", 0) + 1) }   // the one-at-a-time pass below finishes (and handles failures)
+                catch (e: Throwable) { CrashLog.record(e, "lanes"); Diag.count("lanes.fail"); lanesUsed = false
+                    val lf = Prefs.int("lanesFail", 0) + 1; Prefs.putInt("lanesFail", if (lf >= 3) 0 else lf); if (lf >= 3) Chance.off("lanesTry") }   // the one-at-a-time pass below finishes (and handles failures)
             }
             val okAll = encodeAll()
             // never waited for: if the first piece is still being measured, that is simply dropped
@@ -902,7 +946,7 @@ object Convert {
                             if (k !in first && lookMs.get() >= lookMost) { Diag.count("look.left_out"); continue }
                             if (!looked.add(k) && k != testOddPiece) continue; Diag.count("look.before_join"); restWhileVeryHot("look"); val tl = System.currentTimeMillis(); var sure = true
                             val fine = if (testOddPiece == k) { testOddPiece = null; false } else
-                                try { Look.at(src, File(dir, pieceName(k)), pp(k), b[k] / 1000, len(k) / 1000, lookRel(k), readMemo).let { x -> sure = x.sure; x.ok } } catch (e: CancellationException) { throw e } catch (_: Throwable) { sure = false; true }
+                                try { Look.at(src, File(dir, pieceName(k)), pp(k), b[k] / 1000, len(k) / 1000, lookRel(k), readMemo, uneven).let { x -> sure = x.sure; x.ok } } catch (e: CancellationException) { throw e } catch (_: Throwable) { sure = false; true }
                             (System.currentTimeMillis() - tl).let { extraMs.addAndGet(it); lookMs.addAndGet(it) }
                             if (fine) { if (sure) seenOk.add(k) } else { Diag.count("odd.faulty"); faulty(k, "size") }
                         }
@@ -912,7 +956,7 @@ object Convert {
                     while (true) { (lookJobs.poll() ?: break).join() }
                     redo.clear()
                     val bp = (suspect + green + errs).filter { it < n }.toSortedSet()
-                    if (bp.isEmpty()) { if (viaMedia3) { Prefs.putBool("tunedOk", false); Diag.count("learn.tuned_off_green") }; break }
+                    if (bp.isEmpty()) { if (viaMedia3) { Chance.off("tunedOk"); Diag.count("learn.tuned_off_green") }; break }
                     Diag.count("piece.bad", bp.size); remade += bp.size; remadeAt.addAll(bp)
                     Diag.note("piece.bad", "parts ${bp.joinToString(",") { "${it + 1}" }} · ${if (way.tuned) "own" else "Media3"} settings · try ${fixes + 1} · ${badLog.joinToString(", ")} ${bp.mapNotNull { k -> lookV[k]?.let { "%.1f dB".format(Locale.US, it) } }.joinToString(" ")} $lastFault | ${Diag.noteOf("piece.bad")}".take(600))
                     suspect.clear(); bp.forEach { pieceChecks.remove(it); seenOk.remove(it); measured.remove(it); looked.remove(it); pstat.remove(it); spans.remove(it) }
@@ -929,9 +973,30 @@ object Convert {
                 }
             }
             // (3.29: pictures that cannot be compared, HDR or no path to the original, are not "seen": such an original is kept)
-            val unseen = (0 until n).count { it !in seenOk }; allSeen = canLook && !doubt.get() && unseen == 0
-            whyKept = when { allSeen -> ""; plan.hdr != "" -> "hdr"; !canLook -> "path"; doubt.get() -> "doubt"; else -> "pics" }
-            Diag.note("look.seen", "${n - unseen} of $n parts seen right" + if (whyKept.isEmpty()) "" else " · $whyKept")
+            fun settle() { val unseen = (0 until n).count { it !in seenOk }; allSeen = canLook && !doubt.get() && unseen == 0
+                whyKept = when { allSeen -> ""; plan.hdr != "" -> "hdr"; !canLook -> "path"; doubt.get() -> "doubt"; else -> "pics" }
+                Diag.note("look.seen", "${n - unseen} of $n parts seen right" + if (whyKept.isEmpty()) "" else " · $whyKept") }
+            settle()
+            /**
+             * 3.33: the whole picture made again after the pieces had been looked at (a fault at a join, a size limit, a short
+             * clip that came out too low). What was made again is looked at again, all of it: until 3.32 the looks at the
+             * pieces thrown away counted for the new ones, and the original could go. False = it cannot be made right.
+             */
+            suspend fun wholeAgain(): Boolean {
+                seenOk.clear(); measured.clear(); looked.clear(); suspect.clear(); lookFlagged.clear(); redo.clear(); redone.clear(); pieceChecks.clear(); pieceNal.clear(); pstat.clear(); spans.clear(); badSpans.clear()
+                j.done.forEach { File(dir, pieceName(it)).delete() }; j = j.copy(plan = Planner.enc(plan) + "|" + way.enc(), done = emptySet(), pct = 0f); Db.saveJob(j)
+                for (go in 0..1) {
+                    if (!encodeAll()) return false
+                    while (true) { (lookJobs.poll() ?: break).join() }
+                    if (canLook && !doubt.get()) for (k in 0 until n) if (k !in seenOk && k !in suspect) { restWhileVeryHot("look")
+                        val x = try { Look.at(src, File(dir, pieceName(k)), pp(k), b[k] / 1000, len(k) / 1000, lookRel(k), readMemo, uneven) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+                        if (x != null && !x.ok) suspect.add(k) else if (x != null && x.sure) seenOk.add(k) }
+                    if (doubt.get() || suspect.isEmpty()) break
+                    Diag.count("again.faulty", suspect.size); if (go == 1) return false
+                    val bp = suspect.toSet(); suspect.clear(); redo.clear(); bp.forEach { k -> File(dir, pieceName(k)).delete(); looked.remove(k); seenOk.remove(k) }; j = j.copy(done = j.done - bp); Db.saveJob(j)
+                }
+                settle(); piecesClean = n > 1 && (0 until n).all { pieceNal[it]?.clean == true }; Diag.count("again.seen"); return true
+            }
             if (toneN.get() >= minOf(3, n) && toneBad.get() * 10 >= toneN.get() * 6) { colourOff = true; Diag.count("colour.off"); Diag.note("colour", "${toneBad.get()} of ${toneN.get()} pictures"); Care.did("colour"); aud.cancel(); return@coroutineScope false }
             extraSay = String.format(Locale.US, "pictures %.0f s, sizes %.0f s", lookMs.get() / 1000.0, sizeMs.get() / 1000.0); measuredEnd = measured.toMap()
             piecesClean = n > 1 && (0 until n).all { pieceNal[it]?.clean == true }
@@ -942,9 +1007,11 @@ object Convert {
             // two at once on this phone: broken parts counted; far more than one in twenty = one at a time from now on
             if (badLog.isNotEmpty()) Diag.note("care.broken", badLog.joinToString(" · "))
             Care.decide(); Care.afterFile(n, remade)?.let { ai.add(it) }
-            if (lanesUsed) { val lp = Prefs.int("lanesPieces", 0) + n; val lb = Prefs.int("lanesBroken", 0) + remade
+            // (3.33: three failures ever, months apart, meant one at a time for ever: a file that went well clears them)
+            if (lanesUsed) { Prefs.putInt("lanesFail", 0); Chance.worked("lanesTry"); if (remade == 0) Chance.worked("lanesOn")
+                val lp = Prefs.int("lanesPieces", 0) + n; val lb = Prefs.int("lanesBroken", 0) + remade
                 Prefs.putInt("lanesPieces", lp); Prefs.putInt("lanesBroken", lb)
-                if (lp >= 140 && lb * 20 > lp && Prefs.bool("lanesOn", true)) { Prefs.putBool("lanesOn", false); Diag.count("lanes.off_broken")
+                if (lp >= 140 && lb * 20 > lp && Prefs.bool("lanesOn", true)) { Chance.off("lanesOn"); Prefs.putInt("lanesPieces", 0); Prefs.putInt("lanesBroken", 0); Diag.count("lanes.off_broken")
                     ai.add(t("ต่อไปบีบทีละชิ้น เพราะบีบพร้อมกันแล้วเสียบ่อย", "From now on one part at a time: two at once broke too often")) } }
             kRatio = (0 until n).sumOf { len(it).toDouble() * j.crfs.getOrElse(it) { j.crf0 } } / (0 until n).sumOf { len(it).toDouble() * kb0.getOrElse(it) { j.crf0 } }.coerceAtLeast(1.0)
             encMs = System.currentTimeMillis() - te
@@ -985,16 +1052,15 @@ object Convert {
             // size limit: if the encoder still overshot, the picture is made once more with fewer bits (at most twice)
             var tries = 0; var prev = Long.MAX_VALUE
             while (target > 0 && out.length() > target * 1.03 && tries < 3) {
-                tries++; Diag.count("target.redo"); seenOk.clear(); measured.clear()
+                tries++; Diag.count("target.redo")
                 val ab = a?.length() ?: 0L
                 val f = ((target * 0.95 - ab - 20_000) / (out.length() - ab).coerceAtLeast(1).toDouble()).coerceIn(0.2, 0.97)
                 // fewer bits did not make it smaller (the encoder's floor): a smaller picture instead
                 if (out.length() > prev * 0.9) { plan = plan.copy(w = (plan.w * 3 / 4) / 2 * 2, h = (plan.h * 3 / 4) / 2 * 2); Diag.count("target.smaller_picture") }
                 prev = out.length()
-                j.done.forEach { File(dir, pieceName(it)).delete() }
-                j = j.copy(plan = Planner.enc(plan) + "|" + way.enc(), crfs = j.crfs.map { (it * f).toInt().coerceAtLeast(60) }, done = emptySet(), pct = 0f); Db.saveJob(j)
+                j = j.copy(crfs = j.crfs.map { (it * f).toInt().coerceAtLeast(60) })
                 onStage(Stage.ENCODE, 0f, t("ปรับให้ไม่เกินขนาดที่ตั้งไว้", "Fitting the size limit"))
-                if (!encodeAll()) return@coroutineScope false
+                if (!wholeAgain()) return@coroutineScope false
                 if (!join(ctx, dir, n, place, a, way, uri, out, lead = lead2)) return@coroutineScope false
             }
             // ---- the new file decoded for real around every join and a few keyframes (3.6 on the OnePlus 10T: green
@@ -1006,6 +1072,8 @@ object Convert {
             var bad = if (canLook) (if (n == 1) emptyList() else decodeCheck(out, listOf(place[0], place[1], place[n / 2], place[n - 1]).distinct(), info.durMs)) else if (Checks.on(Checks.JOIN)) { onStage(Stage.VERIFY, 0f, t("ตรวจภาพทุกรอยต่อ", "Checking every join"))
                 val tj = System.currentTimeMillis(); decodeCheck(out, b, info.durMs).also { joinMs = System.currentTimeMillis() - tj; joinFound = it.size } }
                 else { Diag.count("check.join_skipped"); emptyList() }
+            if (testBadJoin) { testBadJoin = false; bad = listOf(1.0) }
+            if (bad.isNotEmpty()) { Checks.reopen(Checks.JOIN, t("เจอภาพเสียที่รอยต่อ", "a fault at a join")); Checks.reopen(Checks.STRUCT, t("เจอภาพเสียที่รอยต่อ", "a fault at a join")) }
             if (bad.isNotEmpty() && n > 1 && !Prefs.bool("joinTs", false)) {
                 Diag.count("check.rejoin_ts")
                 if (!join(ctx, dir, n, place, a, way, uri, out, forceTs = true, lead = lead2)) return@coroutineScope false
@@ -1013,17 +1081,39 @@ object Convert {
                 if (bad.isEmpty()) { Prefs.putBool("joinTs", true); Diag.count("learn.join_ts") }
             }
             if (bad.isNotEmpty() && way.tuned) {
-                Diag.count("check.redo_media3"); seenOk.clear(); measured.clear()
+                Diag.count("check.redo_media3")
                 way = way.copy(tuned = false)
-                j.done.forEach { File(dir, pieceName(it)).delete() }
-                j = j.copy(plan = Planner.enc(plan) + "|" + way.enc(), done = emptySet(), pct = 0f); Db.saveJob(j)
                 onStage(Stage.ENCODE, 0f, t("บีบใหม่ด้วยค่ามาตรฐาน", "Making it again with standard settings"))
-                if (!encodeAll()) return@coroutineScope false
+                if (!wholeAgain()) return@coroutineScope false
                 if (!join(ctx, dir, n, place, a, way, uri, out, forceTs = Prefs.bool("joinTs", false), lead = lead2)) return@coroutineScope false
                 bad = decodeCheck(out, b, info.durMs)
-                if (bad.isEmpty()) { Prefs.putBool("tunedOk", false); Diag.count("learn.tuned_off_decode") }
+                if (bad.isEmpty()) { Chance.off("tunedOk"); Diag.count("learn.tuned_off_decode") }
             }
             if (bad.isNotEmpty()) { Diag.count("check.failed"); return@coroutineScope false }
+            // 3.33: a short file has fewer than three pieces to learn from, so its kind was never learned and never put right
+            // (since 3.28). Three places of the first files of a kind and size are measured here (a few seconds), then one file in
+            // eight; one that came out far below its target is made once more with what it needs, the original waits for that
+            if (target == 0L && plan.hdr == "" && plan.denoise == 0f && srcReadable && !uneven && !onePass && measured.size < 3 && pf.all { it == null } && !hot() && Learn.askShort(plan.kind, minOf(plan.w, plan.h))) try {
+                val d = info.durMs; val at = if (d < 8_000) listOf(0L to (d - 200).coerceIn(500, 4_000)) else (0 until 3).map { k -> (d * (2 * k + 1) / 6 - 1_000).coerceIn(0, d - 2_300) to 2_000L }
+                var go = 0
+                while (true) {
+                    onStage(Stage.VERIFY, 0.3f, t("วัดความชัดเพื่อเรียนรู้", "Measuring to learn")); val tm = System.currentTimeMillis()
+                    var sc = Quality.score(src, out.path, plan, d, emptyList(), at = at, q = over0.q()) ?: break
+                    Diag.time("short.measure", System.currentTimeMillis() - tm); Diag.count("short.measured")
+                    // the same moment and yet nothing alike: the measuring is wrong here, not the file
+                    if (sc.places.any { it.second < 50 && sc.offs[it.first] == 0L }) { Diag.count("short.odd"); break }
+                    if (testShortLow > 0) { val v = over0.q() - testShortLow; testShortLow = 0.0; sc = Quality.Score(v, v, v, v, sc.places) }
+                    shortScore = sc; val miss = over0.q() - sc.learn
+                    Diag.note("short", String.format(Locale.US, "%s %dp k %.2f: %.1f (lowest %.1f), target %d%s", plan.kind, minOf(plan.w, plan.h), plan.k, sc.mean, sc.min, over0.q(), if (go > 0) ", made again" else ""))
+                    val most = (info.vBitrate * 0.85 / 1000).toInt().coerceAtLeast(60); val f = Math.pow(2.0, miss / 5).coerceIn(1.2, 2.2)
+                    if (go == 0 && miss > 5 && j.crfs.any { it < most * 0.95 }) { go++; Diag.count("short.made_again"); ai.add(t("ชัดน้อยกว่าที่ตั้งไว้มาก · บีบใหม่ให้ชัดขึ้น", "Well below the quality asked · made again with more bits"))
+                        j = j.copy(crfs = j.crfs.map { (it * f).toInt().coerceAtMost(most) }); onStage(Stage.ENCODE, 0f, t("บีบใหม่ให้ชัดขึ้น", "Making it again, clearer"))
+                        if (!wholeAgain() || !join(ctx, dir, n, place, a, way, uri, out, lead = lead2)) return@coroutineScope false
+                        continue }
+                    break
+                }
+                kRatio = (0 until n).sumOf { len(it).toDouble() * j.crfs.getOrElse(it) { j.crf0 } } / (0 until n).sumOf { len(it).toDouble() * kb0.getOrElse(it) { j.crf0 } }.coerceAtLeast(1.0)
+            } catch (e: CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "short") }
             // 3.28: the sound against the original's before saving (three places, a second or two); wrong: made once more
             if (a != null && srcReadable && info.aMime != null) try { val ts = System.currentTimeMillis()
                 fun off(l: Sound.Look?) = l != null && l.wrong * 2 > l.places
@@ -1049,32 +1139,44 @@ object Convert {
             return Outcome("failed", t("ไฟล์ใหม่ไม่ครบเหมือนต้นฉบับ · เก็บต้นฉบับไว้", "The new file was not complete like its original · original kept"), again = !safe) }
         when (verify(out, info, wantAudio)) {
             "ok" -> {}
-            "no_audio" -> { Prefs.set("opusOk", false); Diag.count("verify.no_opus")
+            "no_audio" -> { val had = hasSound(out); if (had && plan.audio == "opus") Chance.off("opusOk"); Diag.count(if (had) "verify.no_opus" else "verify.sound_missing")
                 // the phone cannot read Opus in MP4: the source sound goes back in as AAC, picture untouched
                 val fixed = File(tmp, "fix.mp4")
                 val rr = Ff.run(listOf("-hide_banner", "-nostdin", "-y", "-i", out.path, "-i", src, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
                     "-af", "aresample=async=1:first_pts=0", "-c:a", "aac", "-b:a", "${plan.aKbps * 3 / 2 + 16}k", "-map_metadata", "0", "-movflags", "+faststart", fixed.path), "remux_aac")
                 if (!rr.ok || verify(fixed, info, true) != "ok") return Outcome("failed", t("ตรวจเสียงไม่ผ่าน", "Sound check failed"))
+                // (3.33: this sound is compared with the original's too; it was taken on trust)
+                if (srcReadable) try { Sound.check(src, fixed.path, info.durMs)?.let { l -> soundOff = l.wrong * 2 > l.places; Diag.note("sound", "made again as AAC: ${l.text}") } } catch (e: CancellationException) { throw e } catch (_: Throwable) { soundOff = true }
                 out = fixed }
             else -> return Outcome("failed", t("ตรวจไฟล์ใหม่ไม่ผ่าน", "New file failed the check"), again = !safe)
         }
         if (out.length() >= info.size * 0.95) return Outcome("skipped", t("ไฟล์ใหม่ไม่เล็กลง เก็บไฟล์เดิมไว้", "New file isn't smaller; original kept"))
         onStage(Stage.SAVE, 0f, "")
+        // 3.33: more than one sound track, or subtitles, are not carried over: such an original is never removed by the app
+        val more = extraTracks(ctx, uri, plan.audio == "none")
         val outFp = Probe.fingerprintFile(out, info.durMs)
-        val dest = save(ctx, out, info, over.dest())
+        val dest = save(ctx, out, info, over.dest(), item.id)
         // read the saved copy back: only a file that really landed counts as done (and may replace its original)
         val saved = try { Probe.read(ctx, dest) } catch (_: Throwable) { null }
-        if (saved == null || saved.size != out.length()) { Diag.note("save.readback", "${saved?.size} vs ${out.length()}"); return Outcome("failed", t("บันทึกไฟล์ใหม่ไม่สำเร็จ", "Saving the new file failed")) }
+        val savedFp = if (outFp.isEmpty()) "" else try { Probe.fingerprint(ctx, dest, out.length(), info.durMs) } catch (_: Throwable) { "" }
+        if (saved == null || saved.size != out.length()) { Diag.note("save.readback", "${saved?.size} vs ${out.length()}"); remove(ctx, dest); savedDown(); return Outcome("failed", t("บันทึกไฟล์ใหม่ไม่สำเร็จ", "Saving the new file failed")) }
         val kbAsked = (plan.vBps * kRatio / 1000).toInt()
         // 3.28: made = done. Nothing is left to check, measure or repair afterwards
-        val vm = measuredEnd.takeIf { it.size >= 3 }?.values?.minOf { it.second } ?: -2.0
+        val vm = measuredEnd.takeIf { it.size >= 3 }?.values?.minOf { it.second } ?: shortScore?.min ?: -2.0
         if (target == 0L && plan.hdr == "") Quality.learn(item, item.fp, plan.copy(k = plan.k * kRatio), kbAsked, out.length(), b, measuredEnd)
-        if (measuredEnd.size < 3) { Prefs.putString("vavg_${item.id}", ""); Prefs.putString("spots_${item.id}", "") }
+        val sq = shortScore
+        if (measuredEnd.size < 3 && sq != null) Quality.learnShort(item, item.fp, plan.copy(k = plan.k * kRatio), kbAsked, out.length(), sq)
+        else if (measuredEnd.size < 3) { Prefs.putString("vavg_${item.id}", ""); Prefs.putString("spots_${item.id}", "") }
         Prefs.putBool("unm_${item.id}", false)
         Prefs.putString("made_${item.id}", if (plan.crop != null || plan.fps != null) (plan.crop?.let { "${it.w}:${it.h}:${it.x}:${it.y}" } ?: ":::") + ":" + (plan.fps ?: "") else "")
         // every piece was seen to be right: only then may the app remove the original by itself (when that is asked for)
-        Prefs.putString("why_${item.id}", if (soundOff) "sound" else whyKept)
-        Prefs.putBool("warn_${item.id}", !allSeen || soundOff)
+        // (the start and end of the saved copy read back differently: the original stays)
+        val copyOff = savedFp != outFp; if (copyOff) Diag.count("save.copy_differs")
+        Prefs.putString("why_${item.id}", if (soundOff) "sound" else if (copyOff) "doubt" else if (allSeen && more) "tracks" else whyKept)
+        Prefs.putBool("warn_${item.id}", !allSeen || soundOff || more || copyOff); if (more) Diag.count("done.more_tracks")
+        // what this phone could not do once and just did is back
+        if (way.tuned) Chance.worked("tunedOk"); if (way.mime == MimeTypes.VIDEO_AV1) Chance.worked("av1hw"); if (plan.audio == "opus" && out.name == "out.mp4") Chance.worked("opusOk")
+        when (plan.hdr) { "keep" -> Chance.worked("hdrEncOk"); "sdr" -> Chance.worked("glToneOk"); "sdr_mc" -> Chance.worked("mcToneOk") }
         Diag.count(if (allSeen) "done.all_seen" else "done.not_all_seen")
         val frames = info.durMs / 1000.0 * (plan.fps ?: info.fps)
         val wall = System.currentTimeMillis() - t0
@@ -1118,6 +1220,13 @@ object Convert {
             saved.dw, saved.dh, info.dw, info.dh, info.codecName, outPx = plan.w.toDouble() * plan.h * frames, srcPx = info.w.toDouble() * info.h * info.fps * info.durMs / 1000.0,
             denoise = plan.denoise > 0f, muted = muted)
     }
+
+    private fun tracks(ctx: Context, u: Uri): List<String> { val ex = MediaExtractor()
+        return try { ex.setDataSource(ctx, u, null); (0 until ex.trackCount).mapNotNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME) } } catch (_: Throwable) { emptyList() } finally { ex.release() } }
+    private fun hasSound(f: File) = tracks(appCtx, Uri.fromFile(f)).any { it.startsWith("audio/") }
+    /** Does the original hold sound tracks beside the first, or subtitles? (What the new file leaves out without being asked.) */
+    internal fun extraTracks(ctx: Context, u: Uri, noSound: Boolean): Boolean { val l = tracks(ctx, u)
+        return (!noSound && l.count { it.startsWith("audio/") } > 1) || l.any { it.startsWith("text/") || it.contains("subrip") || it.contains("ttml") || it.contains("cea-") || it.contains("vobsub") || it.contains("pgs") } }
 
     /** The sound, once, by FFmpeg on the CPU: Opus (or AAC), or the original sound when it is already small. */
     internal suspend fun audio(src: String, p: Plan, dir: File, chans: Int = 2, durMs: Long = 0): File? {
@@ -1297,7 +1406,7 @@ object Convert {
             val tmp = File(out.parentFile, "ps_" + out.name)
             val t1 = System.currentTimeMillis()
             if (Nal.strip(out, tmp)) { out.delete(); tmp.renameTo(out); Diag.count("nal.stripped"); Diag.time("nal.strip", System.currentTimeMillis() - t1) }
-        } else { Diag.count("nal.mid_diff"); if (Prefs.bool("tunedOk", true)) { Prefs.putBool("tunedOk", false); Diag.count("learn.tuned_off_ps") } }
+        } else { Diag.count("nal.mid_diff"); if (Chance.ok("tunedOk")) { Chance.off("tunedOk"); Diag.count("learn.tuned_off_ps") } }
     }
 
     @Volatile private var lastFault = ""
@@ -1367,7 +1476,7 @@ object Convert {
     }
 
     /** Puts the new file where the user chose. Returns its content address. */
-    internal fun save(ctx: Context, f: File, info: Info, dest: Int = Dest.fromPrefs()): Uri {
+    internal fun save(ctx: Context, f: File, info: Info, dest: Int = Dest.fromPrefs(), id: Long = 0L): Uri {
         val base = info.name.substringBeforeLast('.').removeSuffix("_mc")
         val name = "${base}_mc.mp4"
         val cr = ctx.contentResolver
@@ -1378,6 +1487,7 @@ object Convert {
                 val tree = Uri.parse(Prefs.tree)
                 val dir = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
                 doc = DocumentsContract.createDocument(cr, dir, "video/mp4", name) ?: throw IllegalStateException("createDocument")
+                saving(id, doc)
                 cr.openOutputStream(doc)?.use { o -> f.inputStream().use { it.copyTo(o, 1 shl 20) } } ?: throw IllegalStateException("open")
                 if (testSaveFail) { testSaveFail = false; throw IllegalStateException("copy stopped (test)") }
                 return doc
@@ -1386,12 +1496,12 @@ object Convert {
                 doc?.let { d -> try { if (DocumentsContract.deleteDocument(cr, d)) Diag.count("save.custom.half_removed") } catch (_: Throwable) {} } } }
         val mine = Environment.DIRECTORY_MOVIES + "/MeConverter/"
         val rel = if (replace) info.relPath else mine
-        return try { insert(ctx, f, info, name, rel) } catch (e: Throwable) {
+        return try { insert(ctx, f, info, name, rel, id) } catch (e: Throwable) {
             // Android lets apps add videos only under DCIM, Movies and Pictures: anything else goes to Movies/MeConverter
-            if (rel == mine) throw e; Diag.count("save.replace_fallback"); insert(ctx, f, info, name, mine) }
+            if (rel == mine) throw e; Diag.count("save.replace_fallback"); insert(ctx, f, info, name, mine, id) }
     }
 
-    internal fun insert(ctx: Context, f: File, info: Info, name: String, rel: String): Uri {
+    internal fun insert(ctx: Context, f: File, info: Info, name: String, rel: String, id: Long = 0L): Uri {
         val cr = ctx.contentResolver
         val cv = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name); put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
@@ -1400,6 +1510,7 @@ object Convert {
         }
         val col = if (Build.VERSION.SDK_INT >= 29) MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) else MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         val u = cr.insert(col, cv) ?: throw IllegalStateException("insert")
+        saving(id, u)
         try {
             cr.openOutputStream(u)?.use { o -> f.inputStream().use { it.copyTo(o, 1 shl 20) } } ?: throw IllegalStateException("open")
             cr.update(u, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
