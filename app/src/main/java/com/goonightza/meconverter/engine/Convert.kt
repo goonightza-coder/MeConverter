@@ -1106,7 +1106,7 @@ object Convert {
                     shortScore = sc; val miss = over0.q() - sc.learn
                     Diag.note("short", String.format(Locale.US, "%s %dp k %.2f: %.1f (lowest %.1f), target %d%s", plan.kind, minOf(plan.w, plan.h), plan.k, sc.mean, sc.min, over0.q(), if (go > 0) ", made again" else ""))
                     val most = (info.vBitrate * 0.85 / 1000).toInt().coerceAtLeast(60); val f = Math.pow(2.0, miss / 5).coerceIn(1.2, 2.2)
-                    if (go == 0 && miss > 5 && j.crfs.any { it < most * 0.95 }) { go++; Diag.count("short.made_again"); ai.add(t("ชัดน้อยกว่าที่ตั้งไว้มาก · บีบใหม่ให้ชัดขึ้น", "Well below the quality asked · made again with more bits"))
+                    if (go == 0 && miss > 5 && j.crfs.any { it < most * 0.95 }) { go++; shortScore = null; Diag.count("short.made_again"); ai.add(t("ชัดน้อยกว่าที่ตั้งไว้มาก · บีบใหม่ให้ชัดขึ้น", "Well below the quality asked · made again with more bits"))
                         j = j.copy(crfs = j.crfs.map { (it * f).toInt().coerceAtMost(most) }); onStage(Stage.ENCODE, 0f, t("บีบใหม่ให้ชัดขึ้น", "Making it again, clearer"))
                         if (!wholeAgain() || !join(ctx, dir, n, place, a, way, uri, out, lead = lead2)) return@coroutineScope false
                         continue }

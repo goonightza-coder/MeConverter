@@ -81,6 +81,9 @@ object Ff {
                 Diag.time("ff.$step", System.currentTimeMillis() - t0)
                 if (code != 0) { Diag.count("ff.$step.fail"); CrashLog.note("ffmpeg $step exit $code", (args.filter { !it.startsWith("/") }.joinToString(" ").take(600) + "\n" + text.takeLast(3000))) }
                 Res(code, text, vmaf)
+            } catch (e: java.io.IOException) {
+                // 3.33: given up in the middle of reading (a time limit, a stop): that is the reason, not a fault of the file
+                currentCoroutineContext().ensureActive(); throw e
             } finally { kill.cancel(); live.remove(p); if (p.isAlive) { pid(p)?.let { android.os.Process.sendSignal(it, 18) }; p.destroy() } }
         }
     }

@@ -115,36 +115,33 @@ object Analyze {
     private val names = java.util.concurrent.atomic.AtomicInteger(0)
 
     /**
-     * Pictures read by FFmpeg as brightness (0 to 255): from the keyframe before [tUs], [n] in a row. FFmpeg is the first
-     * reader since 3.33: Android's hung or gave nothing for two files in three on the OnePlus 10T, and what FFmpeg read
-     * instead was only brightness and bars, so nearly every video counted as "general" without its motion being measured.
+     * Pictures read by FFmpeg as brightness (0 to 255), all in one go (one process, one start): of every point of [times] its
+     * keyframe and the two frames after it, small, and of the middle one also the keyframe at full size for noise and detail
+     * ([dw] x [dh] of its middle). FFmpeg is the first reader since 3.33: Android's hung or gave nothing for two files in
+     * three on the OnePlus 10T, and what FFmpeg read instead was only brightness and bars, so nearly every video counted as
+     * "general" without its motion being measured.
      */
-    private suspend fun ffPics(path: String, tUs: Long, n: Int, vf: String, w: Int, h: Int): List<IntArray> {
-        val out = File(com.goonightza.meconverter.core.appCtx.cacheDir, "ana_${names.incrementAndGet()}.mov"); out.delete()
+    private suspend fun byFfmpeg(info: Info, times: List<Long>, sw: Int, sh: Int, got: MutableList<Sample>): DoubleArray? {
+        val big = minOf(info.w, info.h) > 1200; val iw = (if (big) info.dw / 2 else info.dw) / 2 * 2; val ih = (if (big) info.dh / 2 else info.dh) / 2 * 2
+        val dw = minOf(768, iw) / 2 * 2; val dh = minOf(768, ih) / 2 * 2; val wantD = dw >= 32 && dh >= 32
+        val dir = com.goonightza.meconverter.core.appCtx.cacheDir; val tag = names.incrementAndGet()
+        val outs = times.indices.map { File(dir, "ana_${tag}_$it.mov") }; val det = File(dir, "ana_${tag}_d.mov"); val mid = times.size / 2
+        fun read(f: File, w: Int, h: Int, n: Int): List<IntArray> { if (f.length() < 100) return emptyList()
+            val (at, len) = try { Align.mdat(f) } catch (_: Throwable) { null } ?: return emptyList(); val one = w * h * 3; val k = (len / one).toInt().coerceAtMost(n); if (k < 1) return emptyList()
+            val b = ByteArray(k * one); java.io.RandomAccessFile(f, "r").use { it.seek(at); it.readFully(b) }
+            return List(k) { i -> IntArray(w * h) { p -> b[i * one + p * 3].toInt() and 255 } } }
         try {
-            val r = Ff.run(listOf("-hide_banner", "-nostdin", "-nostats", "-y", "-noaccurate_seek", "-threads", "2", "-ss", String.format(Locale.US, "%.3f", tUs / 1e6), "-i", path,
-                "-an", "-sn", "-dn", "-map", "0:v:0", "-frames:v", "$n", "-fps_mode", "passthrough", "-vf", "$vf,format=gray,format=rgb24", "-c:v", "rawvideo", "-f", "mov", out.path), "analyze")
-            if (!r.ok) return emptyList()
-            val (at, len) = Align.mdat(out) ?: return emptyList(); val one = w * h * 3; val k = (len / one).toInt().coerceAtMost(n); if (k < 1) return emptyList()
-            val b = ByteArray(k * one); java.io.RandomAccessFile(out, "r").use { it.seek(at); it.readFully(b) }
-            return List(k) { i -> IntArray(w * h) { p -> b[i * one + p * 3].toInt() and 255 } }
-        } finally { out.delete() }
-    }
-
-    /** Every point of [times]: a keyframe small, and the frame two later for the motion. */
-    private suspend fun ffSamples(info: Info, times: List<Long>, sw: Int, sh: Int, out: MutableList<Sample>, onOne: () -> Unit) {
-        for (t in times) {
-            val l = ffPics(info.path, t, 3, "scale=$sw:$sh:flags=bilinear", sw, sh); val a = l.firstOrNull() ?: continue
-            out.add(Sample(t, a.average(), sw, sh, bars(a, sw, sh), if (l.size == 3) shift(a, l[2], sw, sh).third else null)); onOne()
-        }
-    }
-
-    /** Noise, flat areas and detail of one keyframe at full size (its middle; pictures over 1200 lines at half size). */
-    private suspend fun ffDetail(info: Info, tUs: Long): DoubleArray? {
-        val big = minOf(info.w, info.h) > 1200; val iw = if (big) info.dw / 2 else info.dw; val ih = if (big) info.dh / 2 else info.dh
-        val cw = minOf(768, iw) / 2 * 2; val ch = minOf(768, ih) / 2 * 2; if (cw < 32 || ch < 32) return null
-        val p = ffPics(info.path, tUs, 1, (if (big) "scale=${iw / 2 * 2}:${ih / 2 * 2}:flags=bilinear," else "") + "crop=$cw:$ch", cw, ch).firstOrNull() ?: return null
-        return doubleArrayOf(noise(p, cw, ch) * (if (big) 1.8 else 1.0), flatShare(p, cw, ch), detail(p, cw, ch))
+            val a = arrayListOf("-hide_banner", "-nostdin", "-nostats", "-y")
+            for (t in times) a += listOf("-noaccurate_seek", "-threads", "1", "-ss", String.format(Locale.US, "%.3f", t / 1e6), "-i", info.path)
+            fun to(k: Int, n: Int, vf: String, f: File) { a += listOf("-map", "$k:v:0", "-frames:v", "$n", "-fps_mode", "passthrough", "-vf", "$vf,format=gray,format=rgb24", "-c:v", "rawvideo", "-f", "mov", f.path) }
+            for (k in times.indices) to(k, 3, "scale=$sw:$sh:flags=bilinear", outs[k])
+            if (wantD) to(mid, 1, (if (big) "scale=$iw:$ih:flags=bilinear," else "") + "crop=$dw:$dh", det)
+            // (whatever was written counts, also when one point failed)
+            Ff.run(a, "analyze")
+            for (k in times.indices) { val l = read(outs[k], sw, sh, 3); val p = l.firstOrNull() ?: continue
+                got.add(Sample(times[k], p.average(), sw, sh, bars(p, sw, sh), if (l.size == 3) shift(p, l[2], sw, sh).third else null)) }
+            return if (!wantD) null else read(det, dw, dh, 1).firstOrNull()?.let { p -> doubleArrayOf(noise(p, dw, dh) * (if (big) 1.8 else 1.0), flatShare(p, dw, dh), detail(p, dw, dh)) }
+        } finally { outs.forEach { it.delete() }; det.delete() }
     }
 
     /**
@@ -206,14 +203,11 @@ object Analyze {
         val got = java.util.Collections.synchronizedList(ArrayList<Sample>()); var fd: DoubleArray? = null
         // hard limit 8 s for all of it (2.5/2.6 on the OnePlus 10T: one file took ~35 s)
         val budget = 8_000L; fun left() = budget - (System.currentTimeMillis() - t0)
-        // ---- FFmpeg first: two at a time, and one picture at full size
+        // ---- FFmpeg first
         val canFf = !testNoFf && Ff.available() && info.path.isNotEmpty() && File(info.path).canRead(); var viaFf = false
         if (canFf) {
-            val half = (even.size + 1) / 2; val dj = java.util.concurrent.atomic.AtomicReference<DoubleArray?>(null)
-            withTimeoutOrNull(if (frag) left() else 5_000L) { coroutineScope {
-                launch { ffSamples(info, even.take(half), sw, sh, got) { one() } }; launch { ffSamples(info, even.drop(half), sw, sh, got) { one() } }
-                launch { ffDetail(info, even[even.size / 2])?.let { dj.set(it) } } } }
-            fd = dj.get(); viaFf = got.size >= minOf(2, even.size); Diag.count(if (viaFf) "analyze.via_ffmpeg" else "analyze.ffmpeg_gave_nothing")
+            fd = withTimeoutOrNull(if (frag) left() else 6_000L) { try { byFfmpeg(info, even, sw, sh, got) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null } }; onP(0.9f)
+            viaFf = got.size >= minOf(2, even.size); Diag.count(if (viaFf) "analyze.via_ffmpeg" else "analyze.ffmpeg_gave_nothing")
         }
         if (frag) Diag.count("analyze.fragmented")
         // ---- Android's readers for what FFmpeg cannot read (no path, a codec it does not have)

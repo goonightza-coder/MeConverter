@@ -124,7 +124,7 @@ object Db : SQLiteOpenHelper(appCtxOrNull(), "mc.db", null, 4) {
     fun byMedia(mediaId: Long): Item? = if (mediaId <= 0) null else q("media_id=?", arrayOf("$mediaId"), "id DESC", "1").firstOrNull()
     fun byUri(uri: String): Item? = q("uri=?", arrayOf(uri), "id DESC", "1").firstOrNull()
     /** A finished (or deliberately skipped) entry for this content, wherever the file now lives. */
-    fun doneFor(fp: String): Item? = if (fp.isEmpty()) null else q("fp=? AND status IN ('done','skipped')", arrayOf(fp), "id DESC", "1").firstOrNull()
+    fun doneFor(fp: String): Item? = if (fp.isEmpty()) null else q("fp=? AND status IN ('done','skipped')", arrayOf(fp), "(status='done') DESC, id DESC", "1").firstOrNull()
     /** True if this content is one of the app's own outputs. */
     fun isOutput(fp: String): Boolean = fp.isNotEmpty() && q("out_fp=?", arrayOf(fp), "id DESC", "1").isNotEmpty()
     fun outputUris(): Set<String> = q("out_uri != ''").map { it.outUri }.toSet()
