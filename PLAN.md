@@ -538,3 +538,6 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
   film here: 190 against 394 ms). Size: Runs compared the 3.28 run (five pieces, two hard ones late) with the 3.30 run
   (three pieces) and added 7.5 % bits; now runs are compared where all of them were measured. The analysis's keyframe
   lookup is under its time limit too (one analysis took 41 s).
+- Found in the tests: a wrong check was taken back by working out again what had been counted, which could differ, so it
+  stayed counted against the phone (which can make it work one piece at a time for nothing). Now taken back exactly.
+- Not tested on the phone yet: how much cheaper a look is there, and the heat of a whole film.
