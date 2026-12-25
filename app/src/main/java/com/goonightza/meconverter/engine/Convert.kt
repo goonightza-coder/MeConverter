@@ -121,7 +121,8 @@ object Convert {
     fun heldMs() = pausedMs + otherMs
     /** 3.35: and whether its entry is still there: a file whose entry is gone (cancelled) ends within two seconds, whatever else happens. */
     private suspend fun watchHeld(id: Long, end: () -> Unit) { var last = System.currentTimeMillis(); var n = 0
-        while (true) { delay(500); if (id != 0L && ++n % 4 == 0 && Db.get(id) == null) { Diag.count("queue.entry_gone"); end(); return } val now = System.currentTimeMillis(); val d = now - last; last = now
+        while (true) { delay(500); if (id != 0L && ++n % 4 == 0 && Db.get(id) == null) { Diag.count("queue.entry_gone"); end(); return }
+            val now = System.currentTimeMillis(); val d = now - last; last = now
             when { Jobs.paused -> pausedMs += d; Jobs.waiting == "hot" -> hotMs += d; Jobs.waiting.isNotEmpty() -> otherMs += d }
             peak = maxOf(peak, heatNow()) } }
 
