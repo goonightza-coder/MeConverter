@@ -581,3 +581,22 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - Found in the tests, before release: films whose pixels are not square (from DVDs) came out squeezed between black bars; the
   looks noticed and kept the original. Their shown size is read now.
 - Not tested on the phone yet: all of it; above all replacing originals with the screen off on OxygenOS, and a whole night.
+
+## 3.34
+- 3.33 on the OnePlus 10T, four 480p films and one of 720p, set to delete originals for good: replacing them with the screen off works. But three
+  of the films were made in ONE piece (FFmpeg and Android counted a keyframe's bytes differently, by one byte in the
+  case the report kept), and a film in one piece was looked at for its first two hours only and never measured; its original went for good.
+- Nothing goes for good any more unless the new file was measured at its beginning, middle and end before it was saved.
+  Low = the original stays; not measurable = it goes to the trash instead. Also for originals 3.33 left waiting.
+- A film in one piece is looked at every two minutes to its end (there was a limit of sixty places), also after a remake, and
+  decoded at five places.
+- Where the byte counts of the two readers differ, the picture's own bytes decide whether the film can be cut into pieces. The report keeps
+  the last five such cases.
+- A learned factor more than 2.5 times what its neighbours need (talking films at 480p: 1.20) is forgotten once and learned
+  anew; learned as high again it stays.
+- Pauses and waits (room, charger) are not counted as converting, in the report and in the app's estimates; the report
+  says the highest heat and how long the phone rested for it.
+- Pieces a frame off: one is made again to see whether it helps; the same again = no other piece is made again for it.
+- Paused and the last waiting file cancelled: the service ends (it stayed behind, using up Android's daily background time).
+- Not tested on the phone yet: whether the three films are cut into pieces now (the byte difference was only simulated),
+  how warm the phone gets when they are made two pieces at once, and a whole night.

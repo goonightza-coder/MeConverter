@@ -619,7 +619,7 @@ class SmokeTest {
         run { val L = com.goonightza.meconverter.engine.Look; val p = L.places(9_016_000); val q = L.places(300_000); check("a film of two and a half hours is looked at to its end", p.last() >= 9_012_000 && p.zipWithNext().all { (x, y) -> y - x in 1..120_000 } && p.first() == 60_000L && q.last() == 297_000L, "${p.size} places, last ${p.last() / 1000} s · $q") }
         try { clean(); val L = com.goonightza.meconverter.engine.Look; L.everyMs = 4_000; val w0 = Diag.get("check.whole_film"); val (id, u) = fresh("mv.mp4", "m6_whole.mp4"); Prefs.putBool("onePass_" + u.toString().hashCode(), true)
             val o = runBlocking { Convert.run(ctx, Db.get(id)!!) }; store(id, o); val say = Diag.noteOf("look.whole")
-            check("made in one piece: every place looked at and decoded", same(o, u) && say.startsWith("6 places, the last at 1") && Diag.get("check.whole_film") == w0 + 1 && !Prefs.bool("warn_$id", true) && "1 part)" in Diag.noteOf("speed.files").substringBefore(" | "), "$say · ${Diag.noteOf("look.seen")}")
+            check("made in one piece: every place looked at and decoded", same(o, u) && say.startsWith("5 places, the last at 18 s of 20 s") && Diag.get("check.whole_film") == w0 + 1 && !Prefs.bool("warn_$id", true) && "1 part)" in Diag.noteOf("speed.files").substringBefore(" | "), "$say · ${Diag.noteOf("look.seen")}")
             val s = Probe.read(ctx, add("l.mp4", "m6_thr.mp4")); val alt = Probe.read(ctx, add("l_alt.mp4", "m6_thr2.mp4")).path; val pl = Planner.make(s, null)
             val (good, bad) = runBlocking { L.through(s.path, File(s.path), pl, 0, s.durMs) to L.through(s.path, File(alt), pl, 0, s.durMs) }
             check("wrong pictures late in a film in one piece are found", good.ok && !bad.ok, "good ${good.v} · bad ${bad.v} ${Diag.noteOf("look.whole")}")
@@ -1173,6 +1173,8 @@ class SmokeTest {
             val o = runBlocking { Convert.run(ctx, Db.get(id)!!) }; Convert.testProof = ""; store(id, o); if (how == "old") Db.save(Db.get(id)!!.copy(origTrashed = 3)) else Originals.mark(Db.get(id)!!)
             Originals.trySilent(ctx); var w = 0; while (w++ < 10 && Db.get(id)!!.origTrashed in 2..3) { Thread.sleep(500); Originals.refresh(ctx) }; val r = Db.get(id)!!; val gone = Originals.isGone(ctx, u); val bin = Originals.isTrashed(ctx, u)
             check("for good only when measured: $how", o.status == "done" && !gone && (if (how == "low") r.origTrashed == 0 && !bin && Originals.why(r) == "low" else r.origTrashed == 1 && bin), "state ${r.origTrashed} gone $gone trashed $bin · vmaf ${r.vmaf} · ${Originals.whyText(r)} · AI ${com.goonightza.meconverter.engine.Ai.of(id)}")
+            // (the sections after this one convert the same clips: not "converted before" for them)
+            var g = 0; while (g++ < 5) { val x = Db.doneFor(r.fp) ?: break; Db.save(x.copy(fp = "old_" + x.fp)) }
         } catch (e: Throwable) { check("for good only when measured: $how", false, e.toString()) } finally { Convert.testProof = "" }
         Prefs.set("replaceOrig", false); Prefs.set("autoTrash", false)
         // 3.23, "replace" from the compare screen: the new file moves to the original's folder and takes its name; where
