@@ -1,0 +1,250 @@
+device sdk_gphone64_x86_64 API 34 abis x86_64, arm64-v8a
+PASS ffmpeg file present · /data/app/~~PBVIbUMwj6fGiN_3NAIX3g==/com.goonightza.meconverter-SxIMn433_lBGOHwUAJhGdQ==/lib/arm64/libffmpeg.so
+PASS ffmpeg runs · code 0 · ffmpeg version n7.1.1 Copyright (c) 2000-2025 the FFmpeg developers
+has libopus = true
+has libvmaf = true
+has libdav1d = true
+has libsvtav1 = false
+PASS has libvmaf + libopus
+encoders: AV1 c2.android.av1.encoder 1920x1920 · H.264 c2.android.avc.encoder 2048x2048 · video/3gpp c2.android.h263.encoder 176x144 · HEVC c2.android.hevc.encoder 512x512 · video/mp4v-es c2.android.mpeg4.encoder 176x144 · video/x-vnd.on2.vp8 c2.android.vp8.encoder 2048x2048 · video/x-vnd.on2.vp9 c2.android.vp9.encoder 2048x2048
+best: HEVC
+PASS a video encoder exists
+sections: [replace, service]
+PASS r.mp4 size known · 1659866
+--- r.mp4: 640x360 30.0fps H.264 1659 KB bpp=0.364 audio=audio/mp4a-latm hdr=0 5021 ms
+analyse: kind=screen motion=2.6 noise=0.00 flat=0.89 detail=0.65 crop=null samples=3
+plan: HEVC 640x360 fps=null 318 kbps k=0.60 denoise=0.0 audio=opus 32k hdr= est=220 KB skip=null
+  stage ANALYZE 0% 
+  stage ENCODE 0% HEVC · 318 kbps
+  stage VERIFY 0% Joining
+  stage VERIFY 40% Measuring before the original goes
+  stage VERIFY 50% 
+  stage SAVE 0% 
+outcome: done  · HEVC 512x288 457 kbps vmaf=98.750911 size 1659 KB -> 286 KB · 16s · encoder c2.android.hevc.encoder HEVC
+PASS r.mp4 -> done
+PASS r.mp4 output readable · HEVC 512x288 30.0fps audio=audio/opus dur 5021 vs 5021
+PASS r.mp4 smaller · 17%
+PASS r.mp4 same length · 5021 vs 5021
+PASS r.mp4 sound kept · audio/opus
+PASS measured to its end before the original goes for good · vmaf 98.750911 · 0s 99
+PASS new file saved next to the original · Movies/MCTest/test_r_mc.mp4
+PASS original deleted for good · state 4 · renamed: yes
+PASS new file took the original's name · Movies/MCTest/test_r.mp4
+PASS not every part checked: original stays, the reason is told, not offered in Manage space · 0 true 'not every part was checked' held 0
+PASS original stays: sound not agreed, quality low, new file gone, new file changed · 0 true · 0 true · 0 true · 0 true · 2
+PASS everything right and the sound agreed: the original goes · state 4 · seen 1 of 1 parts seen right
+PASS for good only when measured: none ·  · state 1 gone false trashed true · vmaf -2.0 ·  · AI Quality could not be measured · the original goes to the trash instead of being deleted
+PASS for good only when measured: low · short file: 60.0 -> 70.0: better · state 0 gone false trashed false · vmaf 70.0 · quality low in places · AI 
+PASS for good only when measured: old · short file: 60.0 -> 70.0: better · state 1 gone false trashed true · vmaf -2.0 ·  · AI Quality could not be measured · the original goes to the trash instead of being deleted
+PASS for good only when measured: same · short file: 60.0 -> 60.0: same · state 1 gone false trashed true · vmaf -2.0 ·  · AI Quality could not be measured · the original goes to the trash instead of being deleted
+PASS for good only when measured: mend · short file: 60.0 -> 100.0: ok · state 4 gone true trashed true · vmaf 100.0 ·  · AI 
+PASS a film in parts, original for good only when measured: good · ok: part 1 100, part 5 100, part 9 100 of 9 · 0 s · short file: 60.0 -> 100.0: ok · state 4 gone true trashed true · vmaf 100.0 · 9 of 9 parts seen right · 
+PASS a film in parts, original for good only when measured: none · none: part 1 100, part 5 ?, part 9 ? of 9 · 0 s · short file: 60.0 -> 100.0: ok · state 1 gone false trashed true · vmaf 100.0 · 9 of 9 parts seen right · 
+PASS a film in parts, original for good only when measured: same · none: part 1 ?, part 5 ?, part 9 ? of 9 · 19 s · part 9: 60.0 -> 60.0 with 254 -> 363 kbps: same · state 1 gone false trashed true · vmaf 100.0 · 9 of 9 parts seen right · 
+PASS a film in parts, original for good only when measured: low · low: part 1 70 of 9 · 14 s · part 1: 70.0 -> 70.0 with 368 -> 516 kbps: same · state 0 gone false trashed false · vmaf 70.0 · 9 of 9 parts seen right · 
+PASS a film in parts, original for good only when measured: mend · ok: part 1 100, part 5 100, part 9 100, part 3 100, part 7 100 of 9 · 11 s · part 1: 60.0 -> 100.0 with 259 -> 368 kbps: ok · state 4 gone true trashed true · vmaf 100.0 · 9 of 9 parts seen right · 
+PASS compare replace: place and name · folder · Movies/MCPlace/holiday.mp4
+PASS compare replace: from Download, name only · name · Movies/MCTest/clip.mp4
+media management allowed: true
+PASS queue: one card with pause and cancel
+PASS queue: how warm the phone is
+PASS service converted all 5 · svc_c.mp4 done , svc_q2.mp4 done , svc_q3.mp4 done , svc_q4.mp4 done , svc_share.mp4 done  · 38s
+PASS made is done: the service ends with the last file, nothing waits · -2.0, -2.0, -2.0, -2.0, -2.0
+PASS share notice posted
+PASS original moved to the trash after every piece was seen · after 0s · row 1
+share sheet opened by the app: 1
+on top: topResumedActivity=ActivityRecord{1397576 u0 com.android.intentresolver/.ChooserActivity t10}
+PASS share sheet opened by the app
+on top after: topResumedActivity=ActivityRecord{38bc65b u0 com.goonightza.meconverter/.ui.MainActivity t9}
+PASS very hot: the queue rests, then carries on by itself · rested true · done
+PASS measuring stops when converting starts · measuring true · 1
+PASS paused and the last file cancelled: the service ends, nothing stays paused · paused true · ended true · false
+PASS cancelled again and again: all of them end, the last one is made and known · left [] · began 7 of 8 · done  · made 1 · faults 0 safe 0 · folders []
+PASS a file whose entry is gone ends by itself · encoding true · ended true · folders 0
+PASS a start in the moment the queue ends is not lost · [done, done, done, done, done, done]
+PASS a start in the very moment the service ends is not lost · [done, done, done, done, done, done, done]
+PASS the queue's log: what happened and when, why it stands still · You stopped it at 22:44 · 25/12 22:41 paused by the user · 25/12 22:41 all done, 0 made · 25/12 22:41 started, 1 waiting · 25/12 22:41 all done, 0 made · 25/12 22:41 started, 1 waiting · 25/12 22:42 all done, 1 made · 25/12 22:42 started, 1 waiting · 25/12 22:42 all done, 0 made · 25/12 22:42 started, 1 waiting · 25/12 22:43 all done, 3 made · 25/12 22:43 started, 1 waiting · 25/12 22:43 all done, 2 made · 25/12 22:43 started, 1 waiting · 25/12 22:43 all done, 1 made · 25/12 22:43 started, 1 waiting · 25/12 22:43 all done, 1 made · 25/12 22:43 started, 1 waiting · 25/12 22:43 all done, 2 made · 25/12 22:43 started, 1 waiting · 25/12 22:44 all done, 1 made · 25/12 22:44 started, 1 waiting · 25/12 22:44 all done, 1 made · 25/12 22:44 started, 1 waiting · 25/12 22:44 all done, 2 made
+space wait after 1 s: [0s queued/false/null//0, 0s running/true/ANALYZE//0]
+PASS storage almost full: waits, then carries on · space → done 
+PASS new video offered · fresh [new_video.mp4]
+PASS home: time for everything told before asking
+PASS home: sort menu lies over the list · row at 336.0 then 336.0
+PASS home: every picture can be played
+PASS home: pick mode
+PASS home: picked files counted
+PASS home: all asks before starting
+PASS analysis: button in sight without scrolling
+PASS analysis: opened 25 times, ready 25 times · 25
+PASS analysis: quality number goes up by one, for this file only
+PASS analysis: sound saving in %, own size in the box, no more options
+PASS original restored from the trash · after 0s
+PASS history: picked file can be shared or removed
+PASS compare: replacing says what happens
+PASS compare: deleting for good says so
+PASS compare: the button measures the quality · 100.0 · 0s 100.0
+PASS full-screen compare plays by itself
+PASS compare: the original follows without jumping · 0 jumps in 4 s · waited 1
+PASS compare: goes to a place worth a look
+PASS compare: sound switches
+PASS frame step
+PASS compare: stops when the screen goes off or another app comes up · 0 1
+PASS compare: keep both changes nothing
+PASS (the third file's original is back) · 0
+PASS compare: the new file is gone, so the original stays · 1
+PASS resolution chips not squeezed · 53.0 x 40.0
+PASS settings: losing the sound of originals is asked for · true true true true
+PASS video from another app found
+PASS background: other app's video converted · done  vmaf -2.0
+background trash: waits until the app is opened · row 2
+PASS other app's original trashed once the app is open · after 1s · batch ok 1
+front: java.lang.AssertionError: Activity never becomes requested state "[RESUMED]" (last lifecycle transition = "STOPPED")
+PASS night: other app's videos found
+PASS night: there is something to ask
+PASS night: allowed with one tap · tapped true
+PASS night: other app's originals replaced with the app not on the screen · hidden true · done 4 gone true · done 1 trashed true ·  · direct 6/13 · refused 0/1
+PASS night: goes on past Android's time for one kind of background work · done  · other kind 0 · timeouts 0 · 
+PASS night: watched while the queue runs, not after · true false
+PASS night: a queue cut short goes on by itself · done 
+PASS night: a file that stands still is left, the next one is made · failed This file stood still for too long and was left · the original is untouched · done
+PASS night: short of room, the file that fits goes first · small done while big queued · 1 · then done  · est 284625 103277
+diag:
+  again 1
+  again.seen 3
+  ai.check_off_struct 1
+  align.one_by_one 1
+  allow.asked 2
+  analyze.ahead_used 9
+  analyze.via_ffmpeg 79
+  app.start 2
+  audio.mono 45
+  compare.autoplay 2
+  compare.full_open 2
+  compare.jumped 0
+  compare.no_new_file 1
+  compare.playing 2
+  compare.spot 1
+  compare.step 1
+  compare.stopped_unseen 2
+  compare.waited 1
+  convert.ok.HEVC 43
+  delete.direct 6
+  done.all_seen 43
+  enc.tuned_refused 40
+  exit.user_requested 1
+  infile.measured 8
+  lanes.decided_2 1
+  lanes.used_2 10
+  lanes3.decided_2 1
+  learn.same_video 4
+  learn.short 10
+  learn.updates 6
+  look.at_key 4
+  look.each 89
+  look.elsewhere 1
+  measure.done 1
+  measure.stopped_by_queue 1
+  mend.better 2
+  mend.ok 2
+  mend.same 4
+  nal.clean 29
+  nal.pieces_clean 6
+  nal.skipped_off 8
+  original.kept_no_new 2
+  pause.frozen 1
+  pause.nothing_to_freeze 1
+  pause.piece_redo 2
+  place.folder 1
+  place.name 1
+  proof.beside 8
+  proof.low 2
+  proof.none 5
+  proof.ok 6
+  qp.boost_2 2
+  qp.boost_4 1
+  qp.boost_off 1
+  queue.cancel_file 9
+  queue.done 29
+  queue.entry_gone 1
+  queue.pause 1
+  queue.pause_over 1
+  queue.stuck 1
+  queue.wait_hot 1
+  queue.wait_space 1
+  queue.went_on 1
+  replace.done 6
+  replace.to_trash 5
+  runs.advice 16
+  runs.kept 10
+  share.ready 1
+  share.sheet 1
+  short.measured 2
+  space.smaller_first 1
+  trash.batch_ok 1
+  trash.direct 13
+  trash.needs_app 1
+  trash.silent_done 13
+  trash.waiting_note 1
+  analyze.quick 1256 (n=79)
+  analyze.samples 1256 (n=79)
+  audio.wait 0 (n=43)
+  check.decode 701 (n=7)
+  convert.file 20238 (n=43)
+  encode.piece 9387 (n=95)
+  ff.align 1123 (n=2)
+  ff.analyze 1232 (n=79)
+  ff.audio_mono 1169 (n=45)
+  ff.audio_opus 4661 (n=44)
+  ff.check 741 (n=17)
+  ff.clock 359 (n=68)
+  ff.cut 598 (n=83)
+  ff.ff_list 286 (n=6)
+  ff.join 214 (n=46)
+  ff.match 960 (n=95)
+  ff.sound 329 (n=114)
+  ff.t_version 403 (n=2)
+  ff.vmaf 5096 (n=40)
+  look.piece 1022 (n=89)
+  measure.file 7181 (n=1)
+  nal.file 18 (n=29)
+  nal.piece 20 (n=85)
+  proof.beside 3176 (n=10)
+  proof 8899 (n=13)
+  scan 251 (n=8)
+  short.measure 20746 (n=2)
+  sound.file 875 (n=43)
+  time.piece 15 (n=14)
+  align: 
+  audio.channels: sum -24.1 dB · difference -120.5 dB
+  audio.speed: opus 2x real time
+  caps: best HEVC · AV1 c2.android.av1.encoder 1920x1920 · H.264 c2.android.avc.encoder 2048x2048 · video/3gpp c2.android.h263.encoder 176x144 · HEVC c2.android.hevc.encoder 512x512 · video/mp4v-es c2.android.mpeg4.encoder 176x144 · video/x-vnd.on2.vp8 c2.android.vp8.encoder 2048x2048 · video/x-vnd.on2.vp9 c2.android.vp9.encoder 2048x2048
+  care.when: front 0 of 45 broke · back 0 of 2 broke
+  check.files: 
+  encoder: c2.android.hevc.encoder HEVC
+  encoder.overshoot: 1.76 (last 0.65)
+  extras: pictures 3 s, sizes 0 s of 25 s converting (1 parts) | pictures 1 s, sizes 0 s of 7 s converting (1 parts) | pictures 1 s, sizes 0 s of 7 s converting (1 parts)
+  infile: part 1: VMAF 100.0 (lowest 100.0) asks x0.85 -> rest unchanged (1 of 3) | part 4: VMAF 100.0 (lowest 100.0) asks x0.85 -> rest unchanged (2 of 3) | part 1: VMAF 100.0 (lowest 100.0) asks x0.85 -> rest unchanged (1 of 3) | part 4: VMAF 100.0 (lowest 100.0) asks x0.85 -> rest unchanged (2 of 3) | part 1: VMAF 100.0 (lowest 100.0) asks x0.85 -> rest unchanged (1 of 3)
+  lanes: one piece 0.9x · two at once 1.2x -> 2 at once
+  lanes3: two at once 1.0x · three at once 1.0x -> 2 at once
+  learn.screen_480: vmaf 100.0 with k 0.15 -> k 0.15 (n 6)
+  look.seen: 1 of 1 parts seen right
+  measure: 0s 100.0
+  mend: part 1: 60.0 -> 100.0 with 259 -> 368 kbps: ok | part 1: 70.0 -> 70.0 with 368 -> 516 kbps: same | part 1: 60.0 -> 70.0 with 259 -> 368 kbps: better | part 9: 60.0 -> 60.0 with 254 -> 363 kbps: same | part 5: 60.0 -> 60.0 with 275 -> 400 kbps: same | part 1: 60.0 -> 60.0 with 259 -> 368 kbps: same
+  pic.found: 
+  pieces.last: 1: 417→269
+  proof: 0s 100 | ok: part 1 100, part 5 100, part 9 100, part 3 100, part 7 100 of 9 · 11 s | low: part 1 70 of 9 · 14 s | none: part 1 ?, part 5 ?, part 9 ? of 9 · 19 s
+  qp.boost_check: made/asked with a higher ceiling 2.31 · without 2.25 -> off (this chip has its own floor)
+  queue.stuck: ENCODE 99% 360p→360p 5s video in 7.8s = 0.6x (encode 6.8s, waited sound 0.0s, analysis 0.8s
+  repair: 
+  repair.after: 
+  replace: renamed: yes
+  runs.advice: 96 kbps (x1.00 of the plan)
+  scan: videos 75 · candidates 2 · skip 10 · done 30 · dup groups 11
+  short: screen 540p k 0.80: 100.0 (lowest 100.0), target 92
+  sound: 0s -10 ms
+  source.keyframes: 50 keyframes in 50 s (every ~1.0 s)
+  speed.files: 720p→720p 5s video in 25.4s = 0.2x (encode 24.4s, waited sound 0.0s, analysis 0.0s, 1 part) · 9.4→0.2 MB, 285 kbps (asked 449) · source H.264 60 fps 14895 kbps · 1 at a time · heat 0→0, highest 0 | 360p→360p 4s video in 7.0s = 0.6x (encode 6.1s, waited sound 0.0s, analysis 0.0s, 1 part) · 1.3→0.2 MB, 458 kbps (asked 152) · source H.264 30 fps 2453 kbps · 1 at a time · heat 0→0, highest 0 | 360p→360p 4s video in 6.5s = 0.6x (encode 5.7s, waited sound 0.0s, analysis 0.0s, 1 part) · 1.3→0.2 MB, 459 kbps (asked 152) · source H.264 30 fps 2469 kbps · 1 at a time · heat 0→0, highest 0
+  static.pieces: -
+  vmaf.files: 
+  25/12 22:32 user_requested · 72 MB · [FORCE STOP] stop com.goonightza.meconverter due to finished inst
+crash reports: 10
+RESULT full ALL PASS
