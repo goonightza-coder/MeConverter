@@ -36,6 +36,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -218,7 +219,7 @@ object Convert {
      * read VMAF 0 in places). A one-frame cut at three places, its first frame's size compared (no decoding).
      */
     private suspend fun seekMatches(src: String, b: List<Long>, fps: Float, dir: File): Boolean {
-        val keys = lastKeySize; if (keys.size != b.size) return true
+        val keys = lastKeySize; nearCut = false; if (keys.size != b.size) return true
         for (k in listOf(1, b.size / 2, b.size - 1).distinct().filter { it in 1 until b.size }) {
             val seg = File(dir, "seek_%03d.mp4".format(Locale.US, k)); seg.delete()
             try {
@@ -232,8 +233,9 @@ object Convert {
                     // 3.34: a size that differs says nothing yet: the two readers can count a byte of padding or the notes before a
                     // picture differently (OnePlus 10T: 26369 and 26368 bytes, and three films were made in one piece for that: slower,
                     // no rests, from the start again when stopped). The picture's own bytes decide
-                    val same = samePicture(src, b[k], f.path); Diag.count(if (same) "pieces.seek_same" else "pieces.seek_other")
-                    Diag.note("pieces.seek", (listOf("${sizeSay(src)}piece ${k + 1} at ${b[k] / 1000} ms: FFmpeg's frame $size bytes, Android's ${keys[k]} bytes: ${if (same) "the same picture" else "another picture"}") + Diag.noteOf("pieces.seek").split(" | ").filter { it.isNotBlank() }).take(5).joinToString(" | "))
+                    val off = size - keys[k] - testKeyOff; val how = Proof.sameKey(frameBytes(src, b[k])?.let { heart(it) }, frameBytes(f.path, -1L)?.let { heart(it) }, off); val same = how.isNotEmpty(); Diag.count(if (same) "pieces.seek_same" else "pieces.seek_other")
+                    if (same && !how.startsWith("the same")) nearCut = true
+                    Diag.note("pieces.seek", (listOf("${sizeSay(src)}piece ${k + 1} at ${b[k] / 1000} ms: FFmpeg's frame $size bytes, Android's ${keys[k]} bytes: ${how.ifEmpty { "another picture" }}") + Diag.noteOf("pieces.seek").split(" | ").filter { it.isNotBlank() }).take(5).joinToString(" | "))
                     if (!same) return false }
             } finally { seg.delete() }
         }
@@ -242,9 +244,9 @@ object Convert {
     private fun sizeSay(src: String) = try { "${File(src).length() / 1_000_000} MB, " } catch (_: Throwable) { "" }
     /** Emulator test only: Android's sizes are said to be this much bigger. */
     @Volatile var testKeyOff = 0
-    /** Is the original's keyframe at [us] (Android's reading) the first frame of [cut]? By its picture data, byte for byte. */
-    private fun samePicture(src: String, us: Long, cut: String): Boolean { val a = frameBytes(src, us) ?: return false; val c = frameBytes(cut, -1L) ?: return false
-        val x = heart(a); val y = heart(c); return x.size > 64 && x.contentEquals(y) }
+    /** The film being made is cut where the two readers did not agree to the byte: should its looks say faulty, it is made in one piece next time. */
+    @Volatile private var nearCut = false
+    /** The original's frame at [us] (Android's reading), or a file's first one (-1). */
     private fun frameBytes(f: String, us: Long): ByteArray? { val ex = MediaExtractor()
         return try { ex.setDataSource(f); ex.selectTrack((0 until ex.trackCount).first { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true })
             if (us >= 0) { ex.seekTo(us, MediaExtractor.SEEK_TO_PREVIOUS_SYNC); var g = 0; while (ex.sampleTime in 0 until us && g++ < 3000) if (!ex.advance()) break; if (ex.sampleTime != us) return null }
@@ -343,7 +345,7 @@ object Convert {
     /** Emulator test only: a short clip is said to have come out this far below its target, once. */
     @Volatile var testShortLow = 0.0
     /** Emulator test only: the measuring before an original goes for good: "none" = it cannot be made, "low" = it reads low. */
-    @Volatile var testProof = ""
+    var testProof: String get() = Proof.test; set(v) { Proof.test = v }
     /** Emulator test only: another limit for the looks and measurings beside converting (the emulator is many times slower). */
     @Volatile var testExtraMs: Long? = null
     /** Emulator test only: the piece and its part of the original look too long once (the original is blamed). */
@@ -478,6 +480,8 @@ object Convert {
         val pstat = java.util.concurrent.ConcurrentHashMap<Int, Triple<Int, Int, Int>>()
         // bits actually used / bits planned (the first piece's quality can change the rest of a long video)
         var kRatio = 1.0; var shortScore: Quality.Score? = null; var proof: Quality.Score? = null
+        // 3.36: pieces measured for the original's sake: ran, the lowest value of each, and those whose measuring says nothing
+        var pvRan = false; val pvLow = HashMap<Int, Double>(); val pvUnsure = HashSet<Int>()
         // 3.19: what the app decided by itself for this file, in plain words (shown in History)
         val ai: MutableList<String> = java.util.Collections.synchronizedList(ArrayList())
         if (safe) ai.add(t("มีปัญหาที่ไม่รู้จัก · บีบแบบปลอดภัยให้ใหม่", "Unknown trouble · made again in safe mode"))
@@ -642,6 +646,7 @@ object Convert {
             val lookFlagged: MutableSet<Int> = ConcurrentHashMap.newKeySet(); val lookCounted = java.util.concurrent.ConcurrentLinkedQueue<Pair<String, Boolean>>(); val lookSlot = kotlinx.coroutines.sync.Semaphore(1)
             val toneN = java.util.concurrent.atomic.AtomicInteger(0); val toneBad = java.util.concurrent.atomic.AtomicInteger(0)
             fun distrust(why: String) { if (!doubt.compareAndSet(false, true)) return
+                if (nearCut) Prefs.putBool("onePass_" + item.uri.hashCode(), true)
                 Diag.count("look.distrusted"); Diag.note("look.distrusted", "$why · ${looksBad.get()} of ${looksDone.get()} looks said faulty"); Care.did("doubt")
                 redo.clear(); suspect.removeAll(lookFlagged); badSpans.keys.removeAll(lookFlagged); if (!safe) careful.set(false)
                 // what was counted against the phone is taken back
@@ -727,9 +732,26 @@ object Convert {
                 delay(1500L * c); return true
             }
             val inFileOn = n >= 4 && plan.target == 0L && plan.hdr == "" && srcReadable
+            // ---- 3.36: what decides about the original is measured piece against piece (Proof): 2 = its beginning, middle and end
+            // (the original is to go for good), 1 = only what read low anyway (it goes to the trash), 0 = the original stays
+            val proofMode = if (item.mediaId <= 0 || !canLook || !srcReadable || n < 2) 0 else when (over.dest()) { Dest.REPLACE_DELETE -> 2; Dest.REPLACE_TRASH -> 1; else -> 0 }
+            fun canRate(i: Int) = i in 0 until n && pf.getOrNull(i) == null && len(i) >= 1_500_000
+            val proofSet = if (proofMode == 2) Proof.pick(n) { canRate(it) }.toSet() else emptySet()
+            val scores = ConcurrentHashMap<Int, Pair<Long, Quality.Score>>(); val firsts = ConcurrentHashMap<Int, Quality.Score>()
+            var cutAgain: suspend (Int) -> File? = { null }
+            fun stamp(i: Int) = File(dir, pieceName(i)).let { it.length() * 31 + it.lastModified() }
+            fun scoreNow(i: Int) = scores[i]?.takeIf { it.first == stamp(i) }?.second
+            /** One piece measured against its own part of the original (cut again when it is not there any more). */
+            suspend fun rate(i: Int, at: List<Pair<Long, Long>>): Quality.Score? { if (testProof == "none") return null
+                val ref = File(dir, "ref_%03d.mp4".format(Locale.US, i)); val piece = File(dir, pieceName(i))
+                if (!ref.exists()) { val c = try { cutAgain(i) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } ?: return null; if (!c.renameTo(ref)) return null }
+                val rep = Nal.scan(piece); val clean = if (rep != null && rep.strippable) File(dir, "m_" + piece.name).takeIf { Nal.strip(piece, it, "ps_strip_piece") } else null
+                return try { Quality.score(ref.path, (clean ?: piece).path, pp(i), len(i) / 1000, emptyList(), at = at, q = over0.q(), quick = true) } finally { clean?.delete() } }
+            // a first piece that read low: whether that is the film or only its beginning is worth knowing even while the phone is warm
+            val firstLow = java.util.concurrent.atomic.AtomicBoolean(false)
             fun measure(i: Int, ref: File, piece: File) {
                 inFileJob = launch(Dispatchers.Default) {
-                    val tm = System.currentTimeMillis()
+                    val tm = System.currentTimeMillis(); val at0 = stamp(i)
                     try {
                         val rep = Nal.scan(piece)
                         val clean = if (rep != null && rep.strippable) File(piece.parentFile, "m_" + piece.name).takeIf { Nal.strip(piece, it, "ps_strip_piece") } else null
@@ -746,6 +768,9 @@ object Convert {
                             Diag.note("infile", (Diag.noteOf("infile").split(" | ").filter { it.startsWith("part") }.takeLast(4) +
                                 String.format(Locale.US, "part %d: VMAF %.1f (lowest %.1f) -> broken, made again", i + 1, sc.learn, sc.low)).joinToString(" | "))
                         } else if (sc != null) {
+                            scores[i] = at0 to sc; firsts[i] = sc
+                            // 3.36: the first seconds of the film alone do not decide about all of it
+                            val all = sc; val sc = if (i == 0) Proof.withoutStart(all)?.also { Diag.count("infile.start_low"); Diag.note("infile.start", String.format(Locale.US, "first seconds %.1f, after them %.1f", all.min, it.low)) } ?: all else all
                             // 3.17: halfway between the piece's average and its weakest spot, at most ±15 % a step: the same 2-hour
                             // file came out 610.6 MB in one run and 702.5 MB in another (OnePlus 10T, 3.14/3.16), one weak spot
                             // pushing the rest up 30 % at a time. A weakest spot more than 5 below the target still decides
@@ -757,9 +782,11 @@ object Convert {
                             val gap = over0.q() + 0.5 - v
                             val f = if (kotlin.math.abs(gap) <= 1.5) 1.0 else Math.pow(2.0, if (gap < 0) gap / 4 else gap / 5).coerceIn(0.85, if (protect) 1.3 else 1.15)
                             val mine = ((usedKb[i] ?: kb0[i]).toDouble() / kb0[i].coerceAtLeast(1) * f).coerceIn(0.3, 1.3)
-                            seenOk.add(i); measured[i] = sc.mean to sc.low; needs[i] = Scene.needed(usedKb[i] ?: kb0[i], sc.learn, over0.q().toDouble()); asks.add(mine)
+                            seenOk.add(i); measured[i] = sc.mean to all.low; needs[i] = Scene.needed(usedKb[i] ?: kb0[i], sc.learn, over0.q().toDouble()); asks.add(mine)
                             // far below the target with fewer than three measured: only upwards, so a bad start is not left alone
-                            val m = Scene.rest(asks.toList()) ?: if (sc.learn < over0.q() - 6) maxOf(mine, 1.0) else null
+                            // (3.36: from the second one on. One first piece pushed whole films up by 30 %; it only sees to it that a second is measured)
+                            val farOff = sc.learn < over0.q() - 6; firstLow.set(farOff && asks.size < 2)
+                            val m = Scene.rest(asks.toList()) ?: if (farOff && asks.size >= 2) maxOf(mine, 1.0) else null
                             Diag.count("infile.measured")
                             Diag.note("infile", (Diag.noteOf("infile").split(" | ").filter { it.startsWith("part") }.takeLast(4) +
                                 String.format(Locale.US, "part %d: VMAF %.1f (lowest %.1f) asks x%.2f -> %s", i + 1, sc.learn, sc.low, mine, if (m == null) "rest unchanged (${asks.size} of 3)" else "rest x%.2f".format(Locale.US, m))).joinToString(" | "))
@@ -772,7 +799,7 @@ object Convert {
                             val b1 = when { Prefs.bool("qpBoostOff", false) -> 0; sc.low >= over0.q() + 4 && over -> (b0 + 2).coerceAtMost(6); sc.low < over0.q() + 1 -> (b0 - 2).coerceAtLeast(0); else -> b0 }
                             if (b1 != b0) { qpBoost.set(b1); Diag.count("qp.boost_$b1") }
                         }
-                    } catch (e: CancellationException) { throw e } catch (_: Throwable) {} finally { ref.delete(); (System.currentTimeMillis() - tm).let { extraMs.addAndGet(it); sizeMs.addAndGet(it) } }
+                    } catch (e: CancellationException) { throw e } catch (_: Throwable) {} finally { if (i !in proofSet) ref.delete(); (System.currentTimeMillis() - tm).let { extraMs.addAndGet(it); sizeMs.addAndGet(it) } }
                 }
             }
             fun applyInFile() { val m = inMult.getAndSet(null) ?: return
@@ -783,8 +810,14 @@ object Convert {
                 val segs = listOf(File(dir, "seg_%03d.mp4".format(Locale.US, i)), File(dir, "seg_%03d_t.mp4".format(Locale.US, i)))
                 val ref = File(dir, "ref_%03d.mp4".format(Locale.US, i))
                 // three early ones set the size (3.29: no later ones, the time goes to a look at every piece); a third of the time at most
-                if (inFileOn && i % 3 == 0 && i < n - 1 && asks.size < 3 && sizeMs.get() < extraMost / 2 && pf.getOrNull(i) == null && inFileJob?.isActive != true && !hot().also { if (it) Diag.count("infile.skipped_hot") } && !slowNow.get().also { if (it) Diag.count("infile.skipped_slow") })
+                if (inFileOn && i % 3 == 0 && i < n - 1 && asks.size < 3 && sizeMs.get() < extraMost / 2 && pf.getOrNull(i) == null && inFileJob?.isActive != true && (firstLow.get() || !hot().also { if (it) Diag.count("infile.skipped_hot") }) && !slowNow.get().also { if (it) Diag.count("infile.skipped_slow") })
                     segs.firstOrNull { it.exists() }?.let { if (it.renameTo(ref)) { measure(i, ref, fin) } }
+                // 3.36: its part of the original stays for the measuring that decides about the original; beside the chip when the
+                // phone is not busy with anything else, or else once the pieces are made
+                else if (i in proofSet) segs.firstOrNull { it.exists() }?.let { if (it.renameTo(ref) && inFileJob?.isActive != true && !hot() && !slowNow.get()) inFileJob = launch(Dispatchers.Default) {
+                    val at0 = stamp(i); val tp = System.currentTimeMillis()
+                    try { rate(i, Proof.spots(len(i) / 1000))?.let { s -> scores[i] = at0 to s; firsts[i] = s; Diag.count("proof.beside") } } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
+                    Diag.time("proof.beside", System.currentTimeMillis() - tp) } }
                 segs.forEach { it.delete() }
             }
             // speed of each piece (seconds of video per second): fastest vs slowest shows a phone that got hot
@@ -794,6 +827,7 @@ object Convert {
             // the next piece is cut (file copy, CPU) while the chip encodes this one
             /** 3.29: the piece's part of the original, there for sure (cut again when the file went away in between). */
             suspend fun cutFile(i: Int): File? { repeat(3) { val d = cutAsync(i); val f = d.await() ?: return null; if (f.exists()) return f; cuts.remove(i, d); Diag.count("cut.gone_again") }; return null }
+            cutAgain = { i -> cutFile(i)?.also { cuts.remove(i) } }
             fun prefetch(i: Int) { if (n > 1) (0 until n).firstOrNull { it > i && it !in j.done && !cuts.containsKey(it) }?.let { cutAsync(it) } }
             /**
              * One piece, its length checked as soon as it is made. Too long or short because its part of the original already
@@ -983,8 +1017,9 @@ object Convert {
                     val lf = Prefs.int("lanesFail", 0) + 1; Prefs.putInt("lanesFail", if (lf >= 3) 0 else lf); if (lf >= 3) Chance.off("lanesTry") }   // the one-at-a-time pass below finishes (and handles failures)
             }
             val okAll = encodeAll()
-            // never waited for: if the first piece is still being measured, that is simply dropped
-            inFileJob?.cancel(); dir.listFiles()?.filter { it.name.startsWith("ref_") }?.forEach { it.delete() }
+            // never waited for: if the first piece is still being measured, that is simply dropped (3.36: unless the original's fate needs it)
+            if (okAll && proofMode == 2 && inFileJob?.isActive == true) withTimeoutOrNull(30_000) { inFileJob?.join() }
+            inFileJob?.cancel(); val keepRefs = proofSet.map { "ref_%03d.mp4".format(Locale.US, it) }.toSet(); dir.listFiles()?.filter { it.name.startsWith("ref_") && it.name !in keepRefs }?.forEach { it.delete() }
             if (!okAll) { aud.cancel(); return@coroutineScope false }
             if (lateGood.get()) lateWait.filter { it < n && it !in lateTried }.let { if (it.isNotEmpty()) { Diag.count("time.others_again", it.size); suspect.addAll(it) } }
             // faulty pieces made again (twice at most), then the whole picture with Media3's own settings, then given up
@@ -1048,6 +1083,7 @@ object Convert {
              * pieces thrown away counted for the new ones, and the original could go. False = it cannot be made right.
              */
             suspend fun wholeAgain(): Boolean {
+                scores.clear(); firsts.clear(); pvRan = false; proof = null
                 seenOk.clear(); measured.clear(); looked.clear(); suspect.clear(); lookFlagged.clear(); redo.clear(); redone.clear(); pieceChecks.clear(); pieceNal.clear(); pstat.clear(); spans.clear(); badSpans.clear()
                 j.done.forEach { File(dir, pieceName(it)).delete() }; j = j.copy(plan = Planner.enc(plan) + "|" + way.enc(), done = emptySet(), pct = 0f); Db.saveJob(j)
                 for (go in 0..1) {
@@ -1080,6 +1116,93 @@ object Convert {
                     ai.add(t("ต่อไปบีบทีละชิ้น เพราะบีบพร้อมกันแล้วเสียบ่อย", "From now on one part at a time: two at once broke too often")) } }
             kRatio = (0 until n).sumOf { len(it).toDouble() * j.crfs.getOrElse(it) { j.crf0 } } / (0 until n).sumOf { len(it).toDouble() * kb0.getOrElse(it) { j.crf0 } }.coerceAtLeast(1.0)
             encMs = System.currentTimeMillis() - te
+            // ---- 3.36: may the original go? Before the pieces are joined, so that one that is not clear enough can still be made again
+            /**
+             * One piece that read low, made again with more bits (twice at most), looked at again and measured at the same
+             * places. No better for it: the old, smaller one stays.
+             */
+            suspend fun mend(i: Int, sc0: Quality.Score, lim: Double): Pair<String, Quality.Score> {
+                val fin = File(dir, pieceName(i)); val back = File(dir, "old_%03d.mp4".format(Locale.US, i)); val part = File(dir, "piece_%03d.part.mp4".format(Locale.US, i))
+                val r = Planner.codecFactor(way.mime) / Planner.codecFactor(plan.codec); val l = len(i) / 1000
+                val at = if (l <= 6_000) Proof.spots(l) else sc0.places.map { it.first to 2_000L }.ifEmpty { Proof.spots(l) }
+                // (no more than the original has there)
+                val most = (if (srcBytes.size == n) srcBytes[i] * 8_000.0 / len(i).coerceAtLeast(1) else info.vBitrate / 1000.0) * 0.9
+                var cur = sc0
+                for (go in 0..1) {
+                    val none = if (go == 0) "small" else "better"
+                    val got = fin.length() * 8_000.0 / len(i).coerceAtLeast(1); val was = j.crfs.getOrElse(i) { j.crf0 }
+                    val ask = maxOf(was * 1.5, got / r * 1.35).coerceAtMost(maxOf(most, 60.0)).toInt()
+                    if (ask * r < got * 1.15 && testProof.isEmpty()) return none to cur
+                    val oldLen = fin.length(); back.delete(); if (!fin.renameTo(back)) return none to cur
+                    lock.withLock { j = j.copy(done = j.done - i, crfs = j.crfs.mapIndexed { k, c -> if (k == i) ask else c }); Db.saveJob(j) }
+                    suspend fun undo() { part.delete(); fin.delete(); back.renameTo(fin); lock.withLock { j = j.copy(done = j.done + i, crfs = j.crfs.mapIndexed { k, c -> if (k == i) was else c }); Db.saveJob(j) } }
+                    val label = t("ช่วงที่ ${i + 1} ไม่ชัดพอ · บีบใหม่ให้ชัดขึ้น", "Part ${i + 1} was not clear enough · made again")
+                    var made = false; var stops = 0
+                    while (true) try {
+                        gate((plan.estBytes * len(i) / durUs.coerceAtLeast(1)).coerceAtLeast(5_000_000) * 2 + 100_000_000)
+                        qpBoost.set(0); encodeChecked(i, part, (ask * r).toInt()) { f -> onStage(Stage.VERIFY, 0.1f + 0.2f * f, label) }
+                        made = part.renameTo(fin); break
+                    } catch (e: PausedEx) { part.delete(); Diag.count("pause.piece_redo"); if (stops++ > 20) break; gate(0) }
+                    catch (e: CancellationException) { part.delete(); throw e } catch (e: Throwable) { CrashLog.record(e, "mend"); break }
+                    listOf("seg_%03d.mp4", "seg_%03d_t.mp4").forEach { File(dir, it.format(Locale.US, i)).delete() }; cuts.remove(i)
+                    if (!made) { undo(); return none to cur }
+                    pieceNal.remove(i); checkPiece(i, fin); pieceChecks[i]?.await()
+                    val x = try { see(i) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+                    if (x == null || !x.ok || !x.sure) { Diag.count("mend.not_seen"); undo(); return none to cur }
+                    lock.withLock { j = j.copy(done = j.done + i); Db.saveJob(j) }
+                    val s2 = (rate(i, at) ?: rate(i, at))?.let { Proof.heard(it, true, true) }
+                    if (s2 == null) { undo(); return (if (go == 0) "none" else "better") to cur }
+                    val v = Proof.verdict(cur.min, s2.min, oldLen, fin.length(), lim)
+                    Diag.note("mend", (listOf(String.format(Locale.US, "part %d: %.1f -> %.1f with %.0f -> %.0f kbps: %s", i + 1, cur.min, s2.min, got, fin.length() * 8_000.0 / len(i).coerceAtLeast(1), v)) + Diag.noteOf("mend").split(" | ").filter { it.isNotBlank() }).take(6).joinToString(" | "))
+                    if (v == "same" || v == "small") { undo(); return (if (go == 0) v else "better") to cur }
+                    back.delete(); val gain = s2.min - cur.min; cur = s2
+                    if (v == "ok") return "ok" to cur
+                    if (lim - cur.min > gain * 1.5) return "better" to cur
+                }
+                return "better" to cur
+            }
+            suspend fun prove() {
+                val lim = over0.q() - 8.0; val t0 = System.currentTimeMillis(); val most = 60_000L + info.durMs / 40
+                inFileJob?.let { withTimeoutOrNull(30_000) { it.join() }; it.cancel() }
+                val low0 = scores.keys.filter { k -> k < n && canRate(k) && (scoreNow(k)?.min ?: 99.0) < lim }
+                val todo = ArrayDeque((proofSet + low0).distinct().sorted()); if (todo.isEmpty()) return
+                val firstOne = todo.first(); val good = LinkedHashMap<Int, Quality.Score>(); var low = false; var mends = 0; var wider = false
+                onStage(Stage.VERIFY, 0.1f, t("วัดความชัดก่อนแทนที่ต้นฉบับ", "Measuring before the original goes"))
+                while (todo.isNotEmpty()) {
+                    val i = todo.removeFirst(); if (i in good || i in pvUnsure) continue
+                    if (System.currentTimeMillis() - t0 > most) { Diag.count("proof.out_of_time"); pvUnsure.add(i); break }
+                    restWhileVeryHot("proof")
+                    val s0 = scoreNow(i) ?: (rate(i, Proof.spots(len(i) / 1000)) ?: rate(i, Proof.spots(len(i) / 1000)))?.also { s -> scores[i] = stamp(i) to s; firsts[i] = s }
+                    if (s0 == null) { pvUnsure.add(i); continue }
+                    val s = Proof.heard(s0, false, i == firstOne)
+                    if (s.min >= lim) { good[i] = s; continue }
+                    // the same moment by its picture and yet nothing alike: the measuring is wrong here, more bits would not tell
+                    if (s0.places.any { p -> p.second < 50 && s0.offs[p.first] == 0L }) { Diag.count("proof.odd"); pvUnsure.add(i); firsts.remove(i); continue }
+                    if (target > 0L || mends >= 3) { good[i] = s; low = true; break }
+                    mends++; val (v, s2) = mend(i, s, lim); Diag.count("mend.$v")
+                    when (v) {
+                        "ok" -> { good[i] = s2; ai.add(t("นาทีที่ ${b[i] / 60_000_000} ไม่ชัดพอ · บีบช่วงนั้นใหม่ให้ชัดขึ้นแล้ว", "Minute ${b[i] / 60_000_000} was not clear enough · that part was made again, clearer"))
+                            // it really was too low: the film is not judged by the piece that was put right, two more are measured
+                            if (proofMode == 2 && !wider) { wider = true; todo.addAll(Proof.more(n, good.keys + pvUnsure + todo) { canRate(it) }) } }
+                        "same", "none" -> { pvUnsure.add(i); firsts.remove(i) }
+                        else -> { good[i] = s2; low = true }
+                    }
+                    if (low) break
+                }
+                pvRan = true; pvLow.clear(); good.forEach { (k, v) -> pvLow[k] = v.min }
+                val state = when { low -> "low"; pvUnsure.isNotEmpty() || good.isEmpty() -> "none"; else -> "ok" }
+                if (proofMode == 2) { Diag.count("proof.$state"); if (state == "ok") proof = Proof.sum(good.values)
+                    if (state == "none") ai.add(t("วัดความชัดบางช่วงแล้วเชื่อไม่ได้ · ต้นฉบับไปถังขยะแทนการลบถาวร", "The measuring could not be trusted in places · the original goes to the trash instead of being deleted")) }
+                Diag.time("proof", System.currentTimeMillis() - t0)
+                Diag.note("proof", (listOf("$state: " + (good.entries.map { (k, v) -> "part ${k + 1} ${"%.0f".format(Locale.US, v.min)}" } + pvUnsure.map { "part ${it + 1} ?" }).joinToString(", ") + " of $n · ${(System.currentTimeMillis() - t0) / 1000} s") + Diag.noteOf("proof").split(" | ").filter { it.isNotBlank() }).take(8).joinToString(" | "))
+                piecesClean = n > 1 && (0 until n).all { pieceNal[it]?.clean == true }
+                // a film made while the phone was warm had nothing measured to learn from: these do (as they were before anything was made again)
+                if (target == 0L && measured.size < 3 && plan.denoise == 0f && !uneven && pf.all { it == null }) firsts.filter { it.value.offs.isEmpty() }.takeIf { it.size >= 2 }?.let { m ->
+                    shortScore = Proof.sum(m.map { (k, v) -> if (k == 0) Proof.withoutStart(v) ?: v else v }) }
+            }
+            if (proofMode > 0 && allSeen) try { prove() } catch (e: CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "proof"); pvRan = true; pvUnsure.add(-1); proof = null
+                // (whatever was being made again is there again before the pieces are joined)
+                for (k in 0 until n) { val o = File(dir, "old_%03d.mp4".format(Locale.US, k)); if (o.exists() && !File(dir, pieceName(k)).exists()) o.renameTo(File(dir, pieceName(k))) } }
             val tw = System.currentTimeMillis()
             // the sound could not be read because the original was moved: read from its new place
             // (3.35: gone with its folder: made again)
@@ -1162,7 +1285,7 @@ object Convert {
             // 3.33: a short file has fewer than three pieces to learn from, so its kind was never learned and never put right
             // (since 3.28). Three places of the first files of a kind and size are measured here (a few seconds), then one file in
             // eight; one that came out far below its target is made once more with what it needs, the original waits for that
-            if (target == 0L && plan.hdr == "" && plan.denoise == 0f && srcReadable && !uneven && !onePass && measured.size < 3 && pf.all { it == null } && !hot() && Learn.askShort(plan.kind, minOf(plan.w, plan.h))) try {
+            if (target == 0L && plan.hdr == "" && plan.denoise == 0f && srcReadable && !uneven && !onePass && measured.size < 3 && pf.all { it == null } && !pvRan && shortScore == null && !hot() && Learn.askShort(plan.kind, minOf(plan.w, plan.h))) try {
                 val d = info.durMs; val at = if (d < 8_000) listOf(0L to (d - 200).coerceIn(500, 4_000)) else (0 until 3).map { k -> (d * (2 * k + 1) / 6 - 1_000).coerceIn(0, d - 2_300) to 2_000L }
                 var go = 0
                 while (true) {
@@ -1196,7 +1319,8 @@ object Convert {
             // 3.34: the original is set to go for good: the new file is measured first at its beginning, middle and end. Until 3.33 only
             // the first quarter of an hour of a film was measured, and a film in one piece, most short ones and anything made while the
             // phone was hot not at all; the original went all the same. Not measured = the trash, not for good
-            if (over.dest() == Dest.REPLACE_DELETE && item.mediaId > 0 && allSeen && !soundOff && plan.hdr == "" && srcReadable) try {
+            // 3.36: only for what is not made of pieces (or was made again as a whole just now); a minute at most
+            if (!pvRan && over.dest() == Dest.REPLACE_DELETE && item.mediaId > 0 && allSeen && !soundOff && plan.hdr == "" && srcReadable) try {
                 restWhileVeryHot("proof"); onStage(Stage.VERIFY, 0.4f, t("วัดความชัดก่อนลบต้นฉบับ", "Measuring before the original goes")); val tp = System.currentTimeMillis()
                 val d = if (cutOut > 0) cutOut / 1000 else info.durMs
                 val want = if (d < 8_000) listOf(0L to (d - 200).coerceIn(500, 4_000)) else (if (measured.size >= 3 || d < 1_200_000) listOf(1 / 6.0, 0.5, 5 / 6.0) else listOf(0.03, 0.25, 0.5, 0.75, 0.97)).mapNotNull { x ->
@@ -1204,16 +1328,30 @@ object Convert {
                     // (a piece made with fewer frames, a still screen, cannot be measured: the nearest one that was not)
                     if (pf.getOrNull(i) == null) at - 1_000 else (0 until n).filter { k -> pf.getOrNull(k) == null }.minByOrNull { k -> kotlin.math.abs(k - i) }?.let { k -> (b[k] + len(k) / 2) / 1000 - 1_000 } }.map { x -> x.coerceIn(0, d - 2_300) to 2_000L }.distinct()
                 var sc: Quality.Score? = null
-                if (want.isNotEmpty() && testProof != "none") for (go in 0..1) { sc = Quality.score(src, out.path, plan, d, emptyList(), at = want, q = over0.q()); if (sc != null) break }
+                if (want.isNotEmpty() && testProof != "none") withTimeoutOrNull(60_000) { for (go in 0..1) { sc = Quality.score(src, out.path, plan, d, emptyList(), at = want, q = over0.q(), quick = true); if (sc != null) break } }
                 // the same moment and yet nothing alike: the measuring is wrong here, not the file: as good as not measured
                 sc?.let { s -> if (s.places.any { p -> p.second < 50 && s.offs[p.first] == 0L }) { Diag.count("proof.odd"); sc = null } }
-                if (testProof == "low") sc = sc?.copy(min = 60.0)
+                val first = sc; sc = sc?.let { Proof.heard(it, false, true) }; val lim = over0.q() - 8.0
+                // a short one that reads low: made again with more bits, like a piece of a long one
+                val s1 = sc
+                if (s1 != null && s1.min < lim && n == 1 && !onePass && target == 0L && info.durMs < 240_000 && cutOut <= 0) {
+                    val old = File(tmp, "old_out.mp4"); val r = Planner.codecFactor(way.mime) / Planner.codecFactor(plan.codec); val oldLen = File(dir, pieceName(0)).length(); val got = oldLen * 8_000.0 / durUs.coerceAtLeast(1)
+                    val was = j.crfs.getOrElse(0) { j.crf0 }; val ask = maxOf(was * 1.5, got / r * 1.35).coerceAtMost(maxOf(info.vBitrate * 0.9 / 1000, 60.0)).toInt(); var v = "small"
+                    if ((ask * r >= got * 1.15 || testProof.isNotEmpty()) && out.renameTo(old)) {
+                        onStage(Stage.ENCODE, 0f, t("ไม่ชัดพอ · บีบใหม่ให้ชัดขึ้น", "Not clear enough · made again")); j = j.copy(crfs = listOf(ask))
+                        val made = wholeAgain() && join(ctx, dir, n, place, a, way, uri, out, lead = lead2) && allSeen
+                        val s2 = if (made) withTimeoutOrNull(60_000) { Quality.score(src, out.path, plan, d, emptyList(), at = want, q = over0.q(), quick = true) }?.let { Proof.heard(it, true, true) } else null
+                        v = if (!made) "small" else if (s2 == null) "none" else Proof.verdict(s1.min, s2.min, oldLen, File(dir, pieceName(0)).length(), lim)
+                        Diag.note("mend", (listOf(String.format(Locale.US, "short file: %.1f -> %.1f: %s", s1.min, s2?.min ?: -1.0, v)) + Diag.noteOf("mend").split(" | ").filter { it.isNotBlank() }).take(6).joinToString(" | "))
+                        if (v == "ok" || v == "better") { sc = s2; old.delete() } else { out.delete(); old.renameTo(out); allSeen = true; whyKept = ""; if (v != "small") sc = null } }
+                    Diag.count("mend.$v") }
+                if (sc == null) { pvRan = true; pvUnsure.add(0) }
                 proof = sc; Diag.time("proof", System.currentTimeMillis() - tp)
                 Diag.count(if (sc == null) "proof.none" else if (sc!!.min < over0.q() - 8) "proof.low" else "proof.ok")
                 Diag.note("proof", (listOf(sc?.let { s -> s.places.joinToString(" ") { p -> String.format(Locale.US, "%ds %.0f", p.first / 1000, p.second) } } ?: "not measured") + Diag.noteOf("proof").split(" | ").filter { it.isNotBlank() }).take(4).joinToString(" | "))
                 if (sc == null) ai.add(t("วัดความชัดไม่ได้ · ต้นฉบับไปถังขยะแทนการลบถาวร", "Quality could not be measured · the original goes to the trash instead of being deleted"))
                 // a film that had no measured pieces is learned from here (only when nothing had to be put in step first)
-                else if (target == 0L && measured.size < 3 && shortScore == null && plan.denoise == 0f && pf.all { it == null } && sc!!.offs.isEmpty()) shortScore = sc
+                else if (target == 0L && measured.size < 3 && shortScore == null && plan.denoise == 0f && pf.all { it == null } && first != null && first.offs.isEmpty()) shortScore = first
             } catch (e: CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "proof") }
             true
         }
@@ -1253,7 +1391,10 @@ object Convert {
         if (saved == null || saved.size != out.length()) { Diag.note("save.readback", "${saved?.size} vs ${out.length()}"); remove(ctx, dest); savedDown(); return Outcome("failed", t("บันทึกไฟล์ใหม่ไม่สำเร็จ", "Saving the new file failed")) }
         val kbAsked = (plan.vBps * kRatio / 1000).toInt()
         // 3.28: made = done. Nothing is left to check, measure or repair afterwards
-        val vm = listOfNotNull(measuredEnd.takeIf { it.size >= 3 }?.values?.minOf { it.second } ?: shortScore?.min, proof?.min).minOrNull() ?: -2.0
+        // (3.36: a piece made again counts as it is now; one whose measuring says nothing does not count, its original goes to the trash at most)
+        val lows = HashMap<Int, Double>(); if (pvRan || measuredEnd.size >= 3) measuredEnd.forEach { (k, v) -> lows[k] = v.second }
+        if (pvRan) { pvUnsure.forEach { lows.remove(it) }; lows.putAll(pvLow) }
+        val vm = listOfNotNull(lows.values.minOrNull() ?: if (pvRan || proof != null) null else shortScore?.min, proof?.min).minOrNull() ?: -2.0
         Prefs.putBool("proof_${item.id}", proof != null)
         if (target == 0L && plan.hdr == "") Quality.learn(item, item.fp, plan.copy(k = plan.k * kRatio), kbAsked, out.length(), b, measuredEnd)
         val sq = shortScore

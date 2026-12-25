@@ -621,6 +621,18 @@ class SmokeTest {
             val o = runBlocking { d.await() }; store(id, o); Convert.testPieceDelayMs = 0
             check("the work folder deleted in the middle: made again, same settings, all seen", had && same(o, u) && Diag.get("work.folder_again") > h0 && Diag.get("convert.safe_mode") == s0 && Diag.get("encode.next_way") == w0 && !Prefs.bool("warn_$id", true), "again ${Diag.get("work.folder_again") - h0} · safe ${Diag.get("convert.safe_mode") - s0} · ${o.status} ${o.reason} · ${Diag.noteOf("look.seen")}")
         } catch (e: Throwable) { check("the work folder deleted in the middle", false, e.toString()) } finally { Convert.testPieceDelayMs = 0 }
+        // 3.36: the sizes far apart as well: only the picture's own bytes decide
+        try { clean(); val s0 = Diag.get("pieces.seek_same"); val m0 = Diag.get("pieces.seek_mismatch"); Convert.testKeyOff = 5_000; val (_, u, o) = made("m6_bytes.mp4"); Convert.testKeyOff = 0
+            check("a size that differs by thousands of bytes: the picture's bytes decide", same(o, u) && Diag.get("pieces.seek_same") > s0 && Diag.get("pieces.seek_mismatch") == m0 && "the same picture" in Diag.noteOf("pieces.seek").substringBefore(" | "), Diag.noteOf("pieces.seek").substringBefore(" | "))
+        } catch (e: Throwable) { check("a size that differs by thousands of bytes", false, e.toString()) } finally { Convert.testKeyOff = 0 }
+        run { val P = com.goonightza.meconverter.engine.Proof; fun S(vararg v: Pair<Long, Double>) = com.goonightza.meconverter.engine.Quality.Score(v.minOf { it.second }, v.map { it.second }.average(), places = v.toList())
+            val rnd = java.util.Random(5); val x = ByteArray(5000).also { rnd.nextBytes(it) }; val y = ByteArray(5000).also { rnd.nextBytes(it) }; val x1 = x.copyOfRange(0, 2000) + byteArrayOf(7) + x.copyOfRange(2000, 5000)
+            check("which cuts count as the same keyframe", P.sameKey(x, x, 900).isNotEmpty() && P.sameKey(x, x1, 1).isNotEmpty() && P.sameKey(null, x, 1).isNotEmpty() && P.sameKey(null, x, 900).isEmpty() && P.sameKey(x, y, 900).isEmpty() && P.sameKey(x, x1, 900).isNotEmpty())
+            check("what a part made again says", P.verdict(80.0, 88.0, 100, 150, 85.0) == "ok" && P.verdict(65.0, 65.4, 100, 150, 85.0) == "same" && P.verdict(65.0, 70.0, 100, 150, 85.0) == "better" && P.verdict(65.0, 65.4, 100, 105, 85.0) == "small")
+            check("which parts are measured", P.pick(81) { true } == listOf(0, 40, 80) && P.pick(2) { true } == listOf(0, 1) && P.pick(5) { it != 0 && it != 2 }.let { it.first() == 1 && it.last() == 4 } && P.more(80, setOf(0, 40, 79)) { true } == listOf(20, 60) && P.more(2, setOf(0, 1)) { true }.isEmpty() &&
+                P.spots(120_000) == listOf(30_000L to 2_000L, 90_000L to 2_000L) && P.spots(4_000) == listOf(0L to 3_900L), "${P.pick(5) { it != 0 && it != 2 }}")
+            val w = P.withoutStart(S(0L to 65.0, 60_000L to 95.0, 90_000L to 97.0))
+            check("a weak start does not speak for the whole film", w != null && w.low == 95.0 && w.min == 65.0 && w.learn > 94 && P.withoutStart(S(0L to 90.0, 60_000L to 95.0, 90_000L to 97.0)) == null && P.withoutStart(S(0L to 65.0, 60_000L to 66.0, 90_000L to 70.0)) == null, "$w") }
         // 3.34: a film in one piece is looked at to its end
         run { val L = com.goonightza.meconverter.engine.Look; val p = L.places(9_016_000); val q = L.places(300_000); check("a film of two and a half hours is looked at to its end", p.last() >= 9_012_000 && p.zipWithNext().all { (x, y) -> y - x in 1..120_000 } && p.first() == 60_000L && q.last() == 297_000L, "${p.size} places, last ${p.last() / 1000} s · $q") }
         try { clean(); val L = com.goonightza.meconverter.engine.Look; L.everyMs = 4_000; val w0 = Diag.get("check.whole_film"); val (id, u) = fresh("mv.mp4", "m6_whole.mp4"); Prefs.putBool("onePass_" + u.toString().hashCode(), true)
@@ -971,6 +983,14 @@ class SmokeTest {
                 waitFor(90) { Db.byUri(u.toString())?.status in listOf("done", "failed") }; st.add(Db.byUri(u.toString())?.status ?: "?"); if (k > 0) Thread.sleep(k * 60L) }
             check("a start in the moment the queue ends is not lost", st.size == 6 && st.all { it == "done" }, "$st")
         } catch (e: Throwable) { check("a start in the moment the queue ends", false, e.toString()) }
+        // 3.36: the very moment the service lets go: watched for without a pause
+        try { waitFor(60) { !Jobs.running }; val st = ArrayList<String>()
+            for ((k, a) in listOf("q1.mp4", "q2.mp4", "q3.mp4", "q4.mp4", "q3.mp4", "q4.mp4", "q1.mp4").withIndex()) { val (i, u) = fresh(a, "svc_edge_b$k.mp4"); Db.delete(i); Library.enqueueUri(ctx, u, "v2;1101100;0;0;0")
+                if (k > 0) { val t0 = System.currentTimeMillis(); while (Jobs.running && System.currentTimeMillis() - t0 < 60_000) Thread.yield(); if (k % 2 == 0) Thread.sleep(k.toLong()) }
+                ConvertService.start(ctx); waitFor(60) { Db.byUri(u.toString())?.status in listOf("done", "failed") }; st.add(Db.byUri(u.toString())?.status ?: "?") }
+            check("a start in the very moment the service ends is not lost", st.size == 7 && st.all { it == "done" }, "$st") } catch (e: Throwable) { check("a start in the very moment the service ends", false, e.toString()) }
+        run { val L = com.goonightza.meconverter.engine.QueueLog; val r = L.report(); val was = "started, " in r && "all done, " in r && "paused by the user" in r; L.put("stopped by the user"); val s1 = L.say(); L.put("started, 1 waiting"); val s2 = L.say()
+            check("the queue's log: what happened and when, why it stands still", was && s1.isNotEmpty() && s2.isEmpty(), "$s1 · $r") }
         // (out of the way: the History steps below tap an entry that has to be on the screen)
         Db.hide(Db.done().filter { d -> listOf("svc_edge", "svc_c1", "svc_c2").any { d.name.startsWith(it) } }.map { it.id })
         // storage almost full: waits, then carries on by itself when there is room again
@@ -1202,13 +1222,26 @@ class SmokeTest {
             check("everything right and the sound agreed: the original goes", o.status == "done" && !here() && Db.get(id)?.origTrashed == 4 && Originals.newThere(ctx, Db.get(id)!!), "state ${Db.get(id)?.origTrashed} · seen ${Diag.noteOf("look.seen")}")
         } catch (e: Throwable) { check("what keeps an original", false, e.toString()) } finally { Prefs.set("muteAll", false); Prefs.set("muteGone", false) }
         // 3.34: set to go for good, but not measured: the trash; measured low: stays; waiting since an earlier version: the trash
-        for ((how, asset) in listOf("none" to "m.mp4", "low" to "s.mp4", "old" to "c.mp4")) try { val (id, u) = fresh(asset, "r_proof_$how.mp4"); Convert.testProof = if (how == "low") "low" else "none"
+        // (3.36: a short one that reads low is made again with more bits: "same" = no better for it, so the measuring is to blame: the trash; "mend" = good now: gone)
+        for ((how, asset) in listOf("none" to "m.mp4", "low" to "s.mp4", "old" to "c.mp4", "same" to "m.mp4", "mend" to "c.mp4")) try { val (id, u) = fresh(asset, "r_proof_$how.mp4"); val mk0 = Diag.get("mend.ok"); val ms0 = Diag.get("mend.same"); Convert.testProof = if (how == "old") "none" else how
             val o = runBlocking { Convert.run(ctx, Db.get(id)!!) }; Convert.testProof = ""; store(id, o); if (how == "old") Db.save(Db.get(id)!!.copy(origTrashed = 3)) else Originals.mark(Db.get(id)!!)
             Originals.trySilent(ctx); var w = 0; while (w++ < 10 && Db.get(id)!!.origTrashed in 2..3) { Thread.sleep(500); Originals.refresh(ctx) }; val r = Db.get(id)!!; val gone = Originals.isGone(ctx, u); val bin = Originals.isTrashed(ctx, u)
-            check("for good only when measured: $how", o.status == "done" && !gone && (if (how == "low") r.origTrashed == 0 && !bin && Originals.why(r) == "low" else r.origTrashed == 1 && bin), "state ${r.origTrashed} gone $gone trashed $bin · vmaf ${r.vmaf} · ${Originals.whyText(r)} · AI ${com.goonightza.meconverter.engine.Ai.of(id)}")
+            check("for good only when measured: $how", o.status == "done" && (if (how == "mend") gone && r.origTrashed == 4 && Diag.get("mend.ok") > mk0 else !gone && (if (how == "low") r.origTrashed == 0 && !bin && Originals.why(r) == "low" else r.origTrashed == 1 && bin && (how != "same" || Diag.get("mend.same") > ms0))), "${Diag.noteOf("mend").substringBefore(" | ")} · state ${r.origTrashed} gone $gone trashed $bin · vmaf ${r.vmaf} · ${Originals.whyText(r)} · AI ${com.goonightza.meconverter.engine.Ai.of(id)}")
             // (the sections after this one convert the same clips: not "converted before" for them)
             var g = 0; while (g++ < 5) { val x = Db.doneFor(r.fp) ?: break; Db.save(x.copy(fp = "old_" + x.fp)) }
         } catch (e: Throwable) { check("for good only when measured: $how", false, e.toString()) } finally { Convert.testProof = "" }
+        // 3.36: the same for a film made in parts: measured part against part before they are joined; a weak part is made again
+        run { val l0 = Convert.pieceLenMs; val x0 = Convert.pieceMaxMs; Convert.pieceLenMs = 6_000; Convert.pieceMaxMs = 8_000
+            for (how in listOf("", "none", "same", "low", "mend")) try { val (id, u) = fresh("md.mp4", "r_parts_${how.ifEmpty { "ok" }}.mp4"); val c0 = listOf("proof.ok", "proof.none", "proof.low", "mend.ok", "mend.same", "mend.better").associateWith { Diag.get(it) }; fun d(k: String) = Diag.get(k) - c0[k]!!
+                Convert.testProof = how; val o = runBlocking { Convert.run(ctx, Db.get(id)!!) }; Convert.testProof = ""; store(id, o); Originals.mark(Db.get(id)!!)
+                Originals.trySilent(ctx); var w = 0; while (w++ < 10 && Db.get(id)!!.origTrashed in 2..3) { Thread.sleep(500); Originals.refresh(ctx) }; val r = Db.get(id)!!; val gone = Originals.isGone(ctx, u); val bin = Originals.isTrashed(ctx, u); val say = Diag.noteOf("proof").substringBefore(" | ")
+                val right = when (how) { "" -> gone && r.origTrashed == 4 && d("proof.ok") == 1 && Prefs.bool("proof_$id", false); "none" -> !gone && bin && r.origTrashed == 1 && d("proof.none") == 1
+                    "same" -> !gone && bin && r.origTrashed == 1 && d("proof.none") == 1 && d("mend.same") >= 1; "low" -> !gone && !bin && r.origTrashed == 0 && d("proof.low") == 1 && d("mend.better") == 1 && Originals.why(r) == "low"
+                    else -> gone && r.origTrashed == 4 && d("proof.ok") == 1 && d("mend.ok") == 1 && say.split("part ").size - 1 >= 5 }
+                check("a film in parts, original for good only when measured: ${how.ifEmpty { "good" }}", o.status == "done" && right && !Prefs.bool("warn_$id", true) && Originals.newThere(ctx, r), "$say · ${Diag.noteOf("mend").substringBefore(" | ")} · state ${r.origTrashed} gone $gone trashed $bin · vmaf ${r.vmaf} · ${Diag.noteOf("look.seen")} · ${o.reason}")
+                var g = 0; while (g++ < 5) { val x = Db.doneFor(r.fp) ?: break; Db.save(x.copy(fp = "old_" + x.fp)) }
+            } catch (e: Throwable) { check("a film in parts, original for good only when measured: $how", false, e.toString()) } finally { Convert.testProof = "" }
+            Convert.pieceLenMs = l0; Convert.pieceMaxMs = x0 }
         Prefs.set("replaceOrig", false); Prefs.set("autoTrash", false)
         // 3.23, "replace" from the compare screen: the new file moves to the original's folder and takes its name; where
         // Android does not allow videos (Download) it only takes the name

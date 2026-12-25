@@ -73,7 +73,7 @@ object Quality {
     suspend fun measure(src: String, out: String, p: Plan, durMs: Long, phone: Boolean = true, legacyRef: Boolean = false, mode: String = refMode): Double? =
         score(src, out, p, durMs, emptyList(), phone, legacyRef, mode)?.min
 
-    suspend fun score(src: String, out: String, p: Plan, durMs: Long, pieceStartsMs: List<Long>, phone: Boolean = true, legacyRef: Boolean = false, mode: String = refMode, at: List<Pair<Long, Long>>? = null, refOffMs: Long = 0, places: Int = 4, q: Int = Prefs.quality, onP: (Float) -> Unit = {}): Score? {
+    suspend fun score(src: String, out: String, p: Plan, durMs: Long, pieceStartsMs: List<Long>, phone: Boolean = true, legacyRef: Boolean = false, mode: String = refMode, at: List<Pair<Long, Long>>? = null, refOffMs: Long = 0, places: Int = 4, q: Int = Prefs.quality, quick: Boolean = false, onP: (Float) -> Unit = {}): Score? {
         if (!Ff.available() || !Ff.has("libvmaf")) return null
         if (p.hdr != "") return null   // HDR source vs its new file: VMAF is made for normal (SDR) pictures
         val oi = try { Probe.read(appCtx, Uri.fromFile(File(out))) } catch (_: Throwable) { return null }
@@ -111,7 +111,7 @@ object Quality {
             // 3.33: one failed run (the phone was short of memory, say) no longer means the stricter model, and more bits, until the
             // app is started anew: this file goes unmeasured, and only when the other model works where this one failed twice is it left
             if (v0 == null && model.isNotEmpty()) { Diag.count("vmaf.phone_model_failed"); if (++phoneFails < 2) return null
-                val r = score(src, out, p, durMs, pieceStartsMs, false, legacyRef, mode, at, refOffMs, places, q, onP); if (r != null) phoneOk = false; return r }
+                val r = score(src, out, p, durMs, pieceStartsMs, false, legacyRef, mode, at, refOffMs, places, q, quick, onP); if (r != null) phoneOk = false; return r }
             if (model.isNotEmpty()) phoneFails = 0
             var v: Double = v0 ?: return null
             // frames out of step by one (container time rounding) look like bad quality: check both neighbours once
@@ -122,7 +122,8 @@ object Quality {
                     // 3.27: measured again at that moment, the original read from a second before (some hold their pictures
                     // back for a few frames after a jump: that alone made good places read 8 to 40)
                     run { var best = v
-                        for (d in listOf(0L, -1L, 1L)) { val fr = (d * 1000 / si.fps.coerceAtLeast(1f)).toLong(); val up = minOf(RUN_UP, st + al.ms + fr); if (up < 0) continue; val v2 = vmAt(st, len, chain(0, 0, runUp = up), al.ms + fr, runUp = up) ?: continue; if (v2 > best) best = v2; if (best >= q - 12) break }
+                        // (3.36, quick: the same moment by its picture: once from a run-up is enough, not a frame to either side too)
+                        for (d in if (quick && al.ms == 0L) listOf(0L) else listOf(0L, -1L, 1L)) { val fr = (d * 1000 / si.fps.coerceAtLeast(1f)).toLong(); val up = minOf(RUN_UP, st + al.ms + fr); if (up < 0) continue; val v2 = vmAt(st, len, chain(0, 0, runUp = up), al.ms + fr, runUp = up) ?: continue; if (v2 > best) best = v2; if (best >= q - 12) break }
                         Diag.note("align", (Diag.noteOf("align").split(" | ").filter { it.isNotBlank() }.takeLast(5) + String.format(Locale.US, "%ds: %+d ms, VMAF %.1f -> %.1f", st / 1000, al.ms, v, best)).joinToString(" | "))
                         // another moment counts only when it really fits there
                         if (best > v + 3) v = best else if (al.ms != 0L) offs.remove(st) } } }

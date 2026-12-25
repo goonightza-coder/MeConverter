@@ -59,7 +59,7 @@ class NewVideos : JobService() {
             if (com.goonightza.meconverter.core.Db.queued().isEmpty()) { Prefs.putBool("queueActive", false); keepGoing(ctx); return }
             // Android's time for today is used up: not again for a few hours
             if (System.currentTimeMillis() - Prefs.long("fgsOutAt", 0) < 3 * 3600_000L) return
-            Diag.count("queue.went_on")
+            Diag.count("queue.went_on"); QueueLog.put("went on by itself")
             try { ConvertService.start(ctx) } catch (e: Throwable) { Diag.count("queue.go_on_refused"); ConvertService.notifyGoOn(ctx, t("เครื่องปิดแอประหว่างบีบ", "The phone closed the app in the middle")) }
         }
 

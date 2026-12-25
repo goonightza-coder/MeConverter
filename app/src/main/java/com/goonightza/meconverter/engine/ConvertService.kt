@@ -100,27 +100,31 @@ class ConvertService : Service() {
     private val turn = Any()
     /** The last command Android handed over: the service ends only when no newer one is on its way. */
     @Volatile private var lastStart = 0
-    private fun ensureLoop() = synchronized(turn) { if (job?.isActive != true || ending) { ending = false; job = appScope.launch { loop() } } }
+    /**
+     * 3.36: the number of the command is noted in the same breath as its loop is begun. Noted before, a queue ending in just
+     * those milliseconds ended the service with it, and the new start was gone; and what it took off the screen is put back.
+     */
+    private fun ensureLoop(startId: Int) = synchronized(turn) { lastStart = startId; val fresh = job?.isActive != true || ending
+        if (fresh) { try { startFg(noteText, -1) } catch (e: Throwable) { CrashLog.record(e, "fgs.start") }; ending = false; job = appScope.launch { loop() } } }
     private var wake: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        lastStart = startId
         // startForeground first, always: returning before it crashes the app (MeBrown 1.46–1.47 lesson)
         try { startFg(t("เตรียมบีบวิดีโอ…", "Getting ready…"), -1) } catch (e: Throwable) { CrashLog.record(e, "fgs.start"); Diag.count("fgs.start_fail"); stopSelf(); return START_NOT_STICKY }
         Convert.gate = { need -> gate(need) }; Convert.otherFits = { it, free -> otherFits(it, free) }
         when (intent?.action) {
             // pause: the piece being encoded stops (it is made again on resume); finished pieces stay; FFmpeg is frozen
             "pause" -> { setPaused(true); Ff.freeze(); try { wake?.release() } catch (_: Throwable) {}; Diag.count("queue.pause")
-                ensureLoop()
+                QueueLog.put("paused by the user"); ensureLoop(startId)
                 notifyText(pausedText(), -1, paused = true); return START_NOT_STICKY }
             // stop: the queue and every finished piece stay; the piece in progress is redone next time
-            "stop" -> { Prefs.putBool("queueActive", false); NewVideos.keepGoing(this); setPaused(false); Ff.thaw(); job?.cancel(); job = null; Db.requeueRunning(); Diag.count("queue.stop"); stopNow(); return START_NOT_STICKY }
+            "stop" -> { synchronized(turn) { lastStart = startId }; QueueLog.put("stopped by the user"); Prefs.putBool("queueActive", false); NewVideos.keepGoing(this); setPaused(false); Ff.thaw(); job?.cancel(); job = null; Db.requeueRunning(); Diag.count("queue.stop"); stopNow(); return START_NOT_STICKY }
             "now" -> { Jobs.override = true; Diag.count("queue.convert_now") }
-            else -> { if (Jobs.paused) Diag.count("queue.resume"); setPaused(false); Ff.thaw(); holdWake() }
+            else -> { if (Jobs.paused) { Diag.count("queue.resume"); QueueLog.put("resumed") }; setPaused(false); Ff.thaw(); holdWake() }
         }
-        ensureLoop()
+        ensureLoop(startId)
         return START_NOT_STICKY
     }
 
@@ -177,13 +181,13 @@ class ConvertService : Service() {
                 thermal() >= PowerManager.THERMAL_STATUS_SEVERE -> "hot"
                 else -> { lowBattery = false; "" }
             }
-            if (why.isEmpty()) { Jobs.waiting = ""; holdWake(); return }
+            if (why.isEmpty()) { Jobs.waiting = ""; if (counted.isNotEmpty() && counted != "hot") QueueLog.put("went on, battery ${batteryPct()} %"); holdWake(); return }
             Jobs.waiting = why; lastMove = System.currentTimeMillis()
             // 3.33: very hot: the sound and the checks on the processor stand still too, not only the chip
             if (why == "hot" && !frozen) { frozen = true; Ff.freeze() } else if (why != "hot" && frozen) { frozen = false; Ff.thaw() }
             // waiting for room, the charger or the battery can take hours: the phone may sleep meanwhile
             if (why != "hot" && System.currentTimeMillis() - since > 10 * 60_000) letSleep()
-            if (counted != why) { Diag.count("queue.wait_$why"); counted = why
+            if (counted != why) { Diag.count("queue.wait_$why"); counted = why; if (why != "hot") QueueLog.put("waits: $why, battery ${batteryPct()} %")
                 notifyText(when (why) { "space" -> t("พื้นที่ใกล้เต็ม · พักรอ (ลบไฟล์เพื่อทำต่อ)", "Storage almost full · waiting (free some space)")
                     "charge" -> t("รอเสียบชาร์จ", "Waiting for the charger")
                     "battery" -> t("แบตต่ำ · พักรอ", "Battery low · waiting"); else -> t("เครื่องร้อน · พักรอ", "Phone is hot · resting") }, -1) }
@@ -269,7 +273,7 @@ class ConvertService : Service() {
         Jobs.running = true; Jobs.doneThisRun = 0; Jobs.savedThisRun = 0; Jobs.failedThisRun = 0; Jobs.keptThisRun = 0; Jobs.binnedThisRun = 0; Jobs.totalThisRun = Db.queued().size; stepped.clear()
         // still true after the app was killed mid-run (phone maker's battery saver): the app then carries on by itself, when
         // opened or a little later (keepGoing)
-        Prefs.putBool("queueActive", true); NewVideos.keepGoing(this)
+        Prefs.putBool("queueActive", true); NewVideos.keepGoing(this); if (Jobs.totalThisRun > 0) QueueLog.put("started, ${Jobs.totalThisRun} waiting")
         if (!Jobs.paused) holdWake()
         Db.requeueRunning()
         Caps.note()
@@ -307,7 +311,7 @@ class ConvertService : Service() {
                 now = appScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) { try { one(0, item) } catch (e: CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "one"); Db.requeueRunning() } finally { kotlinx.coroutines.currentCoroutineContext()[Job]?.let { files.remove(item.id, it) }; worked += System.currentTimeMillis() - t0 } }.also { files[item.id] = it; it.start() }
                 prepareNext()
             }
-            Prefs.putBool("queueActive", false); NewVideos.keepGoing(this)
+            Prefs.putBool("queueActive", false); NewVideos.keepGoing(this); QueueLog.put("all done, ${Jobs.doneThisRun} made")
             if (Jobs.doneThisRun > 0) notifyDone() else notifyTrashWaiting()
         } catch (e: CancellationException) { now?.cancel(); Db.requeueRunning(); throw e }
         catch (e: Throwable) { CrashLog.record(e, "queue"); now?.cancel(); Db.requeueRunning() }
@@ -326,7 +330,7 @@ class ConvertService : Service() {
     private fun stopNow() { Jobs.running = false; stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(lastStart) }
 
     /** Android 15+: the daily limit for this kind of work was reached. Stop cleanly; the queue and finished pieces stay. */
-    override fun onTimeout(startId: Int, fgsType: Int) { Diag.count("fgs.timeout"); if (used.containsKey(other(fgsType))) Prefs.putLong("fgsOutAt", System.currentTimeMillis()); Ff.thaw(); job?.cancel(); Db.requeueRunning(); stopNow(); stopSelf()
+    override fun onTimeout(startId: Int, fgsType: Int) { Diag.count("fgs.timeout"); QueueLog.put("Android's time for background work used up"); if (used.containsKey(other(fgsType))) Prefs.putLong("fgsOutAt", System.currentTimeMillis()); Ff.thaw(); job?.cancel(); Db.requeueRunning(); stopNow(); stopSelf()
         notifyGoOn(this, t("ครบเวลาทำงานเบื้องหลังที่ Android ให้ต่อวัน", "Android's daily time for background work is used up")) }
 
     override fun onDestroy() { Ff.thaw(); job?.cancel(); super.onDestroy() }

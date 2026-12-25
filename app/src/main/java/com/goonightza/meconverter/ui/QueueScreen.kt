@@ -85,6 +85,8 @@ fun QueueScreen(act: Act) {
                 }
                 Txt("${(pct * 100).toInt()}%", 22, if (slot == null || Jobs.paused) MUT else AC, FontWeight.Bold)
             }
+            // 3.36: standing still with files waiting: why
+            if (!Jobs.running && !Jobs.paused) com.goonightza.meconverter.engine.QueueLog.say().let { if (it.isNotEmpty()) Txt(it, 12, WARNINK) }
             Bar(pct, 6.dp, if (slot == null || Jobs.paused) MUT else AC)
             Heat()
             val made = madeOf(head)

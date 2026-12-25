@@ -317,6 +317,9 @@ class App : Application() {
         appScope.launchSafe("start") { try {
             // a new process means no converter is running: a file left "running" by a killed run waits in the queue again
             Diag.readExitReasons(this@App)
+            if (Prefs.bool("queueActive", false) && !Prefs.paused && Db.queued().isNotEmpty()) {
+                val at = try { if (Build.VERSION.SDK_INT >= 30) getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(null, 0, 1).firstOrNull()?.timestamp else null } catch (_: Throwable) { null }
+                com.goonightza.meconverter.engine.QueueLog.put("the app was closed", at ?: System.currentTimeMillis()) }
             Db.requeueRunning()
             // 3.34: a pause with nothing left to pause (its last file was cancelled) kept new videos from being converted by themselves
             if (Prefs.paused && Db.queued().isEmpty()) { Prefs.set("paused", false); com.goonightza.meconverter.engine.Jobs.paused = false; Diag.count("queue.pause_over") }
