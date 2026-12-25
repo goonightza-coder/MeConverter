@@ -1,0 +1,13 @@
+encode.again · 3.36
+java.lang.IllegalStateException: stood still (test)
+	at com.goonightza.meconverter.engine.Convert$body$r$1.invokeSuspend$encodeChecked(r8-map-id-13217facd9f26b6699d86c0041208e39512222f6f2c2c11c0365c84962ff7a07:46)
+	at com.goonightza.meconverter.engine.Convert$body$r$1.access$invokeSuspend$encodeChecked(r8-map-id-13217facd9f26b6699d86c0041208e39512222f6f2c2c11c0365c84962ff7a07:1)
+	at com.goonightza.meconverter.engine.Convert$body$r$1$encodeChecked$1.invokeSuspend(r8-map-id-13217facd9f26b6699d86c0041208e39512222f6f2c2c11c0365c84962ff7a07:89)
+	at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(r8-map-id-13217facd9f26b6699d86c0041208e39512222f6f2c2c11c0365c84962ff7a07:11)
+	at kotlinx.coroutines.DispatchedTask.run(r8-map-id-13217facd9f26b6699d86c0041208e39512222f6f2c2c11c0365c84962ff7a07:129)
+	at kotlinx.coroutines.internal.LimitedDispatcher$Worker.run(r8-map-id-13217facd9f26b6699d86c0041208e39512222f6f2c2c11c0365c84962ff7a07:4)
+	at kotlinx.coroutines.scheduling.TaskImpl.run(r8-map-id-13217facd9f26b6699d86c0041208e39512222f6f2c2c11c0365c84962ff7a07:3)
+	at kotlinx.coroutines.scheduling.CoroutineScheduler.runSafely(r8-map-id-13217facd9f26b6699d86c0041208e39512222f6f2c2c11c0365c84962ff7a07:1)
+	at kotlinx.coroutines.scheduling.CoroutineScheduler$Worker.executeTask(r8-map-id-13217facd9f26b6699d86c0041208e39512222f6f2c2c11c0365c84962ff7a07:34)
+	at kotlinx.coroutines.scheduling.CoroutineScheduler$Worker.runWorker(r8-map-id-13217facd9f26b6699d86c0041208e39512222f6f2c2c11c0365c84962ff7a07:29)
+	at kotlinx.coroutines.scheduling.CoroutineScheduler$Worker.run(r8-map-id-13217facd9f26b6699d86c0041208e39512222f6f2c2c11c0365c84962ff7a07:1)

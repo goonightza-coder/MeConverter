@@ -1,0 +1,18 @@
+ffmpeg match exit 254 · 3.36
+-hide_banner -nostdin -nostats -v info -threads 1 -ss 0.050 -i -threads 1 -ss 6.050 -i -filter_threads 1 -an -sn -dn -lavfi [0:v]trim=end_frame=1,setpts=PTS-STARTPTS,scale=160:90,format=yuv420p[a];[1:v]trim=end_frame=1,setpts=PTS-STARTPTS,scale=160:90,format=yuv420p[b];[a][b]psnr -f null -
+Input #0, mov,mp4,m4a,3gp,3g2,mj2, from '<file>':
+  Metadata:
+    major_brand     : mp42
+    minor_version   : 0
+    compatible_brands: isommp42
+    creation_time   : 2026-12-25T22:37:59.000000Z
+    com.android.version: 14
+  Duration: 00:00:05.00, start: 0.000000, bitrate: 301 kb/s
+  Stream #0:0[0x1](eng): Video: hevc (Main) (hvc1 / 0x31637668), yuv420p(tv, bt709), 320x180, 290 kb/s, 30 fps, 30 tbr, 90k tbn (default)
+      Metadata:
+        creation_time   : 2026-12-25T22:37:59.000000Z
+        handler_name    : VideoHandle
+        vendor_id       : [0][0][0][0]
+[in#1 @ 0x7f63228ce010] Error opening input: No such file or directory
+Error opening input file <file>.
+Error opening input files: No such file or directory

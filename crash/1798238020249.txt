@@ -1,0 +1,13 @@
+encode.again · 3.36
+java.lang.IllegalStateException: stood still at 11 %
+	at com.goonightza.meconverter.engine.Fast$piece$2$1.invokeSuspend(r8-map-id-13217facd9f26b6699d86c0041208e39512222f6f2c2c11c0365c84962ff7a07:963)
+	at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(r8-map-id-13217facd9f26b6699d86c0041208e39512222f6f2c2c11c0365c84962ff7a07:11)
+	at kotlinx.coroutines.DispatchedTask.run(r8-map-id-13217facd9f26b6699d86c0041208e39512222f6f2c2c11c0365c84962ff7a07:129)
+	at android.os.Handler.handleCallback(Handler.java:958)
+	at android.os.Handler.dispatchMessage(Handler.java:99)
+	at android.os.Looper.loopOnce(Looper.java:205)
+	at android.os.Looper.loop(Looper.java:294)
+	at android.app.ActivityThread.main(ActivityThread.java:8177)
+	at java.lang.reflect.Method.invoke(Native Method)
+	at com.android.internal.os.RuntimeInit$MethodAndArgsCaller.run(RuntimeInit.java:552)
+	at com.android.internal.os.ZygoteInit.main(ZygoteInit.java:971)

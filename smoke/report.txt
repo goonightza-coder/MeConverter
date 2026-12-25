@@ -1,0 +1,29 @@
+device sdk_gphone64_x86_64 API 34 abis x86_64, arm64-v8a
+PASS ffmpeg file present · /data/app/~~JCiqNFls91a-IELS38lkrg==/com.goonightza.meconverter-pFDrSay_mmERno5idli1lA==/lib/arm64/libffmpeg.so
+PASS ffmpeg runs · code 0 · ffmpeg version n7.1.1 Copyright (c) 2000-2025 the FFmpeg developers
+has libopus = true
+has libvmaf = true
+has libdav1d = true
+has libsvtav1 = false
+PASS has libvmaf + libopus
+encoders: AV1 c2.android.av1.encoder 1920x1920 · H.264 c2.android.avc.encoder 2048x2048 · video/3gpp c2.android.h263.encoder 176x144 · HEVC c2.android.hevc.encoder 512x512 · video/mp4v-es c2.android.mpeg4.encoder 176x144 · video/x-vnd.on2.vp8 c2.android.vp8.encoder 2048x2048 · video/x-vnd.on2.vp9 c2.android.vp9.encoder 2048x2048
+best: HEVC
+PASS a video encoder exists
+sections: [care]
+PASS care: the chip stands still at one piece · done  · tried again 1 · next way 0 · AI 
+PASS care: the chip gives nothing: given up and made again · done  · given up 1 · AI 
+PASS care: the screen really goes off and on · done  · off seen true · looked at 2 · made while off 2 · AI 
+PASS care: slow for long: one at a time is tried and kept if faster · done  · two together 4.0x · one 6.0x · tried 1 · AI One part at a time was faster here, so it changed · 13 slow stretches (cause unknown, the phone may have been busy)
+PASS care: a faulty piece is made again while converting · done  · redone 1 · looks after a change 4, neighbours 0, again 1 · part 1 (moved): app in front, heat 0, 2 at once · AI Repaired 1 faulty parts (minute 0)
+PASS care: screen off or another app: the pieces of that moment are looked at · done  · looked at 2, faulty 0 · AI 
+PASS care: an unknown error: once more in safe mode · done  · safe mode 1 · looked at 10 · AI Unknown trouble · made again in safe mode
+PASS care: no smaller: stopped early, nothing left behind · skipped The new file would not be smaller: stopped early, original kept · 45 KB made from 163 KB after 1 parts · AI 
+PASS care: the original is renamed while converting · done  · followed 1 · AI 
+PASS care: the original is deleted while converting · failed The original was moved or deleted meanwhile · gone 1 · AI 
+PASS care: crash after crash is stopped, progress is not · [true, true, true, false] [true, true, true, true, true]
+PASS care: learns what breaks pieces here, and lets go when it does not help · front 1 of 200 broke · off 8 of 100 broke · off1 6 of 60 broke
+PASS care: its own chip setting is taken back when pieces break more often · Took back its own chip setting: pieces broke more often
+PASS care: knows what the phone was doing · front
+PASS the forgotten run is remembered · true [Run(kbps=378, size=771589, short=180, q=92, mean=91.9, low=84.7, spots={520000=88.3, 1568000=93.2})]
+care: [Handled by itself: faulty parts made again while converting 1 · chip stood still, tried again 3 · stopped: no smaller 1 · followed a moved original 1 · original gone 1 · slow, one at a time 1 · safe mode 1]
+RESULT full ALL PASS

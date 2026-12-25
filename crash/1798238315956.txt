@@ -1,0 +1,5 @@
+ffmpeg cut exit 254 · 3.36
+-hide_banner -nostdin -y -ss 11.008333 -i -map 0:v:0 -c copy -an -sn -dn -frames:v 150 -avoid_negative_ts make_zero -f mp4
+[in#0 @ 0x777e70130210] Error opening input: No such file or directory
+Error opening input file <file>.
+Error opening input files: No such file or directory
