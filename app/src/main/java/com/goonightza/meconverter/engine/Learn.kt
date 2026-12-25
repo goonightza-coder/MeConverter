@@ -85,8 +85,9 @@ object Learn {
         Diag.count("learn.updates"); Diag.note("learn.$key", String.format(Locale.US, "vmaf %.1f with k %.2f -> k %.2f (n %d)", vmaf, kUsed, next, n + 1))
         return next
     }
+    /** What is used now; "~" = not learned yet, taken from its neighbours (3.35: a forgotten 1.20 still stood in the report). */
     fun summary() = listOf("talk", "screen", "general", "action").joinToString(" ") { kd ->
-        "$kd=" + listOf("480", "720", "1080", "big").joinToString("/") { c -> String.format(Locale.US, "%.2f", Prefs.long("k3_${kd}_$c", 1000) / 1000.0) } }
+        "$kd=" + listOf("480", "720", "1080", "big").joinToString("/") { c -> (if (known(kd, c)) "" else "~") + String.format(Locale.US, "%.2f", k(kd, if (c == "big") 2160 else c.toInt())) } }
 
     // ---- how far the encoder lands from the bits asked for (actual / asked), for size limits
     fun ovs(): Double = (Prefs.long("ovs", 1000) / 1000.0).coerceIn(0.7, 2.5)

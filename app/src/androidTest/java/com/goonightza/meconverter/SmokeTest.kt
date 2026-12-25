@@ -615,6 +615,12 @@ class SmokeTest {
         } catch (e: Throwable) { check("a size that differs by a byte", false, e.toString()) } finally { Convert.testKeyOff = 0 }
         run { val big = ByteArray(500) { (it % 200 + 5).toByte() }; val a = byteArrayOf(0, 0, 0, 1, 6, 9, 9, 0, 0, 1) + big + byteArrayOf(0); val b = byteArrayOf(0, 0, 1) + big; val c = byteArrayOf(0, 0, 1) + big.copyOf().also { it[250] = 1 }
             check("the picture in a frame's bytes", Convert.heart(a).contentEquals(big) && Convert.heart(b).contentEquals(big) && !Convert.heart(c).contentEquals(big)) }
+        // 3.35: the work folder deleted from outside in the middle: made again, not taken for a fault of the chip
+        try { clean(); val s0 = Diag.get("convert.safe_mode"); val h0 = Diag.get("work.folder_again"); val w0 = Diag.get("encode.next_way"); Convert.testPieceDelayMs = 1_500; val (id, u) = fresh("mv.mp4", "m6_folder.mp4")
+            val d = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).async { Convert.run(ctx, Db.get(id)!!) }; val had = waitFor(90) { (Db.job(id)?.done?.size ?: 0) >= 1 }; Db.job(id)?.let { File(it.dir).deleteRecursively() }
+            val o = runBlocking { d.await() }; store(id, o); Convert.testPieceDelayMs = 0
+            check("the work folder deleted in the middle: made again, same settings, all seen", had && same(o, u) && Diag.get("work.folder_again") > h0 && Diag.get("convert.safe_mode") == s0 && Diag.get("encode.next_way") == w0 && !Prefs.bool("warn_$id", true), "again ${Diag.get("work.folder_again") - h0} · safe ${Diag.get("convert.safe_mode") - s0} · ${o.status} ${o.reason} · ${Diag.noteOf("look.seen")}")
+        } catch (e: Throwable) { check("the work folder deleted in the middle", false, e.toString()) } finally { Convert.testPieceDelayMs = 0 }
         // 3.34: a film in one piece is looked at to its end
         run { val L = com.goonightza.meconverter.engine.Look; val p = L.places(9_016_000); val q = L.places(300_000); check("a film of two and a half hours is looked at to its end", p.last() >= 9_012_000 && p.zipWithNext().all { (x, y) -> y - x in 1..120_000 } && p.first() == 60_000L && q.last() == 297_000L, "${p.size} places, last ${p.last() / 1000} s · $q") }
         try { clean(); val L = com.goonightza.meconverter.engine.Look; L.everyMs = 4_000; val w0 = Diag.get("check.whole_film"); val (id, u) = fresh("mv.mp4", "m6_whole.mp4"); Prefs.putBool("onePass_" + u.toString().hashCode(), true)
@@ -628,9 +634,9 @@ class SmokeTest {
         run { val ks = listOf("talk", "screen", "general", "action").flatMap { a -> listOf("480", "720", "1080", "big").map { "${a}_$it" } }; val keep = ks.associateWith { Triple(Prefs.long("k3_$it", -1), Prefs.int("k3n_$it", 0), Prefs.bool("kodd_$it", false)) }
             ks.forEach { Prefs.putInt("k3n_$it", 0); Prefs.putBool("kodd_$it", false) }; fun put(k: String, v: Long, n: Int) { Prefs.putLong("k3_$k", v); Prefs.putInt("k3n_$k", n) }
             put("talk_480", 1200, 3); put("talk_720", 510, 4); put("general_480", 240, 6); put("general_720", 180, 20); Learn.doubtOdd()
-            val n1 = Prefs.int("k3n_talk_480", -1); val k1 = Learn.k("talk", 480); val rest = listOf("talk_720", "general_480", "general_720").all { Prefs.int("k3n_$it", 0) > 0 }; put("talk_480", 1200, 3); Learn.doubtOdd(); val n2 = Prefs.int("k3n_talk_480", -1)
+            val n1 = Prefs.int("k3n_talk_480", -1); val k1 = Learn.k("talk", 480); val sm = Learn.summary(); val rest = listOf("talk_720", "general_480", "general_720").all { Prefs.int("k3n_$it", 0) > 0 }; put("talk_480", 1200, 3); Learn.doubtOdd(); val n2 = Prefs.int("k3n_talk_480", -1)
             ks.forEach { k -> val v = keep[k]!!; Prefs.putLong("k3_$k", if (v.first < 0) 1000 else v.first); Prefs.putInt("k3n_$k", v.second); Prefs.putBool("kodd_$k", v.third) }
-            check("a learned factor far off its neighbours starts again, once", n1 == 0 && k1 < 0.7 && rest && n2 == 3, "n $n1 k $k1 others kept $rest · then $n2 · ${Diag.noteOf("learn.doubted")}") }
+            check("a learned factor far off its neighbours starts again, once", n1 == 0 && k1 < 0.7 && rest && n2 == 3 && sm.startsWith("talk=~0.59/0.51/~"), "$sm · n $n1 k $k1 others kept $rest · then $n2 · ${Diag.noteOf("learn.doubted")}") }
         // sound off: found and put right before saving
         try { clean(); val x0 = Diag.get("sound.fixed"); Convert.testSoundMs = 400; val (id, u, o) = made("m6_sound.mp4"); val sd = sound(u, Uri.parse(o.outUri))
             check("sound off: made again before saving", o.status == "done" && sd != null && sd.wrong == 0 && Diag.get("sound.fixed") == x0 + 1, "${Diag.noteOf("sound")} · AI ${com.goonightza.meconverter.engine.Ai.of(id)}")
@@ -940,6 +946,31 @@ class SmokeTest {
             rule.runOnUiThread { ConvertService.cancelFile(ctx, qid) }; val over = waitFor(45) { !Jobs.running }
             check("paused and the last file cancelled: the service ends, nothing stays paused", held && over && !Prefs.paused && !Jobs.paused && Diag.get("queue.pause_over") == p0 + 1 && Db.get(qid) == null, "paused $held · ended $over · ${Prefs.paused}")
         } catch (e: Throwable) { check("paused and the last file cancelled", false, e.toString()) } finally { Convert.testPieceDelayMs = 0; if (Jobs.paused) rule.runOnUiThread { ConvertService.start(ctx, "stop") } }
+        // 3.35: started and cancelled again and again, at any moment: everything cancelled really ends, the last one is made and known
+        try { front(); waitFor(60) { !Jobs.running }; val ff0 = Diag.get("encode.fail"); val sf0 = Diag.get("convert.safe_mode"); val dn0 = Diag.get("queue.done"); val oa0 = Diag.get("done.entry_again"); val before = Db.count("done"); Convert.testPieceDelayMs = 1_500
+            val us = listOf("md.mp4" to "svc_c1.mp4", "l3.mp4" to "svc_c2.mp4").map { (a, n) -> fresh(a, n).let { (i, u) -> Db.delete(i); u } }; val ids = ArrayList<Long>(); var began = 0
+            for ((k, ms) in listOf(0L, 120L, 500L, 1200L, 3000L, 6000L, 200L, 900L).withIndex()) { val u = us[k % 2]; waitFor(60) { Db.byUri(u.toString())?.status !in listOf("queued", "running") }
+                Library.enqueueUri(ctx, u, "v2;1101100;0;0;0"); rule.runOnUiThread { ConvertService.start(ctx) }; Thread.sleep(ms); val r = Db.byUri(u.toString())!!; if (r.status == "running") began++; ids.add(r.id)
+                // (what the screen shows must not matter)
+                if (k % 3 == 1) rule.runOnUiThread { Jobs.slots.forEach { it.clear() } }; ConvertService.cancelFile(ctx, r.id) }
+            waitFor(60) { ids.none { Db.get(it) != null } }; val left = ids.filter { Db.get(it) != null }
+            Library.enqueueUri(ctx, us[0], "v2;1101100;0;0;0"); rule.runOnUiThread { ConvertService.start(ctx) }; val last = Db.byUri(us[0].toString())!!.id; Convert.testPieceDelayMs = 0
+            waitFor(240) { Db.get(last)?.status in listOf("done", "failed") }; val r = Db.get(last); waitFor(60) { !Jobs.running }; Thread.sleep(1000)
+            val dirs = com.goonightza.meconverter.engine.Work.base(ctx).listFiles()?.filter { it.isDirectory }?.map { it.name }.orEmpty()
+            check("cancelled again and again: all of them end, the last one is made and known", left.isEmpty() && began >= 3 && r?.status == "done" && Originals.newThere(ctx, r) && Diag.get("queue.done") == dn0 + 1 && Db.count("done") == before + 1 && Diag.get("encode.fail") == ff0 && Diag.get("convert.safe_mode") == sf0 && Diag.get("done.entry_again") == oa0 && dirs.isEmpty(),
+                "left $left · began $began of ${ids.size} · ${r?.status} ${r?.reason} · made ${Diag.get("queue.done") - dn0} · faults ${Diag.get("encode.fail") - ff0} safe ${Diag.get("convert.safe_mode") - sf0} · folders $dirs")
+        } catch (e: Throwable) { check("cancelled again and again", false, "$e at ${e.stackTrace.firstOrNull { "SmokeTest" in it.className }?.lineNumber}") } finally { Convert.testPieceDelayMs = 0 }
+        // its entry taken away behind its back: it ends by itself, nothing is saved
+        try { waitFor(60) { !Jobs.running }; val (gid, gu) = fresh("md.mp4", "svc_gone.mp4"); Db.delete(gid); val dn0 = Diag.get("queue.done"); val g0 = Diag.get("queue.entry_gone"); Convert.testPieceDelayMs = 3_000; Library.enqueueUri(ctx, gu, "v2;1101100;0;0;0"); rule.runOnUiThread { ConvertService.start(ctx) }
+            val on = waitFor(60) { Jobs.stage == Stage.ENCODE }; Db.delete(Db.byUri(gu.toString())!!.id); val ended = waitFor(30) { !Jobs.running }; Thread.sleep(500); val dirs = com.goonightza.meconverter.engine.Work.base(ctx).listFiles()?.count { it.isDirectory } ?: 0
+            check("a file whose entry is gone ends by itself", on && ended && Diag.get("queue.entry_gone") == g0 + 1 && Diag.get("queue.done") == dn0 && dirs == 0, "encoding $on · ended $ended · folders $dirs")
+        } catch (e: Throwable) { check("a file whose entry is gone", false, e.toString()) } finally { Convert.testPieceDelayMs = 0 }
+        // started just as the last one is being put away: never lost
+        try { waitFor(60) { !Jobs.running }; val st = ArrayList<String>()
+            for ((k, a) in listOf("q1.mp4", "q2.mp4", "q3.mp4", "q4.mp4", "q1.mp4", "q2.mp4").withIndex()) { val (i, u) = fresh(a, "svc_edge$k.mp4"); Db.delete(i); Library.enqueueUri(ctx, u, "v2;1101100;0;0;0"); rule.runOnUiThread { ConvertService.start(ctx) }
+                waitFor(90) { Db.byUri(u.toString())?.status in listOf("done", "failed") }; st.add(Db.byUri(u.toString())?.status ?: "?"); if (k > 0) Thread.sleep(k * 60L) }
+            check("a start in the moment the queue ends is not lost", st.size == 6 && st.all { it == "done" }, "$st")
+        } catch (e: Throwable) { check("a start in the moment the queue ends", false, e.toString()) }
         // storage almost full: waits, then carries on by itself when there is room again
         try { val (sid, su2) = fresh("c.mp4", "svc_space.mp4"); Db.delete(sid); Convert.testFree = 1000; Library.enqueueUri(ctx, su2, "v2;1101100;0;0;-1"); rule.runOnUiThread { ConvertService.start(ctx) }
             var w2 = 0; val seen = ArrayList<String>(); val s0 = Diag.get("queue.wait_space")

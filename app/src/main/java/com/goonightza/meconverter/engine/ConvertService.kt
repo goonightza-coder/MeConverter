@@ -36,6 +36,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 
 /** One converter's current file (two can run at once when that is faster on this phone). */
 class Slot {
@@ -94,36 +95,32 @@ object Jobs {
  */
 class ConvertService : Service() {
     private var job: Job? = null
-    /** Files being converted now (item id → its work), so one of them can be cancelled alone. */
-    private val files = java.util.concurrent.ConcurrentHashMap<Long, Job>()
+    /** The loop has looked for the last time and is putting things away: a start that comes now needs a loop of its own. */
+    private var ending = false
+    private val turn = Any()
+    /** The last command Android handed over: the service ends only when no newer one is on its way. */
+    @Volatile private var lastStart = 0
+    private fun ensureLoop() = synchronized(turn) { if (job?.isActive != true || ending) { ending = false; job = appScope.launch { loop() } } }
     private var wake: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStart = startId
         // startForeground first, always: returning before it crashes the app (MeBrown 1.46–1.47 lesson)
         try { startFg(t("เตรียมบีบวิดีโอ…", "Getting ready…"), -1) } catch (e: Throwable) { CrashLog.record(e, "fgs.start"); Diag.count("fgs.start_fail"); stopSelf(); return START_NOT_STICKY }
         Convert.gate = { need -> gate(need) }; Convert.otherFits = { it, free -> otherFits(it, free) }
         when (intent?.action) {
             // pause: the piece being encoded stops (it is made again on resume); finished pieces stay; FFmpeg is frozen
             "pause" -> { setPaused(true); Ff.freeze(); try { wake?.release() } catch (_: Throwable) {}; Diag.count("queue.pause")
-                if (job?.isActive != true) job = appScope.launch { loop() }
+                ensureLoop()
                 notifyText(pausedText(), -1, paused = true); return START_NOT_STICKY }
             // stop: the queue and every finished piece stay; the piece in progress is redone next time
             "stop" -> { Prefs.putBool("queueActive", false); NewVideos.keepGoing(this); setPaused(false); Ff.thaw(); job?.cancel(); job = null; Db.requeueRunning(); Diag.count("queue.stop"); stopNow(); return START_NOT_STICKY }
             "now" -> { Jobs.override = true; Diag.count("queue.convert_now") }
-            // one file cancelled: its work and its queue entry go, the original is not touched, the next file starts
-            "cancel" -> { val id = intent.getLongExtra("id", -1L); val w = files[id]
-                // (3.33: finished in the very last moment = it stays as done; not being made any more = only its entry goes, and the
-                // service does not stay behind with its notice when nothing runs)
-                appScope.launch { w?.cancel(); kotlinx.coroutines.withTimeoutOrNull(30_000) { w?.join() }
-                    if (Db.get(id)?.status != "done") { Work.drop(this@ConvertService, id); Db.delete(id) }
-                    Convert.ahead.remove(id)?.cancel(); Diag.count("queue.cancel_file"); Jobs.tick++ }
-                if (job?.isActive != true) stopNow()
-                return START_NOT_STICKY }
             else -> { if (Jobs.paused) Diag.count("queue.resume"); setPaused(false); Ff.thaw(); holdWake() }
         }
-        if (job?.isActive != true) job = appScope.launch { loop() }
+        ensureLoop()
         return START_NOT_STICKY
     }
 
@@ -202,7 +199,11 @@ class ConvertService : Service() {
 
     /** One file on one converter. */
     private suspend fun one(slot: Int, item: Item) {
+        // (3.35: cancelled between being taken from the queue and now)
+        if (item.id in gone || Db.get(item.id) == null) { Diag.count("queue.was_cancelled"); return }
         val sl = Jobs.slots[slot]
+        // only what is shown for this very file is taken away (3.35: a file on its way out cleared the next one's)
+        fun away() { if (sl.itemId == item.id) sl.clear() }
         sl.name = item.name; sl.stage = Stage.ANALYZE; sl.pct = Db.job(item.id)?.pct ?: 0f; sl.detail = ""; sl.itemId = item.id; sl.t0 = 0L; sl.durMs = item.durMs; Jobs.tick++
         val t0 = System.currentTimeMillis(); lastMove = t0; var seenS: Stage? = null; var seenP = -1f
         Jobs.finishing = false
@@ -213,16 +214,19 @@ class ConvertService : Service() {
                 outCodec = o.codec, outW = o.w, outH = o.h, mode = "fast", ts = System.currentTimeMillis(),
                 srcW = if (o.srcW > 0) o.srcW else item.srcW, srcH = if (o.srcH > 0) o.srcH else item.srcH, srcCodec = o.srcCodec.ifEmpty { item.srcCodec }) }
         var saved: Item? = null
-        val o = try { Convert.run(this, item, commit = { o -> val e = entry(o); Db.save(e); Originals.mark(e); saved = Db.get(item.id) ?: e }) { s, p, d ->
+        val o = try { Convert.run(this, item, commit = { o -> val e = entry(o)
+                // 3.35: a finished file is always known, also when its entry was taken away meanwhile (then its original stays)
+                if (Db.get(item.id) == null) { Db.put(e); Diag.count("done.entry_again") } else { Db.save(e); Originals.mark(e) }
+                saved = Db.get(item.id) ?: e }) { s, p, d ->
                 if (s != seenS || p != seenP) { seenS = s; seenP = p; lastMove = System.currentTimeMillis() }
                 sl.stage = s; sl.pct = p; if (d.isNotEmpty()) sl.detail = d
                 if (s == Stage.ENCODE && sl.t0 == 0L && !Jobs.paused) { sl.p0 = p; sl.t0 = System.currentTimeMillis() }; notifyStage(item.name, s, p) } }
             // (3.33: anything else that went wrong ends this file only, not the whole night's queue)
-            catch (e: CancellationException) { sl.clear(); Jobs.tick++; Jobs.finishing = false; throw e }
+            catch (e: CancellationException) { away(); Jobs.tick++; Jobs.finishing = false; throw e }
             catch (e: Throwable) { CrashLog.record(e, "one"); Diag.count("queue.file_threw"); Outcome("failed", t("เกิดข้อผิดพลาด: ", "Error: ") + e.javaClass.simpleName) }
             finally { Jobs.finishing = false }
         // too big for the room that is left while another one fits: that one first
-        if (o.status == "defer") { val low = Db.queued().minOfOrNull { it.prio } ?: 0L; Db.save((Db.get(item.id) ?: item).copy(status = "queued", prio = low - 1)); Jobs.tick++; sl.clear(); return }
+        if (o.status == "defer") { val low = Db.queued().minOfOrNull { it.prio } ?: 0L; Db.save((Db.get(item.id) ?: item).copy(status = "queued", prio = low - 1)); Jobs.tick++; away(); return }
         // (3.34: without the time it was paused or waited for room or the charger: the app's estimates went by that too)
         val wall = (System.currentTimeMillis() - t0 - Convert.heldMs()).coerceAtLeast(1)
         val done = saved ?: entry(o).also { Db.save(it) }
@@ -238,7 +242,7 @@ class ConvertService : Service() {
         if (o.status == "done" && Over.dec(item.over).share) notifyShare(done)
         stepped.clear()
         Jobs.doneThisRun++; Jobs.tick++
-        sl.clear()
+        away()
     }
 
     /** The next waiting file's quick analysis, done now on the CPU while the encoder chip is busy. */
@@ -254,7 +258,10 @@ class ConvertService : Service() {
         }
     }
 
-    private suspend fun loop() {
+    /** 3.35: one loop at a time, also across two lives of the service: started again while the last one was still putting things
+     *  away, both worked at once, one cleared what the other showed, and a file cancelled then went on without its entry. */
+    private suspend fun loop() { val me = kotlinx.coroutines.currentCoroutineContext()[Job]; oneLoop.withLock { work(me) } }
+    private suspend fun work(me: Job?) {
         // 3.33: the app's own tidying up after its start comes first (it could put a file just begun back in the queue)
         kotlinx.coroutines.withTimeoutOrNull(60_000) { com.goonightza.meconverter.core.App.ready.await() }
         // 3.32: measuring a file's quality (History) stops when converting starts: both on the CPU made the phone hot
@@ -283,7 +290,8 @@ class ConvertService : Service() {
                         files.remove(nowId); now = null; Jobs.slots.forEach { it.clear() }; Jobs.finishing = false; Jobs.tick++; continue }
                     delay(400); continue }
                 gate(0)
-                val next = Db.nextQueued() ?: break   // 3.28: the last file is made = everything is done, nothing comes after it
+                // (a start that comes just now either still finds this loop looking, or gets a loop of its own)
+                val next = Db.nextQueued() ?: synchronized(turn) { Db.nextQueued().also { if (it == null) ending = true } } ?: break   // 3.28: the last file is made = everything is done, nothing comes after it
                 // a warm phone cools down between files, so the chip runs at full speed again. 3.33: for a seventh of the time worked
                 // since the last rest, a minute at most (it was up to a minute after every file, however short: many short clips
                 // spent most of the night waiting)
@@ -292,11 +300,11 @@ class ConvertService : Service() {
                     Diag.count("cool.wait"); worked = 0; val r0 = System.currentTimeMillis(); Jobs.waiting = "cool"
                     while (System.currentTimeMillis() - r0 < rest && thermal() >= PowerManager.THERMAL_STATUS_LIGHT && !Jobs.paused && !Jobs.override) delay(1_000)
                     Jobs.waiting = "" ; continue }
-                val item = Db.claimNext() ?: break; nowId = item.id; if (next.id != item.id) Diag.count("queue.order_changed")
+                val item = Db.claimNext() ?: continue; nowId = item.id; if (next.id != item.id) Diag.count("queue.order_changed")
                 // stopped and started again at once: the earlier work on this file ends first (both would write into one folder)
                 files[item.id]?.let { old -> kotlinx.coroutines.withTimeoutOrNull(30_000) { old.join() } }
                 val t0 = System.currentTimeMillis(); lastMove = t0
-                now = appScope.launch { try { one(0, item) } catch (e: CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "one"); Db.requeueRunning() } finally { files.remove(item.id); worked += System.currentTimeMillis() - t0 } }.also { files[item.id] = it }
+                now = appScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) { try { one(0, item) } catch (e: CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "one"); Db.requeueRunning() } finally { kotlinx.coroutines.currentCoroutineContext()[Job]?.let { files.remove(item.id, it) }; worked += System.currentTimeMillis() - t0 } }.also { files[item.id] = it; it.start() }
                 prepareNext()
             }
             Prefs.putBool("queueActive", false); NewVideos.keepGoing(this)
@@ -304,18 +312,21 @@ class ConvertService : Service() {
         } catch (e: CancellationException) { now?.cancel(); Db.requeueRunning(); throw e }
         catch (e: Throwable) { CrashLog.record(e, "queue"); now?.cancel(); Db.requeueRunning() }
         finally {
+            synchronized(turn) { if (job === me) ending = true }
+            // 3.35: the file being made ends before anything else begins
+            now?.let { n -> kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { kotlinx.coroutines.withTimeoutOrNull(30_000) { n.join() } } }
             Jobs.running = false; Jobs.slots.forEach { it.clear() }; Jobs.waiting = ""; Jobs.override = false; Jobs.tick++
             Convert.ahead.values.forEach { it.cancel() }; Convert.ahead.clear()
             letSleep()
             // the loop ends only when nothing is left (or on stop): a paused queue keeps waiting inside gate()
-            stopNow()
+            synchronized(turn) { if (job === me) stopNow() }
         }
     }
 
-    private fun stopNow() { Jobs.running = false; stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
+    private fun stopNow() { Jobs.running = false; stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(lastStart) }
 
     /** Android 15+: the daily limit for this kind of work was reached. Stop cleanly; the queue and finished pieces stay. */
-    override fun onTimeout(startId: Int, fgsType: Int) { Diag.count("fgs.timeout"); if (used.containsKey(other(fgsType))) Prefs.putLong("fgsOutAt", System.currentTimeMillis()); Ff.thaw(); job?.cancel(); Db.requeueRunning(); stopNow()
+    override fun onTimeout(startId: Int, fgsType: Int) { Diag.count("fgs.timeout"); if (used.containsKey(other(fgsType))) Prefs.putLong("fgsOutAt", System.currentTimeMillis()); Ff.thaw(); job?.cancel(); Db.requeueRunning(); stopNow(); stopSelf()
         notifyGoOn(this, t("ครบเวลาทำงานเบื้องหลังที่ Android ให้ต่อวัน", "Android's daily time for background work is used up")) }
 
     override fun onDestroy() { Ff.thaw(); job?.cancel(); super.onDestroy() }
@@ -394,9 +405,24 @@ class ConvertService : Service() {
                 .setContentIntent(PendingIntent.getActivity(ctx, 3, Intent(ctx, MainActivity::class.java).putExtra("go", "history"), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build()
             ctx.getSystemService(NotificationManager::class.java).notify(3, note); Diag.count("trash.waiting_note")
         }
-        fun cancelFile(ctx: Context, itemId: Long) {
-            ctx.startForegroundService(Intent(ctx, ConvertService::class.java).setAction("cancel").putExtra("id", itemId))
+        /** Files being converted now (item id → its work), whichever life of the service began them. */
+        private val files = java.util.concurrent.ConcurrentHashMap<Long, Job>()
+        /** Entries the user cancelled: not begun any more. */
+        private val gone: MutableSet<Long> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+        private val oneLoop = kotlinx.coroutines.sync.Mutex()
+        /**
+         * One file cancelled, waiting or being made: its work ENDS first, then its entry and its folder go; the original is not
+         * touched and the next file starts. 3.35: the one way to do it. There were two, chosen by what the screen showed, and one of
+         * them took the entry and the folder away without stopping anything (OnePlus 10T: the film was made to its
+         * end, unknown to the app). Finished in the very last moment = it stays as done.
+         */
+        suspend fun cancelNow(ctx: Context, id: Long) {
+            gone.add(id); Convert.ahead.remove(id)?.cancel()
+            for (go in 0..2) { val w = files[id] ?: break; w.cancel(); kotlinx.coroutines.withTimeoutOrNull(30_000) { w.join() }; if (w.isCompleted) files.remove(id, w) }
+            if (Db.get(id)?.status == "done") gone.remove(id) else { Db.delete(id); Work.drop(ctx, id) }
+            Diag.count("queue.cancel_file"); Jobs.tick++
         }
+        fun cancelFile(ctx: Context, itemId: Long) { appScope.launch { try { cancelNow(ctx, itemId) } catch (e: CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "queue.cancel") } } }
         fun start(ctx: Context = appCtx, action: String? = null) {
             val i = Intent(ctx, ConvertService::class.java).apply { this.action = action }
             ctx.startForegroundService(i)

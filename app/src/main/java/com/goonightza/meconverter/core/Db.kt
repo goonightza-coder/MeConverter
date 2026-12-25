@@ -120,6 +120,8 @@ object Db : SQLiteOpenHelper(appCtxOrNull(), "mc.db", null, 4) {
         readableDatabase.query("files", COLS.split(',').toTypedArray(), where, args, null, null, order, limit).use { c -> buildList { while (c.moveToNext()) add(row(c)) } }
 
     @Synchronized fun save(i: Item): Long = if (i.id == 0L) writableDatabase.insert("files", null, cv(i)) else { writableDatabase.update("files", cv(i), "id=?", arrayOf("${i.id}")); i.id }
+    /** Written under its own number, also when there is no such entry (any more). */
+    @Synchronized fun put(i: Item) { writableDatabase.insertWithOnConflict("files", null, cv(i).apply { put("id", i.id) }, SQLiteDatabase.CONFLICT_REPLACE) }
     fun get(id: Long): Item? = q("id=?", arrayOf("$id")).firstOrNull()
     fun byMedia(mediaId: Long): Item? = if (mediaId <= 0) null else q("media_id=?", arrayOf("$mediaId"), "id DESC", "1").firstOrNull()
     fun byUri(uri: String): Item? = q("uri=?", arrayOf(uri), "id DESC", "1").firstOrNull()

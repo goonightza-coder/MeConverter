@@ -130,15 +130,14 @@ fun QueueScreen(act: Act) {
         text = { Txt(t("วิดีโอไม่ถูกลบ แค่เอาออกจากคิว", "No video is deleted, they only leave the queue") +
             (if (half.isNotEmpty()) t(" · มี ${half.size} ไฟล์ที่ทำค้างไว้ ส่วนที่ทำแล้วจะถูกทิ้ง", " · ${half.size} are partly done; that work is thrown away") else ""), 14, SUB) },
         confirmButton = { androidx.compose.material3.TextButton(onClick = { askClear = false; val l = rest
-            appScope.launchSafe("queue.clear") { l.filter { Db.get(it.id)?.status == "queued" }.forEach { Work.drop(ctx, it.id); Db.delete(it.id) }; Jobs.tick++ } }) { Txt(t("ล้างคิว", "Clear"), 14, WARNINK) } },
+            appScope.launchSafe("queue.clear") { l.filter { Db.get(it.id)?.status == "queued" }.forEach { ConvertService.cancelNow(ctx, it.id) }; Jobs.tick++ } }) { Txt(t("ล้างคิว", "Clear"), 14, WARNINK) } },
         dismissButton = { androidx.compose.material3.TextButton(onClick = { askClear = false }) { Txt(t("ไม่ล้าง", "Keep"), 14, SUB) } }) }
     askCancel?.let { (id, name) -> androidx.compose.material3.AlertDialog(onDismissRequest = { askCancel = null }, containerColor = CARD,
         title = { Txt(t("ยกเลิกไฟล์นี้?", "Cancel this file?"), 18, w = FontWeight.Bold) },
         text = { Txt(t("$name จะออกจากคิว และส่วนที่บีบไปแล้วของไฟล์นี้จะถูกลบ วิดีโอต้นฉบับไม่ถูกแตะ",
             "$name leaves the queue and its work so far is deleted. The original video is not touched."), 14, SUB) },
         confirmButton = { androidx.compose.material3.TextButton(onClick = { askCancel = null
-            if (Jobs.slots.any { it.itemId == id }) ConvertService.cancelFile(ctx, id)
-            else appScope.launchSafe("queue.cancel") { Work.drop(ctx, id); Db.delete(id); Jobs.tick++ } }) { Txt(t("ยกเลิกไฟล์นี้", "Cancel it"), 14, WARNINK) } },
+            ConvertService.cancelFile(ctx, id) }) { Txt(t("ยกเลิกไฟล์นี้", "Cancel it"), 14, WARNINK) } },
         dismissButton = { androidx.compose.material3.TextButton(onClick = { askCancel = null }) { Txt(t("ทำต่อ", "Keep going"), 14, SUB) } }) }
 }
 

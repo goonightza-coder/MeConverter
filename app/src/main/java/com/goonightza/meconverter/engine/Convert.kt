@@ -92,7 +92,7 @@ object Convert {
         if (!Care.start(it.uri, Db.job(it.id)?.done?.size ?: 0)) { Work.drop(ctx, it.id); tmp.deleteRecursively(); Care.ended(it.uri)
             return@withContext Outcome("failed", t("ไฟล์นี้ทำให้แอปหยุดซ้ำ 3 ครั้ง จึงข้ามไว้ · ต้นฉบับยังอยู่ กดลองใหม่ได้", "This file stopped the app 3 times, so it is left alone · the original is untouched, it can be tried again"), fp = fp) }
         active.incrementAndGet()
-        pausedMs = 0L; hotMs = 0L; otherMs = 0L; peak = heatNow(); val watch = launch { watchHeld() }
+        pausedMs = 0L; hotMs = 0L; otherMs = 0L; peak = heatNow(); val mine = currentCoroutineContext()[kotlinx.coroutines.Job]; val watch = launch { watchHeld(it.id) { mine?.cancel(CancellationException("its entry is gone")) } }
         try {
             suspend fun go(safe: Boolean): Outcome { tmp.deleteRecursively(); tmp.mkdirs(); return body(ctx, it.copy(fp = fp), tmp, stage, safe).copy(fp = fp) }
             var o = try { go(false) } catch (e: CancellationException) { throw e } catch (e: NoGain) { throw e } catch (e: SourceGone) { throw e }
@@ -110,7 +110,8 @@ object Convert {
         catch (e: SourceGone) { currentCoroutineContext().ensureActive(); Care.did("gone"); Work.drop(ctx, it.id); Outcome("failed", t("ต้นฉบับถูกย้ายหรือลบระหว่างบีบ", "The original was moved or deleted meanwhile"), fp = fp) }
         catch (e: Throwable) { currentCoroutineContext().ensureActive(); CrashLog.record(e, "convert"); Diag.count("convert.fail"); Work.drop(ctx, it.id)
             Outcome("failed", t("เกิดข้อผิดพลาด: ", "Error: ") + (e.message ?: e.javaClass.simpleName).take(80), fp = fp) }
-        finally { watch.cancel(); Care.ended(it.uri); active.decrementAndGet(); tmp.deleteRecursively(); ahead.remove(it.id) }
+        finally { watch.cancel(); Care.ended(it.uri); active.decrementAndGet(); tmp.deleteRecursively(); ahead.remove(it.id)
+            if (it.id != 0L && Db.get(it.id) == null) Work.drop(ctx, it.id) }
     }
 
     // ---- 3.34: how long the file being made stood still, and why: it was all counted as converting (a film paused for a while
@@ -118,8 +119,9 @@ object Convert {
     @Volatile private var pausedMs = 0L; @Volatile private var hotMs = 0L; @Volatile private var otherMs = 0L; @Volatile private var peak = 0
     /** Paused by the user, or waiting for room, the charger or the battery. Rests for the heat are part of the work. */
     fun heldMs() = pausedMs + otherMs
-    private suspend fun watchHeld() { var last = System.currentTimeMillis()
-        while (true) { delay(500); val now = System.currentTimeMillis(); val d = now - last; last = now
+    /** 3.35: and whether its entry is still there: a file whose entry is gone (cancelled) ends within two seconds, whatever else happens. */
+    private suspend fun watchHeld(id: Long, end: () -> Unit) { var last = System.currentTimeMillis(); var n = 0
+        while (true) { delay(500); if (id != 0L && ++n % 4 == 0 && Db.get(id) == null) { Diag.count("queue.entry_gone"); end(); return } val now = System.currentTimeMillis(); val d = now - last; last = now
             when { Jobs.paused -> pausedMs += d; Jobs.waiting == "hot" -> hotMs += d; Jobs.waiting.isNotEmpty() -> otherMs += d }
             peak = maxOf(peak, heatNow()) } }
 
@@ -219,7 +221,10 @@ object Convert {
         for (k in listOf(1, b.size / 2, b.size - 1).distinct().filter { it in 1 until b.size }) {
             val seg = File(dir, "seek_%03d.mp4".format(Locale.US, k)); seg.delete()
             try {
-                val f = cut(src, b[k], 1, fps, seg) ?: return false
+                // 3.35: a cut that could not be written says nothing about the picture: tried again
+                dir.mkdirs()
+                val f = cut(src, b[k], 1, fps, seg) ?: run { Diag.count("pieces.seek_again"); delay(500); dir.mkdirs(); cut(src, b[k], 1, fps, seg) }
+                    ?: run { Diag.note("pieces.seek", "piece ${k + 1}: could not be cut | ${Diag.noteOf("pieces.seek")}".take(500)); return false }
                 val ex = MediaExtractor()
                 val size = try { ex.setDataSource(f.path); ex.selectTrack(0); ex.sampleSize.toInt() } finally { ex.release() }
                 if (size != keys[k] + testKeyOff) {
@@ -253,7 +258,7 @@ object Convert {
 
     /** The original had frames past its end (trimmed by an app): the whole new file is measured, never skipped (3.18). */
     @Volatile private var lastOdd = false
-    internal fun pieces(ctx: Context, info: Info): Pair<List<Long>, List<Int>> {
+    internal fun pieces(ctx: Context, info: Info, alive: () -> Unit = {}): Pair<List<Long>, List<Int>> {
         lastBytes = emptyList(); lastOdd = false; lastTimes = LongArray(0); lastKeys = LongArray(0)
         if (info.durMs <= pieceMaxMs) return listOf(0L) to emptyList()
         // videos of 12 minutes and more: pieces of 2 minutes (each piece costs about half a second to start the chip;
@@ -274,7 +279,9 @@ object Convert {
             val b = arrayListOf(0L); val counts = arrayListOf(0); var syncN = 0; var beyond = 0; var maxT = 0L
             val bytes = arrayListOf(0L); val keySize = arrayListOf(-1); var tm = LongArray(((info.durMs / 1000.0 * info.fps).toInt() + 1000).coerceIn(1000, 4_000_000)); var tn = 0
             var ks = LongArray(256); var kn = 0
+            var seenN = 0
             while (ex.sampleTime >= 0) {
+                if (++seenN % 2000 == 0) alive()   // (3.35: cancelled while a long film is read through: at once, not at its end)
                 val st = ex.sampleTime
                 val sync = ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
                 if (st >= d) { beyond++; maxT = maxOf(maxT, st) }
@@ -292,7 +299,7 @@ object Convert {
             Diag.note("source.keyframes", "$syncN keyframes in ${d / 1_000_000} s (every ~${String.format(Locale.US, "%.1f", d / 1e6 / syncN.coerceAtLeast(1))} s)")
             lastBytes = bytes.toList(); lastKeySize = keySize.toList(); lastTimes = tm.copyOf(tn); lastKeys = ks.copyOf(kn)
             return b.toList() to counts.toList()
-        } catch (e: Throwable) { CrashLog.record(e, "pieces"); return listOf(0L) to emptyList() } finally { ex.release() }
+        } catch (e: CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "pieces"); return listOf(0L) to emptyList() } finally { ex.release() }
     }
 
     private fun sec(us: Long) = String.format(Locale.US, "%.6f", us / 1e6)
@@ -518,10 +525,11 @@ object Convert {
         val dir = job?.let { File(it.dir) } ?: Work.dirFor(ctx, item)
         var src = info.path.takeIf { it.isNotEmpty() && File(it).canRead() } ?: ""
         val srcReadable = src.isNotEmpty()
-        val (b0, c0) = job?.let { jb -> jb.bounds to jb.vmafs.map { it.toInt() } } ?: pieces(ctx, info)
+        val cc = currentCoroutineContext(); val alive = { cc.ensureActive() }
+        val (b0, c0) = job?.let { jb -> jb.bounds to jb.vmafs.map { it.toInt() } } ?: pieces(ctx, info, alive)
         // 3.32: resumed after the app was closed: the original's keyframes and frame times are read again (one pass over its
         // index), so the pieces still to make get the frame-time check and the light looks too (they had neither)
-        val reread = job != null && b0.size > 1 && (try { pieces(ctx, info).first.size > 1 } catch (_: Throwable) { false }).also { if (it) Diag.count("resume.keys_read") }
+        val reread = job != null && b0.size > 1 && (try { pieces(ctx, info, alive).first.size > 1 } catch (e: CancellationException) { throw e } catch (_: Throwable) { false }).also { if (it) Diag.count("resume.keys_read") }
         if (src.isEmpty() && (plan.audio != "none" || b0.size > 1)) {
             // a file the app cannot read by path (shared from another app): copied once for the sound and the pieces
             val f = File(dir, "src.bin")
@@ -686,9 +694,17 @@ object Convert {
                     if (testNoGain || made > orig * 0.97) { testNoGain = false; Diag.note("care.no_gain", "${made / 1000} KB made from ${orig / 1000} KB after ${j.done.size} parts"); throw NoGain() } }
             }
             /** A faulty piece is taken out, to be made again right away. */
+            val housed = java.util.concurrent.atomic.AtomicInteger(0)
             suspend fun takeOut(i: Int) { lock.withLock { j = j.copy(done = j.done - i); Db.saveJob(j) }
                 File(dir, pieceName(i)).delete(); suspect.remove(i); seenOk.remove(i); measured.remove(i); pieceChecks.remove(i); looked.remove(i); pstat.remove(i); spans.remove(i)
                 remade++; remadeAt.add(i); Care.did("redo"); Diag.count("piece.redo_now"); if (doubt.get()) Diag.count("piece.redo_after_doubt") }
+            /** 3.35: the work folder is gone (deleted from outside): made again, and what was in it counts as not made. It was taken for a
+             *  fault of the chip: the whole film was made anew, slowly, one part at a time. */
+            suspend fun house() { if (dir.isDirectory) return
+                lock.withLock { if (dir.isDirectory) return@withLock; dir.mkdirs(); Diag.count("work.folder_again"); housed.incrementAndGet()
+                    val lost = j.done; j = j.copy(done = emptySet()); Db.saveJob(j)
+                    lost.forEach { k -> suspect.remove(k); seenOk.remove(k); measured.remove(k); pieceChecks.remove(k); looked.remove(k); pstat.remove(k); spans.remove(k) }
+                    cuts.keys.toList().forEach { k -> cuts.remove(k)?.cancel() } } }
             /** The original where it was, or followed to where it was moved to. */
             fun sourceThere(): Boolean {
                 if (src.isEmpty() || File(src).canRead()) return true
@@ -701,6 +717,7 @@ object Convert {
             suspend fun again(i: Int, e: Throwable): Boolean {
                 if (e is NoGain) throw e
                 if (!sourceThere()) throw SourceGone()
+                if (!dir.isDirectory && housed.get() < 5) { house(); delay(300); return true }
                 val c = (failed[i] ?: 0) + 1; failed[i] = c
                 if (c > (if (j.done.isEmpty()) 1 else 2)) return false
                 CrashLog.record(e, "encode.again"); Care.did("stuck"); if (n > 1) { careful.set(true); good.set(0) }
@@ -784,6 +801,7 @@ object Convert {
              */
             suspend fun encodeChecked(i: Int, part: File, kb: Int, onF: (Float) -> Unit) {
                 while (true) {
+                    if (housed.get() < 5) house()
                     val viaCut = n > 1 || i in timeCut
                     val input = if (!viaCut) uri else Uri.fromFile(cutFile(i) ?: throw IllegalStateException("cut failed"))
                     prefetch(i)
@@ -1063,7 +1081,8 @@ object Convert {
             encMs = System.currentTimeMillis() - te
             val tw = System.currentTimeMillis()
             // the sound could not be read because the original was moved: read from its new place
-            val a = aud.await() ?: if (plan.audio != "none" && src.isNotEmpty() && !File(src).canRead()) { if (!sourceThere()) throw SourceGone(); audio(src, plan, dir, info.aChannels, info.durMs) } else null
+            // (3.35: gone with its folder: made again)
+            val a = aud.await()?.let { if (it.exists()) it else { dir.mkdirs(); audio(src, plan, dir, info.aChannels, info.durMs) } } ?: if (plan.audio != "none" && src.isNotEmpty() && !File(src).canRead()) { if (!sourceThere()) throw SourceGone(); audio(src, plan, dir, info.aChannels, info.durMs) } else null
             waitAudio = System.currentTimeMillis() - tw; Diag.time("audio.wait", waitAudio)
             if (plan.audio != "none" && a == null) Diag.count("audio.missing")
             onStage(Stage.VERIFY, 0f, t("รวมไฟล์", "Joining"))
