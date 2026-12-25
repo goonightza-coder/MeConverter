@@ -1,0 +1,266 @@
+device sdk_gphone64_x86_64 API 34 abis x86_64, arm64-v8a
+PASS ffmpeg file present · /data/app/~~0eu44E-HzvPAlq6O2v-s0w==/com.goonightza.meconverter-sGWolEN08Jjw8phbaF-5rA==/lib/arm64/libffmpeg.so
+PASS ffmpeg runs · code 0 · ffmpeg version n7.1.1 Copyright (c) 2000-2025 the FFmpeg developers
+has libopus = true
+has libvmaf = true
+has libdav1d = true
+has libsvtav1 = false
+PASS has libvmaf + libopus
+encoders: AV1 c2.android.av1.encoder 1920x1920 · H.264 c2.android.avc.encoder 2048x2048 · video/3gpp c2.android.h263.encoder 176x144 · HEVC c2.android.hevc.encoder 512x512 · video/mp4v-es c2.android.mpeg4.encoder 176x144 · video/x-vnd.on2.vp8 c2.android.vp8.encoder 2048x2048 · video/x-vnd.on2.vp9 c2.android.vp9.encoder 2048x2048
+best: HEVC
+PASS a video encoder exists
+sections: [convert, pieces, quality]
+PASS b.mp4 size known · 9397477
+--- b.mp4: 1280x720 60.0fps H.264 9397 KB bpp=0.269 audio=audio/mp4a-latm hdr=0 5021 ms
+analyse: kind=general motion=4.2 noise=6.05 flat=0.00 detail=1.01 crop=null samples=3
+plan: HEVC 1280x720 fps=30.0 1669 kbps k=0.81 denoise=0.6 audio=opus 32k hdr= est=1067 KB skip=null
+  stage ANALYZE 0% 
+  stage ENCODE 0% HEVC · 1669 kbps
+  stage VERIFY 0% Joining
+  stage VERIFY 50% 
+  stage SAVE 0% 
+outcome: done  · HEVC 512x288 904 kbps vmaf=-2.0 size 9397 KB -> 567 KB · 35s · encoder c2.android.hevc.encoder HEVC
+PASS b.mp4 -> done
+PASS b.mp4 output readable · HEVC 512x288 30.0fps audio=audio/opus dur 5021 vs 5021
+PASS b.mp4 smaller · 6%
+PASS b.mp4 same length · 5021 vs 5021
+PASS b.mp4 sound kept · audio/opus
+PASS 60 fps -> 30 fps · 30.0
+PASS e.mp4 size known · 170508
+--- e.mp4: 640x360 30.0fps H.264 170 KB bpp=0.019 audio=audio/mp4a-latm hdr=0 5021 ms
+analyse: kind=screen motion=2.5 noise=0.00 flat=0.81 detail=0.50 crop=null samples=3
+plan: HEVC 640x360 fps=null 150 kbps k=0.60 denoise=0.0 audio=opus 32k hdr= est=114 KB skip=Already compressed (BPP 0.019)
+  stage ANALYZE 0% 
+outcome: skipped Already compressed (BPP 0.019) ·  0x0 0 kbps vmaf=0.0 size 170 KB -> 0 KB · 0s · encoder c2.android.hevc.encoder HEVC
+PASS e.mp4 -> skipped · Already compressed (BPP 0.019)
+PASS small file skipped early
+PASS a.mp4 size known · 4797364
+--- a.mp4: 960x540 30.0fps H.264 4797 KB bpp=0.300 audio=audio/mp4a-latm hdr=0 8033 ms
+analyse: kind=screen motion=2.6 noise=0.00 flat=0.90 detail=0.70 crop=null samples=4
+plan: HEVC 960x540 fps=null 540 kbps k=0.60 denoise=0.0 audio=opus 32k hdr= est=574 KB skip=null
+  stage ANALYZE 0% 
+outcome: skipped Converted before ·  0x0 0 kbps vmaf=0.0 size 4797 KB -> 0 KB · 0s · encoder c2.android.hevc.encoder HEVC
+PASS a.mp4 -> skipped · Converted before
+PASS duplicate set found · sets 1 · videos 12 · candidates 1
+PASS p.mp4 size known · 3744048
+--- p.mp4: 720x1280 30.0fps H.264 3744 KB bpp=0.212 audio=audio/mp4a-latm hdr=0 5021 ms
+analyse: kind=screen motion=3.0 noise=0.00 flat=0.92 detail=0.75 crop=null samples=3
+plan: HEVC 720x1280 fps=null 902 kbps k=0.69 denoise=0.0 audio=opus 32k hdr= est=586 KB skip=null
+  stage ANALYZE 0% 
+  stage ENCODE 0% HEVC · 902 kbps
+  stage VERIFY 0% Joining
+  stage VERIFY 50% 
+  stage SAVE 0% 
+outcome: done  · HEVC 288x512 968 kbps vmaf=-2.0 size 3744 KB -> 607 KB · 12s · encoder c2.android.hevc.encoder HEVC
+PASS p.mp4 -> done
+PASS p.mp4 output readable · HEVC 288x512 30.0fps audio=audio/opus dur 5021 vs 5021
+PASS p.mp4 smaller · 16%
+PASS p.mp4 same length · 5021 vs 5021
+PASS p.mp4 sound kept · audio/opus
+PASS portrait stays portrait · 288x512 rot 270
+PASS h.mp4 size known · 3133188
+--- h.mp4: 1280x720 30.0fps HEVC 3133 KB bpp=0.341 audio=audio/mp4a-latm hdr=7 4021 ms
+analyse: kind=talk motion=2.1 noise=0.31 flat=0.26 detail=0.76 crop=null samples=3
+plan: HEVC 1280x720 fps=null 1192 kbps k=0.81 denoise=0.0 audio=opus 32k hdr=keep est=615 KB skip=null
+  stage ANALYZE 0% 
+  stage ENCODE 0% HEVC · 1192 kbps
+  stage ENCODE 0% H.264 · 1847 kbps
+  stage ANALYZE 0% 
+  stage ENCODE 0% HEVC · 1192 kbps
+  stage ENCODE 0% H.264 · 1847 kbps
+outcome: failed The phone's encoder could not make this file ·  0x0 0 kbps vmaf=0.0 size 3133 KB -> 0 KB · 11s · encoder c2.android.hevc.encoder HEVC
+h.mp4 -> failed The phone's encoder could not make this file
+PASS q1.mp4 size known · 1305777
+--- q1.mp4: 640x360 30.0fps H.264 1305 KB bpp=0.358 audio=audio/mp4a-latm hdr=0 4021 ms
+analyse: kind=screen motion=2.6 noise=0.00 flat=0.89 detail=0.65 crop=null samples=3
+plan: HEVC 640x360 fps=null 264 kbps k=0.60 denoise=0.0 audio=opus 32k hdr= est=148 KB skip=null
+  stage ANALYZE 0% 
+  stage ENCODE 0% HEVC · 264 kbps
+  stage VERIFY 0% Joining
+  stage ENCODE 0% Fitting the size limit
+  stage ENCODE 0% HEVC · 133 kbps
+  stage ENCODE 0% Fitting the size limit
+  stage ENCODE 0% HEVC · 67 kbps
+  stage VERIFY 50% 
+  stage SAVE 0% 
+outcome: done  · HEVC 480x270 146 kbps vmaf=-2.0 size 1305 KB -> 73 KB · 22s · encoder c2.android.hevc.encoder HEVC tuned
+PASS q1.mp4 -> done
+PASS q1.mp4 output readable · HEVC 480x270 30.0fps audio=audio/opus dur 4021 vs 4021
+PASS q1.mp4 smaller · 5%
+PASS q1.mp4 same length · 4021 vs 4021
+PASS q1.mp4 sound kept · audio/opus
+PASS size limit kept · 73 KB for 150 KB
+PASS m.mp4 size known · 1661929
+--- m.mp4: 640x360 30.0fps H.264 1661 KB bpp=0.365 audio=audio/mp4a-latm hdr=0 5021 ms
+analyse: kind=screen motion=2.6 noise=0.00 flat=0.89 detail=0.65 crop=null samples=3
+plan: HEVC 640x360 fps=null 318 kbps k=0.60 denoise=0.0 audio=none 0k hdr= est=200 KB skip=null
+  stage ANALYZE 0% 
+  stage ENCODE 0% HEVC · 318 kbps
+  stage VERIFY 0% Joining
+  stage VERIFY 50% 
+  stage SAVE 0% 
+outcome: done Sound removed · HEVC 512x288 433 kbps vmaf=-2.0 size 1661 KB -> 272 KB · 9s · encoder c2.android.hevc.encoder HEVC
+PASS m.mp4 -> done · Sound removed
+PASS m.mp4 output readable · HEVC 512x288 30.0fps audio=null dur 5000 vs 5021
+PASS m.mp4 smaller · 16%
+PASS m.mp4 same length · 5000 vs 5021
+PASS sound left out · audio null · Sound removed
+PASS original of a picture-only file is kept
+PASS a broken picture is called broken, a good one is not · Nowhere, Nowhere, Nowhere, At
+PASS no good short clip was called broken · looks 8 · faulty 0 ·  · 
+PASS l.mp4 size known · 2716956
+--- l.mp4: 320x180 30.0fps H.264 2716 KB bpp=0.549 audio=audio/mp4a-latm hdr=0 20021 ms
+analyse: kind=screen motion=4.1 noise=0.00 flat=0.81 detail=0.62 crop=null samples=4
+plan: HEVC 320x180 fps=null 120 kbps k=0.60 denoise=0.0 audio=opus 32k hdr= est=380 KB skip=null
+  stage ANALYZE 0% 
+  stage ENCODE 1% Part 1/4 · 2 at once · HEVC · 121 kbps
+  stage ENCODE 31% Part 2/4 · 2 at once · HEVC · 125 kbps
+  stage ENCODE 56% Part 3/4 · 2 at once · HEVC · 118 kbps
+  stage ENCODE 57% Part 4/4 · 2 at once · HEVC · 113 kbps
+  stage ENCODE 57% Part 3/4 · 2 at once · HEVC · 118 kbps
+  stage ENCODE 57% Part 4/4 · 2 at once · HEVC · 113 kbps
+  stage ENCODE 58% Part 3/4 · 2 at once · HEVC · 118 kbps
+  stage ENCODE 58% Part 4/4 · 2 at once · HEVC · 113 kbps
+  stage ENCODE 59% Part 3/4 · 2 at once · HEVC · 118 kbps
+  stage ENCODE 60% Part 4/4 · 2 at once · HEVC · 113 kbps
+  stage ENCODE 61% Part 3/4 · 2 at once · HEVC · 118 kbps
+  stage ENCODE 62% Part 4/4 · 2 at once · HEVC · 113 kbps
+  stage ENCODE 62% Part 3/4 · 2 at once · HEVC · 118 kbps
+  stage ENCODE 62% Part 4/4 · 2 at once · HEVC · 113 kbps
+  stage ENCODE 63% Part 3/4 · 2 at once · HEVC · 118 kbps
+  stage ENCODE 64% Part 4/4 · 2 at once · HEVC · 113 kbps
+  stage ENCODE 64% Part 3/4 · 2 at once · HEVC · 118 kbps
+  stage ENCODE 64% Part 4/4 · 2 at once · HEVC · 113 kbps
+  stage ENCODE 65% Part 3/4 · 2 at once · HEVC · 118 kbps
+  stage ENCODE 69% Part 4/4 · 2 at once · HEVC · 113 kbps
+  stage ENCODE 70% Part 3/4 · 2 at once · HEVC · 118 kbps
+  stage ENCODE 71% Part 4/4 · 2 at once · HEVC · 113 kbps
+  stage ENCODE 72% Part 3/4 · 2 at once · HEVC · 118 kbps
+  stage ENCODE 73% Part 4/4 · 2 at once · HEVC · 113 kbps
+  stage ENCODE 74% Part 3/4 · 2 at once · HEVC · 118 kbps
+  stage ENCODE 76% Part 4/4 · 2 at once · HEVC · 113 kbps
+  stage ENCODE 77% Part 3/4 · 2 at once · HEVC · 118 kbps
+  stage ENCODE 78% Part 4/4 · 2 at once · HEVC · 113 kbps
+  stage ENCODE 79% Part 3/4 · 2 at once · HEVC · 118 kbps
+  stage ENCODE 80% Part 4/4 · 2 at once · HEVC · 113 kbps
+  stage ENCODE 81% Part 3/4 · 2 at once · HEVC · 118 kbps
+  stage ENCODE 82% Part 4/4 · 2 at once · HEVC · 113 kbps
+  stage ENCODE 83% Part 3/4 · 2 at once · HEVC · 118 kbps
+  stage ENCODE 84% Part 4/4 · 2 at once · HEVC · 113 kbps
+  stage ENCODE 86% Part 3/4 · 2 at once · HEVC · 118 kbps
+  stage ENCODE 87% Part 4/4 · 2 at once · HEVC · 113 kbps
+  stage ENCODE 88% Part 3/4 · 2 at once · HEVC · 118 kbps
+  stage ENCODE 89% Part 4/4 · 2 at once · HEVC · 113 kbps
+  stage ENCODE 91% Part 3/4 · 2 at once · HEVC · 118 kbps
+  stage ENCODE 92% Part 4/4 · 2 at once · HEVC · 113 kbps
+  stage ENCODE 93% Part 3/4 · 2 at once · HEVC · 118 kbps
+  stage ENCODE 95% Part 4/4 · 2 at once · HEVC · 113 kbps
+  stage ENCODE 95% Part 3/4 · 2 at once · HEVC · 118 kbps
+  stage ENCODE 96% Part 4/4 · 2 at once · HEVC · 113 kbps
+  stage ENCODE 98% Part 3/4 · 2 at once · HEVC · 118 kbps
+  stage ENCODE 98% Part 4/4 · 2 at once · HEVC · 113 kbps
+  stage ENCODE 98% Part 3/4 · 2 at once · HEVC · 118 kbps
+  stage ENCODE 98% Part 4/4 · 2 at once · HEVC · 113 kbps
+  stage ENCODE 99% Part 3/4 · 2 at once · HEVC · 118 kbps
+  stage ENCODE 99% Part 4/4 · 2 at once · HEVC · 113 kbps
+  stage ENCODE 99% Part 3/4 · 2 at once · HEVC · 118 kbps
+  stage ENCODE 99% Part 4/4 · 2 at once · HEVC · 113 kbps
+  stage ENCODE 99% Part 3/4 · 2 at once · HEVC · 118 kbps
+  stage VERIFY 0% Joining
+  stage VERIFY 50% 
+  stage SAVE 0% 
+outcome: done  · HEVC 320x180 298 kbps vmaf=-2.0 size 2716 KB -> 748 KB · 29s · encoder c2.android.hevc.encoder HEVC tuned
+PASS l.mp4 -> done
+PASS l.mp4 output readable · HEVC 320x180 30.0fps audio=audio/opus dur 20021 vs 20021
+PASS l.mp4 smaller · 27%
+PASS l.mp4 same length · 20021 vs 20021
+PASS l.mp4 sound kept · audio/opus
+PASS made in pieces · Part 1/4 · 2 at once · HEVC · 121 kbps | Part 2/4 · 2 at once · HEVC · 125 kbps | Part 3/4 · 2 at once · HEVC · 118 kbps | Part 4/4 · 2 at once · HEVC · 113 kbps
+joined through MPEG-TS: false · two pieces at once: one piece 0.8x · two at once 1.1x -> 2 at once
+PASS two-at-once trial ran on the long clip
+PASS lt.mp4 size known · 2518503
+--- lt.mp4: 320x180 30.0fps H.264 2518 KB bpp=0.568 audio=audio/mp4a-latm hdr=0 18080 ms
+analyse: kind=screen motion=4.1 noise=0.00 flat=0.81 detail=0.62 crop=null samples=4
+plan: HEVC 320x180 fps=null 120 kbps k=0.60 denoise=0.0 audio=opus 32k hdr= est=343 KB skip=null
+  stage ANALYZE 0% 
+  stage ENCODE 0% HEVC · 120 kbps
+  stage VERIFY 0% Joining
+  stage VERIFY 50% 
+  stage SAVE 0% 
+outcome: done  · HEVC 320x180 284 kbps vmaf=-2.0 size 2518 KB -> 642 KB · 15s · encoder c2.android.hevc.encoder HEVC tuned
+PASS lt.mp4 -> done
+PASS lt.mp4 output readable · HEVC 320x180 30.0fps audio=audio/opus dur 17121 vs 18080
+PASS lt.mp4 smaller · 25%
+PASS lt.mp4 sound kept · audio/opus
+PASS trimmed original: picture matches all the way, every frame · VMAF 93.807224 · seek mismatch 0 ·  · frames new 513 frames, 0 error lines source 513 frames, 0 error lines
+PASS pieces keep every frame · new 600 frames, 0 error lines · source 600 frames, 0 error lines
+PASS joined pieces line up in time · [0.0, 5.0, 10.0, 15.0]
+diag own settings: 693 KB · 600 frames, 0 error lines · VMAF 100.0 · 0s 100.0 · 10s 100.0 · c2.android.hevc.encoder HEVC tuned
+diag Media3 settings: 395 KB · 600 frames, 0 error lines · VMAF 96.2 · 0s 99.6 · 10s 96.2 · c2.android.hevc.encoder HEVC
+PASS pause stops the work · at 55% -> 55% · redo 2 · done pieces [1]
+PASS resume after pause finishes ·  213 KB
+PASS report: the pause is told apart from the work, and the highest heat is told · 180p→180p 20s video in 30.3s = 0.7x (encode 26.5s, waited sound 0.0s, analysis 1.4s, 4 parts) · 1.0→0.2 MB, 85 kbps (asked 152) · source H.264 30 fps 255 kbps · 2 at once · pieces 0.5x–0.7x · heat 0→0, highest 0 · paused 7 s (not counted)
+PASS unfinished work kept after a kill · done [1] at 79%
+PASS resumed: the original's keyframes and frame times read again for the pieces still to make · read 1
+PASS resumed without redoing finished pieces · done  skipped 1
+PASS resumed file has the full length · 20021 vs 20021
+PASS two pieces at once keep every frame · new 600 frames, 0 error lines · source 600 frames, 0 error lines · used 0
+PASS wrong-length piece is made again · done  · caught 1 · part 2: 15000 ms, expected 5000 ms, its part of the original 5000 ms · HEVC own settings
+PASS made-again file has the full length · 20021 vs 20021
+PASS odd piece made again before joining, every frame kept · done  · looked 0 · frames 600
+pieces called broken so far: 1 · parts 3 · own settings · try 1 · part 3 (size): app in front, heat 0, 2 at once 36.5 dB  | 
+PASS too-long part of the original is cut by time · done  · cut by time 1 · next way 0 · part 3: 15000 ms, expected 5000 ms, its part of the original 15000 ms · HEVC own settings
+PASS cut-by-time file has the full length · 20021 vs 20021
+PASS cut-by-time file keeps every frame · new 600 frames, 0 error lines · source 600 frames, 0 error lines
+source notes: 20 keyframes in 20 s (every ~1.0 s) · beyond end: 
+PASS analysis: FFmpeg measures motion and detail like Android's readers · Android screen motion 4.2 flat 0.8 detail 0.6 n 4 · FFmpeg screen motion 4.1 flat 0.8 detail 0.6 n 4
+PASS analysis by FFmpeg alone · luma 123.1 vs 122.6 · 1054 ms · crop null vs null
+PASS file in fragments found and analysed quickly · fragmented true · 1003 ms · luma 122.1
+PASS file in fragments converted in pieces, every frame · 600 frames, 0 error lines vs 600 frames, 0 error lines · 20041 ms (20021 real; Android reads the original as 1005)
+PASS decode check: good file passes, damaged copy caught · good 0 faults · damaged 3 faults · 
+PASS green frames: none in a good file, found in a green copy · good 0 / keyframes 0 · green copy 19
+PASS check window reads only its own seconds · first 1.5 s: 0 green in 282 ms · from 15.5 s: 19 green
+PASS file structure read, parameter sets can be taken out · 600 pictures · up to 1 slices a picture · 0 with a parameter set between slices · strip ok true (747 KB)
+PASS green flashes found frame by frame, none in a good file · good 0 · flashed copy [10.0, 10.033]
+PASS when-done choice kept per file; Settings' replace keeps a picture-only file's original · 2 0 3 · muted chosen 3 · muted by Settings 0
+PASS resolution kept per file and used by the plan · r 480 · old 1080 · plan 320x180
+PASS size test setting applies only while tried · learned 0 · tried 4 · after 0
+PASS AI switches a costly quiet check off, keeps a cheap one, brings it back on a problem · Join check after joining: on · Back on: test | Structure check of parts: on · 12 files, 0 problems found | Every part checked while converting; timing, sound and length before saving · 14 files | Handled by itself: chip stood still, tried again 3 · safe mode 1
+picture check: off for slowness 0 · confirmed with VMAF 0 · skipped warm 0
+PASS no normal piece flagged by the piece checks · bad 1 · systematic 0 · far 0/0 · parts 3 · own settings · try 1 · part 3 (size): app in front, heat 0, 2 at once 36.5 dB  |  
+PASS quality target kept per file and used by the plan · q 95 · old 92 · est 90: 366 KB 95: 630 KB
+PASS 50 s clip in two halves at once, every frame · two at once 1 · 1500 frames, 0 error lines vs 1500 frames, 0 error lines · 50021 vs 50021
+PASS three pieces at once keep every frame · 600 frames, 0 error lines vs 600 frames, 0 error lines · 20021 vs 20021 · used 1
+PASS still screen found from frame sizes · [10.0, 10.0, 10.0]
+PASS still pieces: fewer frames, full length · 400 frames (600 before) · 20021 ms
+first piece measured while the rest is made: part 1: VMAF 100.0 (lowest 100.0) asks x0.85 -> rest unchanged (1 of 3) | part 1: VMAF 100.0 (lowest 100.0) asks x0.85 -> rest unchanged (1 of 3) | part 1: VMAF 100.0 (lowest 100.0) asks x0.85 -> rest unchanged (1 of 3) | part 1: VMAF 100.0 (lowest 100.0) asks x0.85 -> rest unchanged (1 of 3) | part 1: VMAF 100.0 (lowest 100.0) asks x0.85 -> rest unchanged (1 of 3) · adjusted 0
+sound: sum -24.1 dB · difference -122.8 dB · one channel 18 · speech 2
+PASS calm videos keep their frames · still screen null · calm talk null · busy null
+PASS removed from History, still remembered · history 17 -> 16 · remembered true · saved 41437618 vs 41437618
+PASS new-video watcher on and off · on true off true
+VMAF of a near-perfect 512x288 by reference scaling: bilinear 100.0 · bicubic 99.9
+phone model (default reference bilinear): 100.0 · used true
+PASS softening before an uneven resize is not worse · with 100.0 · without 99.9
+PASS default reference is the closest to the GPU · default bilinear 100.0 · best bilinear 100.0
+PASS phone model works
+last spots: 0s 100.0
+quality: l3_three 99.5 · md 99.9 · fr 100.0 · l2_longsrc 100.0 · l3_odd 99.5 · l2_badpiece 100.0 · l3_kill1 99.5 · l2_pause 100.0 · lt 100.0 · l 100.0 · m 100.0 · q1 94.3 · p 100.0 · b 100.0 · a_again 100.0 · a 100.0
+PASS quality measured for normal (SDR) files ·  · 
+PASS quality near the target for every file · test_l3_three.mp4 99.5, test_md.mp4 99.9, test_fr.mp4 100.0, test_l2_longsrc.mp4 100.0, test_l3_odd.mp4 99.5, test_l2_badpiece.mp4 100.0, test_l3_kill1.mp4 99.5, test_l2_pause.mp4 100.0, test_lt.mp4 100.0, test_l.mp4 100.0, test_m.mp4 100.0, test_q1.mp4 94.3, test_p.mp4 100.0, test_b.mp4 100.0, test_a_again.mp4 100.0, test_a.mp4 100.0
+learned: talk=~0.75/~0.81/~0.81/~0.81 screen=0.60/~0.69/~0.69/~0.69 general=~0.75/~0.81/~0.81/~0.81 action=~0.75/~0.81/~0.81/~0.81
+timings:  analyze.fragmented 2 ·  analyze.via_ffmpeg 32 ·  audio.mono 18 ·  audio.speech 2 ·  analyze.quick 1409 (n=33) ·  analyze.samples 1409 (n=33) ·  audio.wait 0 (n=17) ·  encode.piece 9696 (n=51) ·  ff.analyze 1405 (n=32) ·  ff.audio_mono 1707 (n=18) ·  ff.audio_opus 6318 (n=18) ·  audio.channels: sum -24.1 dB · difference -122.8 dB ·  audio.speed: opus 3x real time
+speed: 180p→180p 20s video in 21.9s = 0.9x (encode 18.2s, waited sound 0.0s, analysis 1.5s, 4 parts) · 2.7→0.6 MB, 222 kbps (asked 152) · source H.264 30 fps 949 kbps · 1 at a time · pieces 1.0x–1.6x · heat 0→0, highest 0 | 180p→180p 20s video in 27.1s = 0.7x (encode 23.1s, waited sound 0.0s, analysis 1.2s, 4 parts) · 2.7→0.8 MB, 308 kbps (asked 152) · source H.264 30 fps 950 kbps · 3 at once · pieces 0.3x–0.6x · heat 0→0, highest 0 | 180p→180p 50s video in 38.4s = 1.3x (encode 34.8s, waited sound 0.0s, analysis 1.4s, 2 parts) · 4.6→1.8 MB, 281 kbps (asked 152) · source H.264 30 fps 599 kbps · 2 at once · pieces 0.7x–0.8x · heat 0→0, highest 0 · sound opus 3x real time
+PASS one file can keep its sound when Settings leaves it out · none / opus
+PASS runs: places that do not answer to more bits are found · [4193000, 4190000]
+PASS runs: made again, the video starts from the smallest run that was good enough · Advice(kbps=364, why=Starts from the smallest run that reached the target, noGain=false)
+PASS runs: more bits without gain are taken back · Advice(kbps=400, why=No more bits: last time they brought almost no quality, noGain=true)
+PASS runs: compared where both were measured (the smaller run had reached the target) · Advice(kbps=411, why=Starts from the smallest run that reached the target, noGain=false)
+PASS looks: just after a keyframe of the original, near the middle · 60310
+PASS runs: below the target asks for more, another size is not mixed in · Advice(kbps=360, why=The last run was below the target, so more bits, noGain=false)
+PASS learning: close enough stays, clearly short asks for more · 0.2 0.22
+PASS measured places lie apart, all over the film · [1038640, 3135580, 5232690, 7329630] · [519320, 1567790, 2616430, 3664900, 4713370, 5761840, 6810480, 7858950]
+PASS a piece of an odd size stands out, its neighbour in time is looked at · [13]
+PASS scenes: shares keep the total, learned towards what was needed · start 0.5 learned 0.7676534024071114 · [0.80, 0.91, 1.17, 1.20]
+PASS in-file: nothing changes before three measured · 0.9924430361509996
+PASS every quality number changes the size · 92: 0.89 · 95: 1.35 · default 92
+RESULT full ALL PASS

@@ -1,0 +1,20 @@
+encode · 3.36
+androidx.media3.transformer.ExportException: Codec exception: CodecInfo{type=VideoDecoder, configurationFormat={exo-pixel-width-height-ratio-float=1.0, sar-width=1, is-forced-subtitle=0, allow-frame-drop=0, level=256, mime=video/hevc, profile=2, codecs-string=hvc1.2.4.L93.90, color-standard=1, operating-rate=10000, color-transfer=3, encoder-delay=0, sar-height=1, width=1280, is-autoselect=0, is-default=0, color-range=2, encoder-padding=0, frame-rate=30.0, max-input-size=61032, rotation-degrees=0, height=720, csd-0=java.nio.HeapByteBuffer[pos=0 lim=2425 cap=2425]}, name=c2.goldfish.hevc.decoder}
+	at androidx.media3.transformer.DefaultCodec.createExportException(r8-map-id-13217facd9f26b6699d86c0041208e39512222f6f2c2c11c0365c84962ff7a07:6)
+	at androidx.media3.transformer.DefaultCodec.createExportException(r8-map-id-13217facd9f26b6699d86c0041208e39512222f6f2c2c11c0365c84962ff7a07:3)
+	at androidx.media3.transformer.DefaultCodec.maybeDequeueOutputBuffer(r8-map-id-13217facd9f26b6699d86c0041208e39512222f6f2c2c11c0365c84962ff7a07:229)
+	at androidx.media3.transformer.DefaultCodec.getOutputBufferInfo(r8-map-id-13217facd9f26b6699d86c0041208e39512222f6f2c2c11c0365c84962ff7a07:2)
+	at androidx.media3.transformer.ExoAssetLoaderVideoRenderer.feedConsumerFromDecoder(r8-map-id-13217facd9f26b6699d86c0041208e39512222f6f2c2c11c0365c84962ff7a07:21)
+	at androidx.media3.transformer.ExoAssetLoaderBaseRenderer.render(r8-map-id-13217facd9f26b6699d86c0041208e39512222f6f2c2c11c0365c84962ff7a07:29)
+	at androidx.media3.exoplayer.ExoPlayerImplInternal.doSomeWork(r8-map-id-13217facd9f26b6699d86c0041208e39512222f6f2c2c11c0365c84962ff7a07:105)
+	at androidx.media3.exoplayer.ExoPlayerImplInternal.handleMessage(r8-map-id-13217facd9f26b6699d86c0041208e39512222f6f2c2c11c0365c84962ff7a07:262)
+	at android.os.Handler.dispatchMessage(Handler.java:102)
+	at android.os.Looper.loopOnce(Looper.java:205)
+	at android.os.Looper.loop(Looper.java:294)
+	at android.os.HandlerThread.run(HandlerThread.java:67)
+Caused by: java.lang.IllegalStateException: Invalid to call at Released state; only valid in executing state
+
+	at android.media.MediaCodec.native_dequeueOutputBuffer(Native Method)
+	at android.media.MediaCodec.dequeueOutputBuffer(MediaCodec.java:3741)
+	at androidx.media3.transformer.DefaultCodec.maybeDequeueOutputBuffer(r8-map-id-13217facd9f26b6699d86c0041208e39512222f6f2c2c11c0365c84962ff7a07:23)
+	... 9 more
