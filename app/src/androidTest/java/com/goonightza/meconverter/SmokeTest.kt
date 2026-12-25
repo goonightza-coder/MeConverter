@@ -971,6 +971,8 @@ class SmokeTest {
                 waitFor(90) { Db.byUri(u.toString())?.status in listOf("done", "failed") }; st.add(Db.byUri(u.toString())?.status ?: "?"); if (k > 0) Thread.sleep(k * 60L) }
             check("a start in the moment the queue ends is not lost", st.size == 6 && st.all { it == "done" }, "$st")
         } catch (e: Throwable) { check("a start in the moment the queue ends", false, e.toString()) }
+        // (out of the way: the History steps below tap an entry that has to be on the screen)
+        Db.hide(Db.done().filter { d -> listOf("svc_edge", "svc_c1", "svc_c2").any { d.name.startsWith(it) } }.map { it.id })
         // storage almost full: waits, then carries on by itself when there is room again
         try { val (sid, su2) = fresh("c.mp4", "svc_space.mp4"); Db.delete(sid); Convert.testFree = 1000; Library.enqueueUri(ctx, su2, "v2;1101100;0;0;-1"); rule.runOnUiThread { ConvertService.start(ctx) }
             var w2 = 0; val seen = ArrayList<String>(); val s0 = Diag.get("queue.wait_space")
