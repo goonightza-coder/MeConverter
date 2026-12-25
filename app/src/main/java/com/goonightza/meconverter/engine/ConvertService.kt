@@ -311,7 +311,7 @@ class ConvertService : Service() {
                 now = appScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) { try { one(0, item) } catch (e: CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "one"); Db.requeueRunning() } finally { kotlinx.coroutines.currentCoroutineContext()[Job]?.let { files.remove(item.id, it) }; worked += System.currentTimeMillis() - t0 } }.also { files[item.id] = it; it.start() }
                 prepareNext()
             }
-            Prefs.putBool("queueActive", false); NewVideos.keepGoing(this); QueueLog.put("all done, ${Jobs.doneThisRun} made")
+            Prefs.putBool("queueActive", false); NewVideos.keepGoing(this); if (Jobs.totalThisRun > 0) QueueLog.put("all done, ${Jobs.doneThisRun} made")
             if (Jobs.doneThisRun > 0) notifyDone() else notifyTrashWaiting()
         } catch (e: CancellationException) { now?.cancel(); Db.requeueRunning(); throw e }
         catch (e: Throwable) { CrashLog.record(e, "queue"); now?.cancel(); Db.requeueRunning() }

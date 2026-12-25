@@ -73,7 +73,7 @@ object QueueLog {
     @Synchronized fun put(what: String, at: Long = System.currentTimeMillis()) { val l = Prefs.string("qlog", "").split("|").filter { it.isNotBlank() }
         // (the same thing again: only the first one is told)
         if (l.lastOrNull()?.substringAfter('~') == what) return
-        Prefs.putString("qlog", (l + "$at~$what").takeLast(14).joinToString("|")) }
+        Prefs.putString("qlog", (l + "$at~$what").takeLast(24).joinToString("|")) }
     fun last(): Pair<Long, String>? = Prefs.string("qlog", "").split("|").lastOrNull { '~' in it }?.let { (it.substringBefore('~').toLongOrNull() ?: 0L) to it.substringAfter('~') }
     fun report(): String = Prefs.string("qlog", "").split("|").filter { '~' in it }.joinToString(" · ") { "${time(it.substringBefore('~').toLongOrNull() ?: 0L)} ${it.substringAfter('~')}" }.ifEmpty { "nothing yet" }
     /** For the queue screen: why nothing is being made although files are waiting. "" = nothing to say. */

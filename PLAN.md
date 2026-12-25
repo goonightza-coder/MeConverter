@@ -615,3 +615,25 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - The report shows the learned factors in use ("~" = not learned yet, taken from neighbours).
 - Not known for certain: the exact order of events on the phone that led to it. All ways found to it are closed and tested.
 - Not tested on the phone yet: cancelling and starting quickly there; the three films of 3.33 made in one piece; a whole night.
+
+## 3.36
+- 3.35 on the OnePlus 10T, 40 films overnight: none failed, every part seen right; 22 originals gone for good (all measured), 5 in the
+  trash, 12 kept because a place read low. Measuring before the original goes took 47 s a film (13 runs), 12 % of the time.
+- Proof.kt decides about the original, part against part, before the parts are joined: beginning, middle and end, two places each,
+  measured beside the chip when the phone is not warm, or else after the last part. The finished film is measured only when it is not made
+  of parts (a minute at most).
+- A part that reads low is made again with more bits (twice at most), looked at and measured again. Good now = its original
+  may go, and two more parts are measured so that the film is not judged by the one put right. Better but not enough, or hardly more
+  bits came out = the original stays. The same with clearly more bits = the smaller old part stays and the original goes to the
+  trash, never for good: most likely the measuring is wrong there, but that is not certain. A short file: the same, as a whole.
+- Not measured or measured low: never deleted for good (unchanged since 3.34).
+- The first part alone no longer raises the whole film's bits (x1.30 on one film); a weak start is left out of the size and of the learning, and a
+  second part is measured even on a warm phone when the first was far off.
+- Cuts whose keyframe differs by up to eight bytes from Android's count are taken; farther apart, the picture's bytes decide (90 %
+  alike). "Could not be read" is no longer called "another picture". Looks that then say faulty = one piece next time.
+- The queue's log (started, waits for what, paused, stopped, closed, went on, done, with times and battery) in the report; the queue
+  screen says why it stands still.
+- A start in the very milliseconds the service ends is not lost.
+- The function that makes a film was too big for Android's limit: parts of it are functions of their own now.
+- Not tested on the phone yet: how long the measuring takes there now (hoped for: 15 s a film), how many originals are freed, the
+  films cut one byte apart.

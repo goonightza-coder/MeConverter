@@ -956,7 +956,7 @@ class SmokeTest {
         try { val (pid, pu) = fresh("md.mp4", "svc_pause.mp4"); Db.delete(pid); waitFor(60) { !Jobs.running }; Convert.testPieceDelayMs = 3_000; Library.enqueueUri(ctx, pu, "v2;1101100;0;0;0"); rule.runOnUiThread { ConvertService.start(ctx) }
             waitFor(60) { Jobs.running && Jobs.stage == Stage.ENCODE }; val p0 = Diag.get("queue.pause_over"); rule.runOnUiThread { ConvertService.start(ctx, "pause") }; Thread.sleep(3000); val held = Jobs.running && Prefs.paused; val qid = Db.byUri(pu.toString())!!.id
             rule.runOnUiThread { ConvertService.cancelFile(ctx, qid) }; val over = waitFor(45) { !Jobs.running }
-            check("paused and the last file cancelled: the service ends, nothing stays paused", held && over && !Prefs.paused && !Jobs.paused && Diag.get("queue.pause_over") == p0 + 1 && Db.get(qid) == null, "paused $held · ended $over · ${Prefs.paused}")
+            check("paused and the last file cancelled: the service ends, nothing stays paused", held && over && "paused by the user" in com.goonightza.meconverter.engine.QueueLog.report() && !Prefs.paused && !Jobs.paused && Diag.get("queue.pause_over") == p0 + 1 && Db.get(qid) == null, "paused $held · ended $over · ${Prefs.paused}")
         } catch (e: Throwable) { check("paused and the last file cancelled", false, e.toString()) } finally { Convert.testPieceDelayMs = 0; if (Jobs.paused) rule.runOnUiThread { ConvertService.start(ctx, "stop") } }
         // 3.35: started and cancelled again and again, at any moment: everything cancelled really ends, the last one is made and known
         try { front(); waitFor(60) { !Jobs.running }; val ff0 = Diag.get("encode.fail"); val sf0 = Diag.get("convert.safe_mode"); val dn0 = Diag.get("queue.done"); val oa0 = Diag.get("done.entry_again"); val before = Db.count("done"); Convert.testPieceDelayMs = 1_500
@@ -989,7 +989,7 @@ class SmokeTest {
                 if (k > 0) { val t0 = System.currentTimeMillis(); while (Jobs.running && System.currentTimeMillis() - t0 < 60_000) Thread.yield(); if (k % 2 == 0) Thread.sleep(k.toLong()) }
                 ConvertService.start(ctx); waitFor(60) { Db.byUri(u.toString())?.status in listOf("done", "failed") }; st.add(Db.byUri(u.toString())?.status ?: "?") }
             check("a start in the very moment the service ends is not lost", st.size == 7 && st.all { it == "done" }, "$st") } catch (e: Throwable) { check("a start in the very moment the service ends", false, e.toString()) }
-        run { val L = com.goonightza.meconverter.engine.QueueLog; val r = L.report(); val was = "started, " in r && "all done, " in r && "paused by the user" in r; L.put("stopped by the user"); val s1 = L.say(); L.put("started, 1 waiting"); val s2 = L.say()
+        run { val L = com.goonightza.meconverter.engine.QueueLog; val r = L.report(); val was = "started, " in r && "all done, " in r; L.put("stopped by the user"); val s1 = L.say(); L.put("started, 1 waiting"); val s2 = L.say()
             check("the queue's log: what happened and when, why it stands still", was && s1.isNotEmpty() && s2.isEmpty(), "$s1 · $r") }
         // (out of the way: the History steps below tap an entry that has to be on the screen)
         Db.hide(Db.done().filter { d -> listOf("svc_edge", "svc_c1", "svc_c2").any { d.name.startsWith(it) } }.map { it.id })
@@ -1182,7 +1182,7 @@ class SmokeTest {
         check("night: a file that stands still is left, the next one is made", sa?.status == "failed" && Db.byUri(bu.toString())?.status == "done" && File(Probe.read(ctx, au).path).exists(), "${sa?.status} ${sa?.reason} · ${Db.byUri(bu.toString())?.status}"); waitFor(60) { !Jobs.running }
         // short of room: the one that fits goes first, the big one waits for room and is made then
         val (cid, cu) = fresh("b.mp4", "night_big.mp4"); Db.delete(cid); val (did, du) = fresh("q3.mp4", "night_small.mp4"); Db.delete(did); Library.enqueueUri(ctx, cu, "v2;1101100;0;0;0", prio = 50); Library.enqueueUri(ctx, du, "v2;1101100;0;0;0", prio = 1)
-        val sm0 = Diag.get("space.smaller_first"); val big = Db.byUri(cu.toString())!!; val small = Db.byUri(du.toString())!!; Convert.testFree = 200_000_000L + (small.size - small.estSave) * 3 + 60_000; rule.runOnUiThread { ConvertService.start(ctx) }
+        val sm0 = Diag.get("space.smaller_first"); val big = Db.byUri(cu.toString())!!; val small = Db.byUri(du.toString())!!; Convert.testFree = 200_000_000L + maxOf(small.size - small.estSave, small.size / 10) * 3 + 60_000; rule.runOnUiThread { ConvertService.start(ctx) }
         waitFor(180) { Db.byUri(du.toString())?.status in listOf("done", "failed") }; val stB = Db.byUri(cu.toString())?.status; val stS = Db.byUri(du.toString())?.status; Convert.testFree = null; waitFor(200) { Db.byUri(cu.toString())?.status in listOf("done", "failed") }
         check("night: short of room, the file that fits goes first", stS == "done" && stB in listOf("queued", "running") && Diag.get("space.smaller_first") == sm0 + 1 && Db.byUri(cu.toString())?.status == "done", "small $stS while big $stB · ${Diag.get("space.smaller_first") - sm0} · then ${Db.byUri(cu.toString())?.status} ${Db.byUri(cu.toString())?.reason} · est ${big.size - big.estSave} ${small.size - small.estSave}")
         waitFor(60) { !Jobs.running }
