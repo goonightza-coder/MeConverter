@@ -1,0 +1,3 @@
+x86_64,arm64-v8a
+libndk_translation.so
+ndk_translation_program_runner_binfmt_misc_arm64

@@ -1,0 +1,78 @@
+device sdk_gphone64_x86_64 API 34 abis x86_64, arm64-v8a
+PASS ffmpeg file present · /data/app/~~YRUs9HEiMDbUUR-XyB_pVw==/com.goonightza.meconverter-JjxOKr0PLnxpY7lJ1Vjt6A==/lib/arm64/libffmpeg.so
+PASS ffmpeg runs · code 0 · ffmpeg version n7.1.1 Copyright (c) 2000-2025 the FFmpeg developers
+has libopus = true
+has libvmaf = true
+has libdav1d = true
+has libsvtav1 = false
+PASS has libvmaf + libopus
+encoders: AV1 c2.android.av1.encoder 1920x1920 · H.264 c2.android.avc.encoder 2048x2048 · video/3gpp c2.android.h263.encoder 176x144 · HEVC c2.android.hevc.encoder 512x512 · video/mp4v-es c2.android.mpeg4.encoder 176x144 · video/x-vnd.on2.vp8 c2.android.vp8.encoder 2048x2048 · video/x-vnd.on2.vp9 c2.android.vp9.encoder 2048x2048
+best: HEVC
+PASS a video encoder exists
+sections: [match]
+PASS times: plain: right as it is made · Android's pieces [0, 6000, 11000, 16000], their keyframes by the file's own time [0, 6000, 11000, 16000] · edits 1 · clock 0  · rejoined  · new file off by [0, 0, 0, 0, 0] ms, sound 2s -10 ms · 10s -10 ms · 11s -10 ms · done · AI 
+PASS times: plain: right at the end, sound too · [0, 0, 0, 0, 0] 2s -10 ms · 10s -10 ms · 11s -10 ms vmaf 87.532795 1s 95.7 · 3s 90.1 · 6s 95.3 · 8s 93.0 · 11s 94.0 · 13s 87.5 · 16s 92.1 · 17s 97.3
+PASS times: picture 0.2 s after the sound: right as it is made · Android's pieces [0, 5200, 10200, 15200], their keyframes by the file's own time [200, 5200, 10200, 15200] · edits 1 · clock 1 first picture at 200 ms · Android reads 0 to 0 ms later than the file's own time · rejoined  · new file off by [0, 0, 0, 0, 0] ms, sound 2s -10 ms · 10s -10 ms · 11s -10 ms · done · AI The original's times were uneven · put in step
+PASS times: picture 0.2 s after the sound: right at the end, sound too · [0, 0, 0, 0, 0] 2s -10 ms · 10s -10 ms · 11s -10 ms vmaf -2.0 1s 95.7 · 3s 90.1 · 6s 95.3 · 8s 93.0 · 11s 94.0 · 13s 87.5 · 16s 92.1 · 17s 97.3
+PASS times: sound 0.3 s after the picture: right as it is made · Android's pieces [0, 6000, 11000, 16000], their keyframes by the file's own time [0, 6000, 11000, 16000] · edits 1 · clock 0  · rejoined  · new file off by [0, 0, 0, 0, 0] ms, sound 2s -10 ms · 10s -10 ms · 11s -10 ms · done · AI 
+PASS times: sound 0.3 s after the picture: right at the end, sound too · [0, 0, 0, 0, 0] 2s -10 ms · 10s -10 ms · 11s -10 ms vmaf -2.0 1s 95.7 · 3s 90.1 · 6s 95.3 · 8s 93.0 · 11s 94.0 · 13s 87.5 · 16s 92.1 · 17s 97.3
+times: edits Android does not follow: Android's pieces [0], their keyframes by the file's own time [0] · edits 2 · clock 0  · rejoined  · new file off by [0, -67, -67, -67, -67] ms, sound 2s -10 ms · 10s -10 ms · 11s -10 ms · done · AI 
+its keyframes: [0, 10]
+PASS times: edits Android does not follow: right at the end, sound too · [0, -67, -67, -67, -67] 2s -10 ms · 10s -10 ms · 11s -10 ms vmaf -2.0 1s 95.7 · 3s 90.1 · 6s 95.3 · 8s 93.0 · 11s 94.0 · 13s 87.5 · 16s 92.1 · 17s 97.3
+times: a part left out in the middle: Android's pieces [0, 6000, 11000, 16000], their keyframes by the file's own time [0, 6000, 11000, 16000] · edits 2 · clock 0  · rejoined  · new file off by [0, 0, 0, 0, null] ms, sound 2s -10 ms · 10s -10 ms · 11s -10 ms · done · AI Original was trimmed by an app · made in one pass to keep it in step
+its keyframes: [0, 10]
+PASS times: a part left out in the middle: in step, or said so · done [0, 0, 0, 0, null] · Original was trimmed by an app · made in one pass to keep it in step
+PASS every piece is looked at while converting, none made again · looks 4 of 4 parts · pictures 5 s, sizes 7 s of 33 s converting (4 parts) | pictures 1 s, sizes 0 s of 22 s converting (1 parts) | pictures 1 s, sizes 0 s of 23 s converting (1 parts) · before joining 0
+PASS a broken piece is made again before joining · made again 0 · part 3 (each): app in front, heat 0, 2 at once · AI Repaired 1 faulty parts (minute 0)
+PASS sizes are learned while converting · measured 3 · part 1: VMAF 95.8 (lowest 95.8) asks x0.85 -> rest unchanged (1 of 3) | part 1: VMAF 95.8 (lowest 95.8) asks x0.85 -> rest unchanged (1 of 3) | part 1: VMAF 100.0 (lowest 100.0) asks x0.85 -> rest unchanged (1 of 3) | part 4: VMAF 100.0 (lowest 100.0) asks x0.85 -> rest unchanged (2 of 3) | part 7:  · 112 kbps 2 MB VMAF 100.0 / 100.0 (target 92) · vmaf 100.0 · pictures 30 s, sizes 19 s of 69 s converting (17 parts) | pictures 6 s, sizes 8 s of 34 s converting (4 parts) | pictures 5 s, sizes 7 s of 33 s converting (4 parts)
+PASS always a frame off: made again once, not piece after piece · made again 1 · done · part 2: test
+PASS a frame off and put right by making it again: the other one too · at once 1 · later 1 · done
+PASS a size that differs by a byte: the picture decides, made in pieces · 5 MB, piece 4 at 16000 ms: FFmpeg's frame 24443 bytes, Android's 24443 bytes: the same picture | 5 MB, piece 3 at 11000 ms: FFmpeg's frame 27096 bytes, Android's 27096 bytes: the same picture | 5 MB, piece 2 at 6000 ms: FFmpeg's frame 15496 bytes, Android's 15496 bytes: the same picture | 5 MB, piece 2 at 6000 ms: FFmpeg's frame 17258 bytes, Android's 15496 bytes: another picture · 180p→180p 20s video in 29.6s = 0.7x (encode 25.0s, waited sound 0.0s, analysis 1.1s, 4 parts) · 5.1→2.6 MB, 1019 kbps (asked 152) · source H.264 30 fps 1927 kbps · 2 at once · pieces 0.4x–0.5x · heat 0→0, highest 0
+PASS the picture in a frame's bytes
+PASS the work folder deleted in the middle: made again, same settings, all seen · again 1 · safe 0 · done  · 4 of 4 parts seen right
+PASS a size that differs by thousands of bytes: the picture's bytes decide · 5 MB, piece 4 at 16000 ms: FFmpeg's frame 24443 bytes, Android's 24443 bytes: the same picture
+PASS which cuts count as the same keyframe
+PASS what a part made again says
+PASS which parts are measured · [1, 4]
+PASS a weak start does not speak for the whole film · Score(min=65.0, mean=96.0, learn=96.0, low=95.0, places=[(0, 65.0), (60000, 95.0), (90000, 97.0)], offs={})
+PASS a film of two and a half hours is looked at to its end · 76 places, last 9013 s · [60000, 180000, 297000]
+PASS made in one piece: every place looked at and decoded · 5 places, the last at 18 s of 20 s · 1 of 1 parts seen right
+PASS wrong pictures late in a film in one piece are found · good 99.0 · bad 5.910802 faulty at 14 s of 20 s
+PASS a learned factor far off its neighbours starts again, once · talk=~0.59/0.51/~0.59/~0.59 screen=~0.30/~0.38/~0.38/~0.38 general=0.24/0.18/~0.21/~0.21 action=~0.30/~0.38/~0.38/~0.38 · n 0 k 0.5864999999999999 others kept true · then 3 · talk_480 1.20 was 3.0 times its neighbours: starts again from 0.59
+PASS sound off: made again before saving · 2s -410 ms · 10s -410 ms · 11s -410 ms -> 2s -10 ms · 10s -10 ms · 11s -10 ms · AI Sound put right
+PASS colours off: tried once more, then not saved · failed The new file's colours were off · original kept · 4 of 4 pictures
+PASS length wrong: made again in safe mode, nothing bad saved · done  · length (test)
+PASS shape wrong: made again in safe mode, nothing bad saved · done  · shape (test)
+PASS a part out of time is made again at once · done · part 2: test
+PASS held-back original: the right way of reading is learned (read twice at most twice) · read again 0
+PASS held-back original (chip drops 0 ms): in step, nothing good made again · [0, 0, 0, 0, 0] · looks 4, faulty 0, made again 0 · first picture at 0 ms · Android reads -167 to -167 ms later than the file's own time · first part 0 ms, others [0, 0, 0] ms · part 2: test · the button: true vmaf 87.593596 1s 95.6 · 3s 90.1 · 6s 95.3 · 8s 92.9 · 11s 94.1 · 13s 87.6 · 16s 91.9 · 17s 97.2  · 42404 ms · AI 
+PASS held-back original: the right way of reading is learned (read twice at most twice) · read again 0
+PASS held-back original (chip drops 167 ms): in step, nothing good made again · [0, 0, 0, 0, 0] · looks 4, faulty 0, made again 0 · first picture at 0 ms · Android reads -167 to -167 ms later than the file's own time · first part 0 ms, others [133, 133, 133] ms · part 2: 146 of 150 frames · the button: true vmaf 87.769275 1s 95.6 · 3s 90.1 · 6s 95.3 · 8s 93.1 · 11s 94.0 · 13s 87.8 · 16s 92.0 · 17s 97.2  · 44880 ms · AI The original's times were uneven · put in step
+PASS a check that is wrong is not believed twice · made again 1 · part 2 made again reads the same (38.3 dB) · 4 of 4 looks said faulty · counted against the phone 0 · AI The checks while converting could not be trusted, so nothing more was made again, and the original is kept
+PASS looks just after keyframes: every piece seen right, none made again · same true · faulty 0 · warn false · done  · at keys 2 · 2 of 2 parts seen right · 
+PASS two at once: the checks before every piece · 11 checks for 9 parts · 21
+PASS hot all through: one piece at a time to the end, the file right · paused 1 · two while hot 0 · 9 of 9 parts seen right
+PASS very hot: the looks rest until it cools, every piece still seen · rested 1 · 9 of 9 parts seen right
+PASS analysis keeps to its time limit when opening the file hangs · 4261 ms · screen
+PASS held-back original in long pieces: every piece seen right at the first reading, none made again (3.32's place read wrong) · 3.32's place read again 2 times, now 0 · faulty 0 · 2 of 2 parts seen right ·  · sure reads 1
+PASS looks: another picture is faulty, an unreadable original only unsure · bad false best 5684, 0 of 70 pictures found · none true/false · self 99.0
+PASS black bars: cut when black all through, kept where subtitles show · plain Crop(x=0, y=48, w=640, h=264) -> Crop(x=0, y=48, w=640, h=264) · with subtitles Crop(x=0, y=48, w=640, h=264) -> Crop(x=0, y=48, w=640, h=296) · bars of 640x360: asked 640x264+0+48, all 20 keyframes leave 640x296+0+48 ·   crop.check 531 (n=2)
+PASS black bars: not checked in time = nothing cut
+PASS a file without its bars: right shape, measured right · 512x210 · vmaf 95.345642 1s 95.8 · 3s 95.5 · 6s 96.5 · 8s 95.5 · 11s 95.4 · 13s 95.5 · 16s 95.3 · 17s 95.8  · content://media/external_primary/video/media/1000000550
+PASS pixels that are not square: the right shape, every piece seen right · original 524x288 (360x288, 1.4545455) · new 498x274 1.0 · 4 of 4 parts seen right · vmaf 98.021528 
+PASS a fault after joining: made again, and every new piece looked at again · again 1 · 4 of 4 parts seen right
+PASS a short clip far below its target is made once more and learned from · again 1 · screen 360p k 0.34: 99.1 (lowest 99.1), target 92, made again · talk=~0.55/~0.60/~0.60/~0.60 screen=0.44/~0.51/~0.51/~0.51 general=~0.55/~0.60/~0.60/~0.60 action=~0.55/~0.60/~0.60/~0.60 · vmaf 99.120236
+PASS two sound tracks: the original stays, and why is told · the original has subtitles or more than one sound track
+PASS stopped in the last moment: the finished file is known · cancelled true · done · true · content://media/external_primary/video/media/1000000623
+PASS half saved by a kill: taken away; a known file stays · gone true
+PASS switched off once: another chance after days, back when it works · true false true false false true
+PASS a kind not learned yet starts from what others needed · general 720 0.18 · action 720 0.22500000000000003 · general 1080 0.207
+PASS report: no part of a file's name · x: <file>: open failed
+'<file>' <file>
+PASS a warm battery counts as heat, and rests until it is cooler · 0 2 3 3 2
+PASS a check that went quiet looks again after 25 files
+PASS hot for long: two at once come back
+PASS measuring stops when asked · running true · vmaf -2.0
+PASS wrong scores and warnings of earlier versions are taken back · -2.0 
+extras: pictures 5 s, sizes 7 s of 30 s converting (4 parts) | pictures 5 s, sizes 0 s of 27 s converting (4 parts) | pictures 1 s, sizes 0 s of 8 s converting (1 parts)
+RESULT full ALL PASS
