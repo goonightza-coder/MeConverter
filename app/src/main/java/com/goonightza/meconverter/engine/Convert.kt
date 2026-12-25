@@ -1023,6 +1023,8 @@ object Convert {
             if (!okAll) { aud.cancel(); return@coroutineScope false }
             if (lateGood.get()) lateWait.filter { it < n && it !in lateTried }.let { if (it.isNotEmpty()) { Diag.count("time.others_again", it.size); suspect.addAll(it) } }
             // faulty pieces made again (twice at most), then the whole picture with Media3's own settings, then given up
+            // (each part of this work in a function of its own: all in one was too big for Android)
+            suspend fun repair(): Boolean {
             run { var fixes = 0; var viaMedia3 = false
                 while (true) {
                     // looks still under way may find more, and those look at their neighbours
@@ -1061,7 +1063,7 @@ object Convert {
                     Diag.note("piece.bad", "parts ${bp.joinToString(",") { "${it + 1}" }} · ${if (way.tuned) "own" else "Media3"} settings · try ${fixes + 1} · ${badLog.joinToString(", ")} ${bp.mapNotNull { k -> lookV[k]?.let { "%.1f dB".format(Locale.US, it) } }.joinToString(" ")} $lastFault | ${Diag.noteOf("piece.bad")}".take(600))
                     suspect.clear(); bp.forEach { pieceChecks.remove(it); seenOk.remove(it); measured.remove(it); looked.remove(it); pstat.remove(it); spans.remove(it) }
                     if (fixes >= 2) {
-                        if (!way.tuned) { Diag.count("check.failed"); aud.cancel(); return@coroutineScope false }
+                        if (!way.tuned) { Diag.count("check.failed"); aud.cancel(); return false }
                         Diag.count("piece.redo_media3"); viaMedia3 = true; fixes = 0
                         ai.add(t("ชิปทำภาพเสียซ้ำ · บีบใหม่ด้วยค่ามาตรฐาน", "The chip kept making faulty parts · made again with standard settings"))
                         way = way.copy(tuned = false); pieceChecks.clear(); seenOk.clear(); measured.clear(); looked.clear(); pstat.clear(); spans.clear()
@@ -1069,9 +1071,12 @@ object Convert {
                         j = j.copy(plan = Planner.enc(plan) + "|" + way.enc(), done = emptySet(), pct = 0f); Db.saveJob(j)
                     } else { bp.forEach { File(dir, pieceName(it)).delete() }; j = j.copy(done = j.done - bp); Db.saveJob(j) }
                     fixes++
-                    if (!encodeAll()) { aud.cancel(); return@coroutineScope false }
+                    if (!encodeAll()) { aud.cancel(); return false }
                 }
             }
+                return true
+            }
+            if (!repair()) return@coroutineScope false
             // (3.29: pictures that cannot be compared, HDR or no path to the original, are not "seen": such an original is kept)
             fun settle() { val unseen = (0 until n).count { it !in seenOk }; allSeen = canLook && !doubt.get() && unseen == 0
                 whyKept = when { allSeen -> ""; plan.hdr != "" -> "hdr"; !canLook -> "path"; doubt.get() -> "doubt"; else -> "pics" }
@@ -1212,6 +1217,7 @@ object Convert {
             onStage(Stage.VERIFY, 0f, t("รวมไฟล์", "Joining"))
             // 3.27: such an original: where do the pieces belong? Three of them (and the first) are found in the original by
             // their pictures; they are moved only by what all of them show
+            suspend fun belongings() {
             if (srcReadable && plan.hdr == "" && uneven && n > 1 && !testNoProve) try {
                 suspend fun belongs(k: Int): Long? { val l = len(k) / 1000
                     for (f in listOf(0.5, 0.3, 0.75)) { val rel = (l * f).toLong(); if (rel + 1400 > l) continue
@@ -1223,6 +1229,8 @@ object Convert {
                 if (first != null && kotlin.math.abs(first) >= 20) lead2 = first * 1000
                 if (late != 0L || lead2 != 0L) { Diag.count("prove.moved"); ai.add(t("เวลาในต้นฉบับไม่ตรง · จัดภาพให้ตรงแล้ว", "The original's times were uneven · put in step")) }
             } catch (e: CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "prove") }
+            }
+            belongings()
             val place = if (late == 0L) b else b.mapIndexed { i, v -> if (i == 0) 0L else v + late }
             if (!join(ctx, dir, n, place, a, way, uri, out, lead = lead2)) return@coroutineScope false
             // 3.26: an original with edits of its own, or a file made in one pass: is it in step? (two short looks) Joined
@@ -1285,6 +1293,7 @@ object Convert {
             // 3.33: a short file has fewer than three pieces to learn from, so its kind was never learned and never put right
             // (since 3.28). Three places of the first files of a kind and size are measured here (a few seconds), then one file in
             // eight; one that came out far below its target is made once more with what it needs, the original waits for that
+            suspend fun lookAtShort(): Boolean {
             if (target == 0L && plan.hdr == "" && plan.denoise == 0f && srcReadable && !uneven && !onePass && measured.size < 3 && pf.all { it == null } && !pvRan && shortScore == null && !hot() && Learn.askShort(plan.kind, minOf(plan.w, plan.h))) try {
                 val d = info.durMs; val at = if (d < 8_000) listOf(0L to (d - 200).coerceIn(500, 4_000)) else (0 until 3).map { k -> (d * (2 * k + 1) / 6 - 1_000).coerceIn(0, d - 2_300) to 2_000L }
                 var go = 0
@@ -1300,12 +1309,15 @@ object Convert {
                     val most = (info.vBitrate * 0.85 / 1000).toInt().coerceAtLeast(60); val f = Math.pow(2.0, miss / 5).coerceIn(1.2, 2.2)
                     if (go == 0 && miss > 5 && j.crfs.any { it < most * 0.95 }) { go++; shortScore = null; Diag.count("short.made_again"); ai.add(t("ชัดน้อยกว่าที่ตั้งไว้มาก · บีบใหม่ให้ชัดขึ้น", "Well below the quality asked · made again with more bits"))
                         j = j.copy(crfs = j.crfs.map { (it * f).toInt().coerceAtMost(most) }); onStage(Stage.ENCODE, 0f, t("บีบใหม่ให้ชัดขึ้น", "Making it again, clearer"))
-                        if (!wholeAgain() || !join(ctx, dir, n, place, a, way, uri, out, lead = lead2)) return@coroutineScope false
+                        if (!wholeAgain() || !join(ctx, dir, n, place, a, way, uri, out, lead = lead2)) return false
                         continue }
                     break
                 }
                 kRatio = (0 until n).sumOf { len(it).toDouble() * j.crfs.getOrElse(it) { j.crf0 } } / (0 until n).sumOf { len(it).toDouble() * kb0.getOrElse(it) { j.crf0 } }.coerceAtLeast(1.0)
             } catch (e: CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "short") }
+                return true
+            }
+            if (!lookAtShort()) return@coroutineScope false
             // 3.28: the sound against the original's before saving (three places, a second or two); wrong: made once more
             if (a != null && srcReadable && info.aMime != null) try { val ts = System.currentTimeMillis()
                 fun off(l: Sound.Look?) = l != null && l.wrong * 2 > l.places
@@ -1320,6 +1332,7 @@ object Convert {
             // the first quarter of an hour of a film was measured, and a film in one piece, most short ones and anything made while the
             // phone was hot not at all; the original went all the same. Not measured = the trash, not for good
             // 3.36: only for what is not made of pieces (or was made again as a whole just now); a minute at most
+            suspend fun proveWhole() {
             if (!pvRan && over.dest() == Dest.REPLACE_DELETE && item.mediaId > 0 && allSeen && !soundOff && plan.hdr == "" && srcReadable) try {
                 restWhileVeryHot("proof"); onStage(Stage.VERIFY, 0.4f, t("วัดความชัดก่อนลบต้นฉบับ", "Measuring before the original goes")); val tp = System.currentTimeMillis()
                 val d = if (cutOut > 0) cutOut / 1000 else info.durMs
@@ -1353,6 +1366,8 @@ object Convert {
                 // a film that had no measured pieces is learned from here (only when nothing had to be put in step first)
                 else if (target == 0L && measured.size < 3 && shortScore == null && plan.denoise == 0f && pf.all { it == null } && first != null && first.offs.isEmpty()) shortScore = first
             } catch (e: CancellationException) { throw e } catch (e: Throwable) { CrashLog.record(e, "proof") }
+            }
+            proveWhole()
             true
         }
         if (!r && colourOff) return Outcome("failed", t("สีของไฟล์ใหม่ไม่ตรงต้นฉบับ · เก็บต้นฉบับไว้", "The new file's colours were off · original kept"), again = !safe)
