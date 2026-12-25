@@ -97,8 +97,17 @@ object Originals {
     /** Originals about to go: one whose new file is not there any more stays. Asked right before every removal. */
     fun sure(ctx: Context, l: List<Item>): List<Item> = l.filter { i -> newThere(ctx, i).also { ok -> if (!ok) { Db.save((Db.get(i.id) ?: i).copy(origTrashed = 0)); Diag.count("original.kept_no_new") } } }
 
-    /** 2 = to the trash, 3 = delete for good and let the new file take its place (setting). */
-    fun mark(it: Item) { if (wanted(it)) Db.save(it.copy(origTrashed = if (Over.dec(it.over).dest() == Dest.REPLACE_DELETE) 3 else 2)) }
+    /** 3.34: this file's picture was measured from its beginning to its end before it was saved (Convert). */
+    fun proven(it: Item) = it.vmaf > 0 && com.goonightza.meconverter.core.Prefs.bool("proof_${it.id}", false)
+    /**
+     * 2 = to the trash, 3 = delete for good and let the new file take its place (setting). 3.34: nothing goes for good unless
+     * the new file was measured all along it; such an original goes to the trash instead, where it can be had back.
+     */
+    fun mark(it: Item) { if (!wanted(it)) return; val good = Over.dec(it.over).dest() == Dest.REPLACE_DELETE
+        if (good && !proven(it)) { Diag.count("replace.to_trash"); Jobs.binnedThisRun++ }
+        Db.save(it.copy(origTrashed = if (good && proven(it)) 3 else 2)) }
+    /** Originals already waiting to go for good without that measuring (made by 3.33 and before): to the trash instead. */
+    fun safer() { for (it in Db.replacePending()) if (!proven(it)) { Db.save(it.copy(origTrashed = 2)); Diag.count("replace.to_trash") } }
 
     /** True when the video no longer exists at all (deleted, not in the trash). */
     fun isGone(ctx: Context, uri: Uri): Boolean = try {
@@ -182,7 +191,7 @@ object Originals {
         if (Build.VERSION.SDK_INT < 30) return
         // delete for good (replace setting). Files this app may delete itself go now; for the others Android needs
         // its request started from the open app (no dialog with Media management), like the trash.
-        val del = sure(ctx, Db.replacePending())
+        safer(); val del = sure(ctx, Db.replacePending())
         if (del.isNotEmpty()) {
             for (it in del) try { if (ctx.contentResolver.delete(Uri.parse(it.uri), null, null) > 0) Diag.count("delete.direct") } catch (_: SecurityException) { Diag.count("delete.needs_app") } catch (e: Throwable) { CrashLog.record(e, "delete.direct") }
             refresh(ctx)

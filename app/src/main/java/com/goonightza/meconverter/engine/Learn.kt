@@ -31,6 +31,23 @@ object Learn {
         val any = KINDS.flatMap { kd -> order.filter { known(kd, it) }.map { raw(kd, it) } }; if (any.isNotEmpty()) return (mean(any) * 1.35).coerceIn(0.15, 1.0)
         return 1.0
     }
+    /**
+     * 3.34: a factor far above what everything around it needs (the same kind at other sizes, other kinds at this size;
+     * compared by the bits a pixel gets, 2.5 times) is most likely an accident of its first files: 1.20 for talking films
+     * at 480p on the OnePlus 10T beside 0.24 for ordinary ones, and those films came out too big. It is forgotten ONCE and
+     * learned anew; learned as high again, it was right and stays.
+     */
+    fun doubtOdd() { val sizes = listOf("480", "720", "1080", "big"); fun need(kd: String, c: String) = raw(kd, c) * Planner.baseBpp(kd)
+        repeat(4) {
+            val odd = KINDS.flatMap { kd -> sizes.map { kd to it } }.filter { (kd, c) -> known(kd, c) && !Prefs.bool("kodd_${kd}_$c", false) }.mapNotNull { (kd, c) ->
+                val near = KINDS.filter { it != kd && known(it, c) }.map { need(it, c) } + sizes.filter { it != c && known(kd, it) }.map { need(kd, it) }
+                if (near.size < 2) null else Triple(kd, c, need(kd, c) / Math.exp(near.sumOf { kotlin.math.ln(it) } / near.size)) }.maxByOrNull { it.third } ?: return
+            if (odd.third <= 2.5) return
+            val key = "${odd.first}_${odd.second}"; val was = raw(odd.first, odd.second)
+            Prefs.putBool("kodd_$key", true); Prefs.putInt("k3n_$key", 0); Prefs.putInt("kask_$key", 0)
+            Diag.count("learn.doubted"); Diag.note("learn.doubted", String.format(Locale.US, "%s %.2f was %.1f times its neighbours: starts again from %.2f", key, was, odd.third, k(odd.first, if (odd.second == "big") 2160 else odd.second.toInt())))
+        } }
+
     /** Emulator test only: short files are not measured. */
     @Volatile var testNoShort = false
     private val KINDS = listOf("talk", "screen", "general", "action")

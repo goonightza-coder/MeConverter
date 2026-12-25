@@ -77,6 +77,8 @@ object Jobs {
     var savedThisRun by mutableLongStateOf(0L)
     /** 3.33, for the notice in the morning: files that failed, and files whose original was kept although it was to go. */
     @Volatile var failedThisRun = 0; @Volatile var keptThisRun = 0
+    /** 3.34: originals set to go for good that went to the trash instead (their new file could not be measured). */
+    @Volatile var binnedThisRun = 0
     /** Bumped whenever a file finishes, so lists re-read the database. */
     var tick by mutableIntStateOf(0)
 }
@@ -163,9 +165,12 @@ class ConvertService : Service() {
 
     /** Waits while paused, while free space is short, for the charger (setting), while the battery is low and while the phone is hot. */
     private suspend fun gate(need: Long) {
-        var counted = ""; val since = System.currentTimeMillis(); var frozen = false
+        var counted = ""; val since = System.currentTimeMillis(); var frozen = false; var asleep = 0
         try { while (true) {
             fgsTick()
+            // 3.34: paused, and then the last waiting file was cancelled: there is nothing to be paused for. The service stayed
+            // behind with its notice for hours, using up Android's daily time for background work
+            if (Jobs.paused && asleep++ % 6 == 0 && Db.queued().isEmpty()) { setPaused(false); Ff.thaw(); Jobs.waiting = ""; Diag.count("queue.pause_over"); return }
             if (Jobs.paused) { Jobs.waiting = ""; lastMove = System.currentTimeMillis(); delay(500); continue }
             val low = Prefs.batLow
             val why = when {
@@ -218,7 +223,8 @@ class ConvertService : Service() {
             finally { Jobs.finishing = false }
         // too big for the room that is left while another one fits: that one first
         if (o.status == "defer") { val low = Db.queued().minOfOrNull { it.prio } ?: 0L; Db.save((Db.get(item.id) ?: item).copy(status = "queued", prio = low - 1)); Jobs.tick++; sl.clear(); return }
-        val wall = System.currentTimeMillis() - t0
+        // (3.34: without the time it was paused or waited for room or the charger: the app's estimates went by that too)
+        val wall = (System.currentTimeMillis() - t0 - Convert.heldMs()).coerceAtLeast(1)
         val done = saved ?: entry(o).also { Db.save(it) }
         if (o.status == "done") {
             Jobs.savedThisRun += item.size - o.outSize
@@ -253,7 +259,7 @@ class ConvertService : Service() {
         kotlinx.coroutines.withTimeoutOrNull(60_000) { com.goonightza.meconverter.core.App.ready.await() }
         // 3.32: measuring a file's quality (History) stops when converting starts: both on the CPU made the phone hot
         if (Jobs.qaId != 0L) { Quality.stopMeasuring(); Diag.count("measure.stopped_by_queue") }
-        Jobs.running = true; Jobs.doneThisRun = 0; Jobs.savedThisRun = 0; Jobs.failedThisRun = 0; Jobs.keptThisRun = 0; Jobs.totalThisRun = Db.queued().size; stepped.clear()
+        Jobs.running = true; Jobs.doneThisRun = 0; Jobs.savedThisRun = 0; Jobs.failedThisRun = 0; Jobs.keptThisRun = 0; Jobs.binnedThisRun = 0; Jobs.totalThisRun = Db.queued().size; stepped.clear()
         // still true after the app was killed mid-run (phone maker's battery saver): the app then carries on by itself, when
         // opened or a little later (keepGoing)
         Prefs.putBool("queueActive", true); NewVideos.keepGoing(this)
@@ -294,7 +300,7 @@ class ConvertService : Service() {
                 prepareNext()
             }
             Prefs.putBool("queueActive", false); NewVideos.keepGoing(this)
-            notifyDone()
+            if (Jobs.doneThisRun > 0) notifyDone() else notifyTrashWaiting()
         } catch (e: CancellationException) { now?.cancel(); Db.requeueRunning(); throw e }
         catch (e: Throwable) { CrashLog.record(e, "queue"); now?.cancel(); Db.requeueRunning() }
         finally {
@@ -359,6 +365,7 @@ class ConvertService : Service() {
         val n = Notification.Builder(this, "convert").setSmallIcon(R.drawable.ic_notif).setContentTitle(t("บีบเสร็จแล้ว", "All done"))
             .setContentText(listOfNotNull(t("${Jobs.doneThisRun} ไฟล์ · เล็กลง ", "${Jobs.doneThisRun} files · smaller by ") + mb(Jobs.savedThisRun),
                 if (Jobs.keptThisRun > 0) t("เก็บต้นฉบับไว้ ${Jobs.keptThisRun} ไฟล์ (ตรวจไม่ครบ)", "${Jobs.keptThisRun} originals kept (not fully checked)") else null,
+                if (Jobs.binnedThisRun > 0) t("ต้นฉบับ ${Jobs.binnedThisRun} ไฟล์ไปถังขยะแทนการลบถาวร (วัดความชัดไม่ได้)", "${Jobs.binnedThisRun} originals in the trash instead of deleted (quality not measured)") else null,
                 if (Jobs.failedThisRun > 0) t("ไม่สำเร็จ ${Jobs.failedThisRun}", "${Jobs.failedThisRun} failed") else null).joinToString(" · ")).setAutoCancel(true)
             .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)).build()
         nm.notify(2, n)

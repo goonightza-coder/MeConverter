@@ -318,6 +318,9 @@ class App : Application() {
             // a new process means no converter is running: a file left "running" by a killed run waits in the queue again
             Diag.readExitReasons(this@App)
             Db.requeueRunning()
+            // 3.34: a pause with nothing left to pause (its last file was cancelled) kept new videos from being converted by themselves
+            if (Prefs.paused && Db.queued().isEmpty()) { Prefs.set("paused", false); com.goonightza.meconverter.engine.Jobs.paused = false; Diag.count("queue.pause_over") }
+            com.goonightza.meconverter.engine.Learn.doubtOdd()
             // 3.33: a new file that was being saved when the app ended, and is in no entry: taken out again (it is made anew)
             com.goonightza.meconverter.engine.Convert.dropHalfSaved(this@App)
             // temporary files from a run that was killed: hidden names in the cache, never the user's videos

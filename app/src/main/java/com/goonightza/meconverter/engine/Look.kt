@@ -35,6 +35,23 @@ object Look {
         return best
     }
 
+    /** A film made in one piece is looked at this often (shorter in the emulator test). */
+    @Volatile var everyMs = 120_000L
+    /**
+     * 3.34: the moments of a film in one piece that are looked at: one every two minutes and one just before its end. There
+     * was a limit of sixty, so nothing after the second hour was seen, and the original could go all the same.
+     */
+    fun places(lenMs: Long, every: Long = everyMs): List<Long> { val top = (lenMs - 1_500).coerceAtLeast(0)
+        val l = (0 until (lenMs / every)).map { (it * every + every / 2).coerceAtMost(top) }; val end = (lenMs - 3_000).coerceIn(0, top)
+        return (if (l.isEmpty() || end - l.last() > every / 8) l + end else l).distinct() }
+    /** The whole of such a film; the first faulty place ends it. [each] hears of every place. */
+    suspend fun through(src: String, piece: File, p: Plan, startMs: Long, lenMs: Long, memo: Convert.ReadMemo? = null, shifty: Boolean = false, each: (Seen) -> Unit = {}): Seen {
+        var v = 99.0; var sure = true; val l = places(lenMs); var n = 0
+        for (rel in l) { Convert.restWhileVeryHot("look"); val x = at(src, piece, p, startMs, lenMs, rel, memo, shifty); n++; each(x); v = minOf(v, x.v); if (!x.sure) sure = false
+            if (!x.ok) { com.goonightza.meconverter.core.Diag.note("look.whole", "faulty at ${rel / 1000} s of ${lenMs / 1000} s"); return Seen(false, v, x.colour, x.why, x.sure) } }
+        com.goonightza.meconverter.core.Diag.note("look.whole", "$n places, the last at ${l.last() / 1000} s of ${lenMs / 1000} s" + if (sure) "" else " · not all could be compared")
+        return Seen(true, v, sure = sure) }
+
     /** Emulator test only: how long after the keyframe (3.32 used 1250). */
     @Volatile var testAfterMs = 250L
     /** How far before a moment the original is read when a piece is about to be called faulty: over one keyframe at least. */

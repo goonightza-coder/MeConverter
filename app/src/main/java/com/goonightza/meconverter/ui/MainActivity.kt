@@ -201,7 +201,7 @@ private fun App(incoming: Uri?, goTab: String, consumed: () -> Unit) {
     var trashBusy by remember { mutableStateOf(false) }
     LaunchedEffect(Jobs.tick, resumes, granted) {
         if (!granted || trashBusy || allowBusy || Build.VERSION.SDK_INT < 30) return@LaunchedEffect
-        val (pend, del) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Originals.refresh(ctx)
+        val (pend, del) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Originals.refresh(ctx); Originals.safer()
             Originals.sure(ctx, com.goonightza.meconverter.core.Db.trashPending()) to Originals.sure(ctx, com.goonightza.meconverter.core.Db.replacePending()) }
         // "replace the original": Android's own "delete permanently?" question once for the whole batch (none with Media management)
         if (pend.isEmpty() && del.isNotEmpty()) {
