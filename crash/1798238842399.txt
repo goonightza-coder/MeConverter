@@ -1,0 +1,2 @@
+encoder tuned refused · 3.36
+java.lang.IllegalStateException: size 1280x720

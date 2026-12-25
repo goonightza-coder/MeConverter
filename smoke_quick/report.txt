@@ -1,0 +1,34 @@
+device sdk_gphone64_x86_64 API 35 abis x86_64, arm64-v8a
+PASS ffmpeg file present · /data/app/~~Qi_PWy-mpJdN6WoObqiY9w==/com.goonightza.meconverter-Ngs4M2Hic_0NFXvOFUfYZw==/lib/arm64/libffmpeg.so
+PASS ffmpeg runs · code 0 · ffmpeg version n7.1.1 Copyright (c) 2000-2025 the FFmpeg developers
+has libopus = true
+has libvmaf = true
+has libdav1d = true
+has libsvtav1 = false
+PASS has libvmaf + libopus
+encoders: AV1 c2.android.av1.encoder 1920x1920 · H.264 c2.android.avc.encoder 2048x2048 · video/3gpp c2.android.h263.encoder 176x144 · HEVC c2.android.hevc.encoder 512x512 · video/mp4v-es c2.android.mpeg4.encoder 176x144 · video/x-vnd.on2.vp8 c2.android.vp8.encoder 2048x2048 · video/x-vnd.on2.vp9 c2.android.vp9.encoder 2048x2048
+best: HEVC
+PASS a video encoder exists
+PASS a.mp4 size known · 4797364
+--- a.mp4: 960x540 30.0fps H.264 4797 KB bpp=0.300 audio=audio/mp4a-latm hdr=0 8033 ms
+analyse: kind=screen motion=2.6 noise=0.00 flat=0.90 detail=0.70 crop=null samples=4
+plan: HEVC 960x540 fps=null 900 kbps k=1.00 denoise=0.0 audio=opus 32k hdr= est=936 KB skip=null
+  stage ANALYZE 0% 
+  stage ENCODE 0% HEVC · 900 kbps
+  stage VERIFY 0% Joining
+  stage VERIFY 30% Measuring to learn
+  stage VERIFY 50% 
+  stage SAVE 0% 
+outcome: done  · HEVC 480x270 944 kbps vmaf=100.0 size 4797 KB -> 948 KB · 47s · encoder c2.android.hevc.encoder HEVC
+PASS a.mp4 -> done
+PASS a.mp4 output readable · HEVC 480x270 30.0fps audio=audio/opus dur 8021 vs 8033
+PASS a.mp4 smaller · 19%
+PASS a.mp4 same length · 8021 vs 8033
+PASS a.mp4 sound kept · audio/opus
+source date=20240501T083000.000Z place=null · new date=20240501T083000.000Z place=null
+PASS date kept · 20240501T083000.000Z -> 20240501T083000.000Z
+PASS made is done: nothing left to check or measure · vmaf 100.0 qa 0 · pictures 1 s, sizes 0 s of 43 s converting (1 parts)
+PASS quality measured (VMAF) · 100.0 ·  · realigned 0
+learned before: talk=~0.75/~0.81/~0.81/~0.81 screen=0.60/~0.69/~0.69/~0.69 general=~0.75/~0.81/~0.81/~0.81 action=~0.75/~0.81/~0.81/~0.81 · after: talk=~0.75/~0.81/~0.81/~0.81 screen=0.60/~0.69/~0.69/~0.69 general=~0.75/~0.81/~0.81/~0.81 action=~0.75/~0.81/~0.81/~0.81
+PASS convert again: skipped first, made on request, earlier file offered · skipped Converted before → done  · earlier [1]
+RESULT quick ALL PASS
