@@ -135,7 +135,7 @@ class SmokeTest {
         .let { pfd -> android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).bufferedReader().readText() }.lines().firstOrNull { it.contains("mResumedActivity") || it.contains("topResumedActivity") }?.trim() ?: "?" } catch (e: Throwable) { "? $e" }
     private fun front() {
         // Android's share sheet can still lie over the app (one "back" came before it was ready)
-        var g = 0; while (g++ < 6 && top().let { "intentresolver" in it || "Chooser" in it || "Resolver" in it }) { sh("input keyevent 4"); Thread.sleep(1500) }
+        var g = 0; while (g++ < 6 && top().let { "intentresolver" in it || "Chooser" in it || "Resolver" in it }) { sh("input keyevent 4"); Thread.sleep(1500); if (g >= 2) { sh("am force-stop com.android.intentresolver"); Thread.sleep(1500) } }
         try { rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED) } catch (e: Throwable) { log("front: $e") }; rule.waitForIdle(); Thread.sleep(500) }
 
     /** Quality of every waiting file, measured now (what the service does next to the converters). */
@@ -984,7 +984,7 @@ class SmokeTest {
         // Android reads the new file's length a moment after it is written
         var sw = 0; do { Thread.sleep(1000); runBlocking { Library.scan(ctx) }; sw++ } while (sw < 10 && Library.fresh.none { it.name == "new_video.mp4" })
         check("new video offered", Library.fresh.any { it.name == "new_video.mp4" }, "fresh ${Library.fresh.map { it.name }}")
-        rule.waitForIdle(); Thread.sleep(800)
+        front(); rule.waitForIdle(); Thread.sleep(800)
         tap("Home"); shot("05_home_new")
         // Home (3.23): several videos picked at once; "all" asks first; the analysis screen's button and quality number
         try {

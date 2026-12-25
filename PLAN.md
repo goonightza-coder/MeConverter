@@ -600,3 +600,18 @@ Not yet tested on the OnePlus 10T: replacing originals that belong to the camera
 - Paused and the last waiting file cancelled: the service ends (it stayed behind, using up Android's daily background time).
 - Not tested on the phone yet: whether the three films are cut into pieces now (the byte difference was only simulated),
   how warm the phone gets when they are made two pieces at once, and a whole night.
+
+## 3.35
+- 3.34 on the OnePlus 10T, a film of 2:41 h: 1489.9 → 408.9 MB in 778 s, 81 of 81 parts seen, measured 95 / 92 / 97 at its beginning, middle and
+  end, highest heat 2. But its entry and work folder had been taken away while it was being made (a cancel that did not
+  stop the work): the missing folder was taken for a fault of the chip (all of it made again in safe mode, one part at a
+  time), and the finished film was unknown to the app, so its original stayed. Nothing was lost.
+- One way to cancel, whatever the screen shows: the work ends first, then its entry and folder go. There were two, and one of them stopped nothing.
+- One loop at a time, also across two lives of the service: started again while the last one was putting things away, both could
+  work at once and one cleared what the other showed. A start in that moment is not lost any more either.
+- A file whose entry is gone ends by itself within two seconds; a file that was finished all the same is entered again (its
+  original stays). Reading through a long film before it is cut can be cancelled at once.
+- The work folder deleted from outside: made again, the same settings, what was in it is made and looked at again.
+- The report shows the learned factors in use ("~" = not learned yet, taken from neighbours).
+- Not known for certain: the exact order of events on the phone that led to it. All ways found to it are closed and tested.
+- Not tested on the phone yet: cancelling and starting quickly there; the three films of 3.33 made in one piece; a whole night.
